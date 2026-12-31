@@ -2,25 +2,21 @@
 
 declare(strict_types=1);
 
-// CLI only. The plugin deploys ship scripts/ (scripts/.htaccess denies web
-// access), so a request for this file must never run it.
-if (PHP_SAPI !== 'cli') {
-    exit(1);
-}
-
 /**
  * The unit tests in several parts at the same time, on ONE machine.
  *
- *     php scripts/unit-tests-in-parts.php [parts, default 4]
+ *     php .github/scripts/unit-tests-in-parts.php [parts, default 4]
  *
  * PHPUnit uses one processor core, and a CI machine has four. PHPUnit itself
  * says which tests there are. Whole files go to the parts, in PHPUnit's own
- * order, so a file keeps the neighbours it has today. Afterwards the tests that
- * ran are compared file by file with that list: a test that didn't run, or ran
- * twice, makes the whole thing red, just as a failing one does.
+ * order, so a file keeps the neighbours it has today, and a new file needs no
+ * entry anywhere. Afterwards the tests that ran are compared by name, data sets
+ * included, with that list: a test that didn't run, or ran twice, makes the whole
+ * thing red, just as a failing one does. So does a part that stops early or never
+ * starts: its tests are missing.
  */
 
-$root  = dirname(__DIR__);
+$root  = dirname(__DIR__, 2);
 $parts = max(1, (int) ($argv[1] ?? 4));
 $work  = sys_get_temp_dir() . '/bcc-unit-parts-' . bin2hex(random_bytes(6));
 mkdir($work);
@@ -60,22 +56,44 @@ if (proc_close($start([...$phpunit, '--list-tests-xml', $list], $work . '/list.t
 $expected = [];
 $weight   = [];
 foreach ((new SimpleXMLElement($list, 0, true))->tests->testClass as $class) {
-    $file            = (string) $class['file'];
-    $expected[$file] = ($expected[$file] ?? 0) + count($class->testMethod);
+    $file  = (string) $class['file'];
+    $count = count($class->testMethod);
+    foreach ($class->testMethod as $test) {
+        $expected[] = (string) $test['id'];
+    }
     // A test in a PHP process of its own takes about forty times as long.
     $source        = (string) file_get_contents($file);
-    $weight[$file] = $expected[$file] * (str_contains($source, '#[RunTestsInSeparateProcesses]') ? 40 : 1)
+    $weight[$file] = ($weight[$file] ?? 0) + $count * (str_contains($source, '#[RunTestsInSeparateProcesses]') ? 40 : 1)
         + 40 * substr_count($source, '#[RunInSeparateProcess]');
+}
+if ($expected === []) {
+    fwrite(STDERR, "PHPUnit listed no tests.\n");
+    exit(1);
+}
+
+// PHPUnit's list says nothing about a test file it finds no test in (its class
+// has another name, or its only data provider breaks). A normal run is red then.
+$failed = false;
+foreach ((new SimpleXMLElement($root . '/phpunit.xml.dist', 0, true))->xpath('//testsuite/directory') ?: [] as $folder) {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . '/' . $folder, FilesystemIterator::SKIP_DOTS)) as $entry) {
+        if (str_ends_with($entry->getFilename(), 'Test.php') && !isset($weight[(string) $entry->getRealPath()])) {
+            echo "NO TEST FOUND IN: {$entry->getPathname()}\n";
+            $failed = true;
+        }
+    }
 }
 
 // ── the parts ───────────────────────────────────────────────────────────────
 
 $files = [];
 $done  = 0;
+$total = max(1, array_sum($weight));
 foreach ($weight as $file => $w) {
-    $files[min($parts - 1, intdiv($done * $parts, max(1, array_sum($weight))))][] = $file;
+    // Relative to the plugin: hundreds of full paths don't fit on Windows.
+    $files[min($parts - 1, intdiv($done * $parts, $total))][] = substr($file, strlen($root) + 1);
     $done += $w;
 }
+$files = array_values($files);
 
 $running = [];
 $began   = microtime(true);
@@ -89,7 +107,6 @@ foreach ($files as $part => $of) {
     );
 }
 
-$failed = false;
 while ($running !== []) {
     foreach ($running as $part => $process) {
         $status = proc_get_status($process);
@@ -107,25 +124,27 @@ while ($running !== []) {
 
 // ── did every test run, once? ───────────────────────────────────────────────
 
-$ran = [];
+$ran     = [];
+$skipped = 0;
 foreach (array_keys($files) as $part) {
     $log = "{$work}/ran-{$part}.xml";
     if (!is_file($log) || filesize($log) === 0) {
         continue;
     }
-    // The class's own suite names its file; a test case names the file its method
-    // is written in, which can be a shared one.
-    foreach ((new SimpleXMLElement($log, 0, true))->xpath('//testsuite[@file]') ?: [] as $class) {
-        $file       = (string) $class['file'];
-        $ran[$file] = ($ran[$file] ?? 0) + count($class->xpath('.//testcase') ?: []);
+    foreach ((new SimpleXMLElement($log, 0, true))->xpath('//testcase') ?: [] as $test) {
+        // `testX with data set "a"` and `testX with data set #0` are `testX#a` and `testX#0` in the list.
+        $ran[]    = $test['class'] . '::' . preg_replace('/^(\w+) with data set (?|"(.*)"|#(-?\d+))$/su', '$1#$2', (string) $test['name']);
+        $skipped += isset($test->skipped) ? 1 : 0;
     }
 }
-foreach ($expected + $ran as $file => $_) {
-    if (($expected[$file] ?? 0) !== ($ran[$file] ?? 0)) {
-        printf("NOT AS LISTED: %s has %d tests, %d ran\n", $file, $expected[$file] ?? 0, $ran[$file] ?? 0);
+$times = [array_count_values($expected), array_count_values($ran)];
+foreach (array_keys($times[0] + $times[1]) as $name) {
+    [$listed, $seen] = [$times[0][$name] ?? 0, $times[1][$name] ?? 0];
+    if ($listed !== $seen) {
+        echo "NOT AS LISTED: {$name} is listed {$listed} times, ran {$seen} times\n";
         $failed = true;
     }
 }
 
-printf("\n%s: %d tests listed, %d ran, in %d parts, %d s\n", $failed ? 'RED' : 'GREEN', array_sum($expected), array_sum($ran), count($files), microtime(true) - $began);
-exit($failed || $expected === [] ? 1 : 0);
+printf("\n%s: %d tests listed, %d ran (%d of them skipped themselves), in %d parts, %d s\n", $failed ? 'RED' : 'GREEN', count($expected), count($ran), $skipped, count($files), microtime(true) - $began);
+exit($failed ? 1 : 0);
