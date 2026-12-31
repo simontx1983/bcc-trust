@@ -171,7 +171,8 @@ class CapabilityResolver
         int $userId,
         bool $countBeforeStatusGates = false
     ): CapabilityDecision {
-        // ⚠⚠ RECEIVE reads the count HERE, before any status gate, so that
+        // ⚠⚠ RECEIVE reads the count and the last ownership change HERE
+        // (custodyState() reads both), before any status gate, so that
         // `unavailable` cannot depend on the receiver — see the
         // RECEIVE_COMMUNITY case in can() for why that matters. The default
         // is false, so CREATE's order is unchanged and every other caller
@@ -221,11 +222,13 @@ class CapabilityResolver
         // here, in the documented position.
         $custody ??= $this->custodyState($userId);
 
-        // ⛔ FAIL CLOSED ON AN UNREADABLE COUNT, and before the comparison.
+        // ⛔ FAIL CLOSED ON AN UNREADABLE COUNT OR LAST OWNERSHIP CHANGE, and
+        // before the comparison.
         // This gate decides a DURABLE write: both keys that reach here —
         // CREATE_COMMUNITY and RECEIVE_COMMUNITY — grant custody of a
         // community, and what it admits stays granted after the fault
-        // clears. "We could not count" is not "under the cap".
+        // clears. "We could not count" is not "under the cap", and a change
+        // that could not be read is not "never".
         //
         // ⚠ Deliberately a DENY and not an `unknown()` decision: callers
         // treat unknown as deferred-to-a-live-gate (see the
