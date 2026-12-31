@@ -6,6 +6,7 @@ namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Onchain\Repositories\ValidatorAddressRepository;
 use BCC\Trust\Tests\Support\CoreSibling;
+use BCC\Trust\Tests\Support\WpdbFailedStatement;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -28,7 +29,10 @@ final class ValidatorAddressRepositoryTest extends TestCase
         foreach (['ProbesReads', 'PeepSoPagePrivacy', 'PeepSoPageRepository'] as $class) {
             require_once CoreSibling::require("src/Repositories/{$class}.php");
         }
+        eval('namespace BCC\Core\Log; final class Logger { /** @var list<string> */ public static array $lines = []; public static function error(string $m, array $c = []): void { self::$lines[] = $m . " " . json_encode($c); } }');
         $GLOBALS['wpdb'] = new class {
+            use WpdbFailedStatement;
+
             public string $posts      = 'wp_posts';
             public string $postmeta   = 'wp_postmeta';
             public string $last_error = '';
@@ -42,9 +46,13 @@ final class ValidatorAddressRepositoryTest extends TestCase
                 return vsprintf(str_replace('%s', "'%s'", $sql), $args);
             }
 
-            public function query(string $sql): int
+            public function query(string $sql): int|false
             {
-                $this->ran[]       = $sql;
+                $this->ran[]      = $sql;
+                $this->last_error = '';
+                if ($this->statementFails($sql)) {
+                    return false;
+                }
                 $this->last_result = str_contains($sql, 'operator_address')
                     ? [(object) ['id' => '7', 'address' => 'MadeUpNodeMadeUpNodeMadeUpNodeMadeUpNode11']]
                     : [(object) ['validator_id' => '7', 'page_id' => '70', 'slug' => 'made-up']];
@@ -92,6 +100,31 @@ final class ValidatorAddressRepositoryTest extends TestCase
         // The row the database offers carries another address, so nothing is found.
         self::assertSame([], ValidatorAddressRepository::pageIdsFor($text));
         self::assertCount(1, $GLOBALS['wpdb']->ran);
+    }
+
+    public function testAFailedLookupIsReportedWithoutTheAddress(): void
+    {
+        $address = 'MadeUpNodeMadeUpNodeMadeUpNodeMadeUpNode11';
+        $file    = (string) tempnam(sys_get_temp_dir(), 'bcc-read-log');
+        $before  = (string) ini_get('error_log');
+        ini_set('error_log', $file);
+        try {
+            $GLOBALS['wpdb']->failsOn   = 'operator_address';
+            $GLOBALS['wpdb']->failsWith = "Unknown column '{$address}' in 'WHERE'";
+
+            self::assertSame([], ValidatorAddressRepository::pageIdsFor($address));
+
+            self::assertStringContainsString($address, $GLOBALS['wpdb']->ran[0], 'the read that failed held the address');
+            self::assertSame('', file_get_contents($file), 'nothing from WordPress');
+            self::assertSame(
+                ['[ValidatorAddressRepository] the address lookup failed {"db_error":"Unknown column ..."}'],
+                \BCC\Core\Log\Logger::$lines
+            );
+            self::assertStringNotContainsString($address, $GLOBALS['wpdb']->last_error);
+        } finally {
+            ini_set('error_log', $before);
+            @unlink($file);
+        }
     }
 
     /** Only the validator table, the networks and the page: nothing about a member. */

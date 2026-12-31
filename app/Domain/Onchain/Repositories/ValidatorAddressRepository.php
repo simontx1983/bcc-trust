@@ -3,6 +3,8 @@
 namespace BCC\Trust\Onchain\Repositories;
 
 use BCC\Core\DB\DB;
+use BCC\Core\Log\Logger;
+use BCC\Trust\Core\Repositories\QuietReads;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -18,12 +20,10 @@ if (!defined('ABSPATH')) {
  * finds nothing.
  *
  * Whole addresses only. Part of one, and every ordinary search text, costs
- * no read.
+ * no read. A failed read is reported without what was typed (QuietReads).
  */
 final class ValidatorAddressRepository
 {
-    use GuardsReadFailures;
-
     /** Solana, Polkadot: upper and lower case are different characters. */
     private const BASE58 = '/^[1-9A-HJ-NP-Za-km-z]{32,50}$/D';
 
@@ -68,8 +68,7 @@ final class ValidatorAddressRepository
      * The column compares without case, so each row is compared again here.
      *
      * @param  list<string> $names the text as an address may be stored
-     * @return list<int>
-     * @throws RepositoryReadFailure
+     * @return list<int> none when the read failed
      */
     private static function validatorIds(string $text, array $names): array
     {
@@ -77,8 +76,8 @@ final class ValidatorAddressRepository
         $table  = DB::table('onchain_validators');
         $chains = DB::table('chains');
 
-        /** @var list<object{id: string, address: string}> $rows */
-        $rows = self::runRead(
+        /** @var list<object{id: string, address: string}>|null $rows */
+        $rows = QuietReads::rows(
             (string) $wpdb->prepare(
                 "(SELECT v.id, v.operator_address AS address
                     FROM {$table} v
@@ -95,10 +94,13 @@ final class ValidatorAddressRepository
                 self::MAX_ROWS,
                 $text,
                 self::MAX_ROWS
-            ),
-            __FUNCTION__,
-            true
+            )
         );
+        if ($rows === null) {
+            Logger::error('[ValidatorAddressRepository] the address lookup failed', ['db_error' => (string) $wpdb->last_error]);
+
+            return [];
+        }
 
         $ids = [];
         foreach ($rows as $row) {
