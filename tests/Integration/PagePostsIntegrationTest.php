@@ -1068,13 +1068,14 @@ final class PagePostsIntegrationTest extends TestCase
     public function testAFailedRecentActionReadIsReportedNotShownAsTheFallbackLine(): void
     {
         $this->postedActId(self::OPERATOR);
-        $read = new \ReflectionMethod(\BCC\Trust\Core\Services\FeedColdStartService::class, 'resolveRecentAction');
+        $read = new \ReflectionMethod(\BCC\Trust\Core\Services\FeedColdStartService::class, 'recentActions');
+        $cold = Plugin::instance()->feedColdStartService();
 
-        self::assertSame('POSTED a status', $read->invoke(null, self::OPERATOR), 'control: no fault, the real verb');
+        self::assertSame([self::OPERATOR => 'POSTED a status'], $read->invoke($cold, [self::OPERATOR], 0), 'control: no fault, the real verb');
 
         $GLOBALS['wpdb']->failQueriesMatching = self::ACTIVITY_READ;
         try {
-            $read->invoke(null, self::OPERATOR);
+            $read->invoke($cold, [self::OPERATOR], 0);
             self::fail('recent_action answered for a read that did not run');
         } catch (\BCC\Core\Contracts\ActivityReadFailedException) {
             self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures, 'the fault really hit the read');
