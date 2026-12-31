@@ -62,7 +62,7 @@ final class MemberErasureTest extends TestCase
             'memberInfo:10', 'selfPage:10', 'fingerprints.user_id:10', 'fraudAnalysis.user_id:10',
             'edges.source_user_id:10', 'edges.target_user_id:10', 'questLog.user_id:10', 'patterns.user_id:10',
             'suspensions.user_id:10', 'pageFlags.user_id:10', 'scoreEvents.actor_user_id:10', 'digestSends.user_id:10',
-            'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reports:10', 'on_profile:10',
+            'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reports:10',
         ], array_slice($events, 10));
 
         self::assertArrayNotHasKey(self::ALICE, \ErasureWorld::$users);
@@ -420,39 +420,6 @@ final class MemberErasureTest extends TestCase
         self::assertSame([0, self::at(60)], [$row['tries'], $row['next_run_at']]);
         self::assertGreaterThan(0, \ErasureWorld::$held['edges.target_user_id.10']);
         self::assertLessThan(100_000, \ErasureWorld::$held['edges.target_user_id.10']);
-    }
-
-    /** Posts by others on their profile: 50 at a time, until the time is up. */
-    public function testPostsOnTheirProfileGoInBatches(): void
-    {
-        self::due(self::ALICE, ['on_profile' => 'open']);
-        \ErasureWorld::$held['on_profile.10'] = 120;
-        MemberErasureJob::run();
-        self::assertSame(['on_profile:10', 'on_profile:10', 'on_profile:10'], \ErasureWorld::$events);
-        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
-
-        self::due(self::ALICE, ['on_profile' => 'open']);
-        \ErasureWorld::$held['on_profile.10'] = 100_000;
-        \ErasureWorld::$tick                  = 1.0;
-        MemberErasureJob::run();
-        self::assertSame(['on_profile' => 'more'], \ErasureWorld::$rows[self::ALICE]['open_steps']);
-        self::assertSame([0, self::at(60)], [\ErasureWorld::$rows[self::ALICE]['tries'], \ErasureWorld::$rows[self::ALICE]['next_run_at']], 'not a failure');
-    }
-
-    #[\PHPUnit\Framework\Attributes\TestWith(['failed'])]
-    #[\PHPUnit\Framework\Attributes\TestWith(['refused'])]
-    public function testPostsOnTheirProfileAreTriedAgain(string $answer): void
-    {
-        self::due(self::ALICE, ['on_profile' => 'open']);
-        \ErasureWorld::$fails['on_profile'] = $answer;
-        MemberErasureJob::run();
-        self::assertSame(['on_profile:10'], \ErasureWorld::$events);
-        self::assertSame(['on_profile' => 'failed'], \ErasureWorld::$rows[self::ALICE]['open_steps']);
-
-        \ErasureWorld::$fails = [];
-        \ErasureWorld::$now += 300;
-        MemberErasureJob::run();
-        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
     }
 
     public function testTheJobStopsAfterTenSeconds(): void

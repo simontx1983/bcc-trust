@@ -45,10 +45,6 @@ final class PeepSoActivitiesTable
         'act_repost_id'         => 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
         'act_comment_object_id' => 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
         'act_comment_module_id' => 'SMALLINT UNSIGNED NOT NULL DEFAULT 0',
-        'act_ip'                => "VARCHAR(64) NOT NULL DEFAULT ''",
-        'act_link'              => 'VARCHAR(255) NULL',
-        'act_link_title'        => 'VARCHAR(255) NULL',
-        'act_description'       => 'TEXT NULL',
     ];
 
     public static function name(): string

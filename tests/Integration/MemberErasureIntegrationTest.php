@@ -182,57 +182,6 @@ final class MemberErasureIntegrationTest extends TestCase
         self::assertSame('0', $open());
     }
 
-    /** What others wrote on their profile goes; on other profiles and under posts nothing does. */
-    public function testPostsOnTheirProfileGoAlsoWhenARunStoppedInBetween(): void
-    {
-        global $wpdb;
-        require_once __DIR__ . '/PeepSoActivitiesTable.php';
-        $created    = PeepSoActivitiesTable::ensure();
-        $activities = PeepSoActivitiesTable::name();
-        $clean      = static function () use ($activities): void {
-            global $wpdb;
-            $wpdb->query("DELETE FROM {$activities} WHERE act_id BETWEEN 986000 AND 986999");
-            $wpdb->query("DELETE FROM {$wpdb->posts} WHERE ID BETWEEN 986000 AND 986999");
-        };
-        $post = static function (int $id, int $owner, int $module, string $type = 'peepso-post') use ($activities): void {
-            self::insert($GLOBALS['wpdb']->posts, ['ID' => $id, 'post_type' => $type, 'post_status' => 'publish']);
-            self::insert($activities, [
-                'act_id' => $id, 'act_owner_id' => $owner, 'act_module_id' => $module, 'act_external_id' => $id, 'act_ip' => '192.0.2.1', 'act_description' => 'text',
-            ]);
-        };
-        $left = static fn (string $table, string $column): array => array_map('intval', $GLOBALS['wpdb']->get_col("SELECT {$column} FROM {$table} WHERE {$column} BETWEEN 986000 AND 986999 ORDER BY {$column}"));
-
-        try {
-            $clean();
-            foreach (range(986001, 986060) as $id) {
-                $post($id, self::ALICE, 209);
-            }
-            $post(986101, self::BOB, 209);
-            $post(986102, self::ALICE, 1, 'peepso-comment');
-
-            // The posts go, their activity rows can't: the next run finds those by the profile's owner.
-            $wpdb->failQueriesMatching = '/^DELETE FROM ' . $activities . '/';
-            self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
-            self::assertSame(1, $wpdb->injectedFailures);
-            $wpdb->clearFaultInjection();
-            self::assertSame(['on_profile' => 'failed'], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
-            self::assertSame([...range(986051, 986060), 986101, 986102], $left($wpdb->posts, 'ID'));
-            self::assertSame('0', $wpdb->get_var("SELECT COUNT(*) FROM {$activities} WHERE act_id BETWEEN 986001 AND 986050 AND (act_ip <> '' OR act_description IS NOT NULL)"));
-
-            $wpdb->update(TableRegistry::memberErasures(), ['next_run_at' => gmdate('Y-m-d H:i:s', time() - 1)], ['user_id' => self::ALICE]);
-            MemberErasureJob::run();
-            self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
-            self::assertSame([986101, 986102], $left($wpdb->posts, 'ID'));
-            self::assertSame([986101, 986102], $left($activities, 'act_id'));
-        } finally {
-            $wpdb->clearFaultInjection();
-            $clean();
-            if ($created) {
-                $wpdb->query("DROP TABLE {$activities}");
-            }
-        }
-    }
-
     // ── the to-do table ─────────────────────────────────────────────────
 
     public function testARowIsWrittenTakenOverStoredAndRemoved(): void

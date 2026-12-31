@@ -10,7 +10,6 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\CLI;
 
-use BCC\Core\Repositories\PeepSoMemberErasureRepository;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
 use BCC\Trust\Core\Services\MemberErasureSteps;
@@ -105,14 +104,6 @@ final class ErasureCommand
                 $total += $rows;
                 WP_CLI::log("{$table}.{$column}: {$rows}");
             }
-
-            // No column of its own: the profile's owner also stands on comments.
-            $onProfile = PeepSoMemberErasureRepository::profilePostsOn($userId, 1000);
-            if ($onProfile === null) {
-                throw new \RuntimeException('the posts on their profile');
-            }
-            $total += count($onProfile);
-            WP_CLI::log('posts on their profile, 1000 at most are counted: ' . count($onProfile));
         } catch (\Throwable $e) {
             WP_CLI::error('A table could not be read: ' . $e->getMessage());
 
