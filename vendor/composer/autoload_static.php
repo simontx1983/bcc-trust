@@ -743,6 +743,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Onchain\\Repositories\\OperatorProfileRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/OperatorProfileRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\RepositoryReadFailure' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/RepositoryReadFailure.php',
         'BCC\\Trust\\Onchain\\Repositories\\SignalRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/SignalRepository.php',
+        'BCC\\Trust\\Onchain\\Repositories\\ValidatorAddressRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/ValidatorAddressRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\ValidatorGroupRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/ValidatorGroupRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\ValidatorMsgActivationRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/ValidatorMsgActivationRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\ValidatorMsgQueueRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/ValidatorMsgQueueRepository.php',

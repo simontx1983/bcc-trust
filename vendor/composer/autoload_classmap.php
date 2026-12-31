@@ -587,6 +587,7 @@ return array(
     'BCC\\Trust\\Onchain\\Repositories\\OperatorProfileRepository' => $baseDir . '/app/Domain/Onchain/Repositories/OperatorProfileRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\RepositoryReadFailure' => $baseDir . '/app/Domain/Onchain/Repositories/RepositoryReadFailure.php',
     'BCC\\Trust\\Onchain\\Repositories\\SignalRepository' => $baseDir . '/app/Domain/Onchain/Repositories/SignalRepository.php',
+    'BCC\\Trust\\Onchain\\Repositories\\ValidatorAddressRepository' => $baseDir . '/app/Domain/Onchain/Repositories/ValidatorAddressRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\ValidatorGroupRepository' => $baseDir . '/app/Domain/Onchain/Repositories/ValidatorGroupRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\ValidatorMsgActivationRepository' => $baseDir . '/app/Domain/Onchain/Repositories/ValidatorMsgActivationRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\ValidatorMsgQueueRepository' => $baseDir . '/app/Domain/Onchain/Repositories/ValidatorMsgQueueRepository.php',
