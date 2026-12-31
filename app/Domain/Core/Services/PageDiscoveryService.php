@@ -32,6 +32,9 @@ class PageDiscoveryService {
     /** @var bool|null Lazy-checked flag for read model availability. */
     private ?bool $useReadModel = null;
 
+    /** @var bool Whether that flag is a guess, because it could not be read. */
+    private bool $readModelUnread = false;
+
     public function __construct() {
         $this->users = new UserInfoRepository();
     }
@@ -108,7 +111,7 @@ class PageDiscoveryService {
 
         // A failed read is no answer (F-275): this caller gets what there is,
         // the next one reads again. The repository logged the failure.
-        $complete = $result['complete'];
+        $complete = $result['complete'] && !$this->readModelUnread;
         unset($result['complete']);
         if (!$complete) {
             return $result;
@@ -132,7 +135,9 @@ class PageDiscoveryService {
     private function canUseReadModel(): bool
     {
         if ($this->useReadModel === null) {
-            $this->useReadModel = Plugin::instance()->pageReadModelRepository()->hasData();
+            $hasData               = Plugin::instance()->pageReadModelRepository()->hasDataIfRead();
+            $this->useReadModel    = $hasData ?? false;
+            $this->readModelUnread = $hasData === null;
         }
         if ($this->useReadModel === false) {
             // Observability counter: legacy-aggregation fallback active.
@@ -178,10 +183,13 @@ class PageDiscoveryService {
         // a page leads when its validator shows `active` on a current chain.
         $stakeAxis    = $min_self_stake !== null || $sort === 'self_stake';
         $networkFirst = $quiet_last && $status === '';
-        $currentChainIds = ($status !== '' || $stakeAxis || $networkFirst)
+        $chains = ($status !== '' || $stakeAxis || $networkFirst)
+            ? \BCC\Trust\Onchain\Repositories\ChainRepository::getActiveIfRead()
+            : [];
+        $currentChainIds = $chains !== null && $chains !== []
             ? \BCC\Trust\Onchain\Support\ValidatorStatusProjection::currentAmong(array_map(
                 static fn (object $chain): int => (int) $chain->id,
-                \BCC\Trust\Onchain\Repositories\ChainRepository::getActive()
+                $chains
             ))
             : [];
         $statusChainIds = ($status !== '' || $networkFirst) ? $currentChainIds : [];
@@ -215,9 +223,12 @@ class PageDiscoveryService {
             $statusChainIds, $statusCutoffs, $stakeChainIds, $stakeCutoffs, $quiet_last
         );
 
+        // Without the chains the filters above matched nothing they should have.
+        $complete = $result['complete'] && $chains !== null;
+
         $rows = $result['rows'];
         if (empty($rows)) {
-            return ['results' => [], 'total' => $result['total'], 'pages' => $result['pages'], 'page' => $page, 'complete' => $result['complete']];
+            return ['results' => [], 'total' => $result['total'], 'pages' => $result['pages'], 'page' => $page, 'complete' => $complete];
         }
 
         $post_ids = array_map(fn($r) => (int) $r->ID, $rows);
@@ -235,7 +246,7 @@ class PageDiscoveryService {
             'total'    => $result['total'],
             'pages'    => $result['pages'],
             'page'     => $page,
-            'complete' => $result['complete'],
+            'complete' => $complete,
         ];
     }
 

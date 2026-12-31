@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\PageDiscoveryService;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -15,8 +16,8 @@ use PHPUnit\Framework\TestCase;
  * list ran (F-275). After a failed read the next call asks the database
  * again; a list that is really empty is kept like any other.
  *
- * REAL: the service, PageDiscoveryRepository, ValidatorAddressRepository.
- * FAKED: $wpdb and the object cache.
+ * REAL: the service and every repository it asks.
+ * FAKED: $wpdb, the object cache and the plugin's own container.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -94,13 +95,16 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
         };
     }
 
-    /** @return array<string, mixed> */
-    private static function query(bool $readModel, string $search): array
+    /**
+     * @param  array<string, mixed> $filter
+     * @return array<string, mixed>
+     */
+    private static function query(bool $readModel, string $search, array $filter = []): array
     {
         $service = (new \ReflectionClass(PageDiscoveryService::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty(PageDiscoveryService::class, 'useReadModel'))->setValue($service, $readModel);
 
-        return $service->query(['types' => ['validator'], 'limit' => 4, 'search' => $search]);
+        return $service->query(['types' => ['validator'], 'limit' => 4, 'search' => $search] + $filter);
     }
 
     /** @return iterable<string, array{bool, string, string, int}> */
@@ -133,6 +137,81 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
         self::query($readModel, $search);
         self::assertNotSame([], $db->ran, 'the next call reads again');
         self::assertCount(1, $GLOBALS['__bcc_cache']['bcc_discovery'] ?? []);
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function listsThatReadTheChains(): iterable
+    {
+        yield 'a status'     => [['status' => 'active']];
+        yield 'active first' => [['quiet_last' => true]];
+        yield 'a self-stake' => [['min_self_stake' => 1.0]];
+        yield 'by stake'     => [['sort' => 'self_stake']];
+    }
+
+    /** @param array<string, mixed> $filter */
+    #[DataProvider('listsThatReadTheChains')]
+    public function testAnAnswerWithoutTheChainsIsNotKept(array $filter): void
+    {
+        $GLOBALS['wpdb']->failsOn = 'WHERE is_active = 1';
+
+        self::query(true, '', $filter);
+        self::assertSame([], $GLOBALS['__bcc_cache']['bcc_discovery'] ?? []);
+
+        // The failure is remembered for a few seconds: still not kept.
+        $GLOBALS['wpdb']->failsOn = '';
+        self::query(true, '', $filter);
+        self::assertSame([], $GLOBALS['__bcc_cache']['bcc_discovery'] ?? []);
+
+        unset($GLOBALS['__bcc_cache']['bcc_chains']);
+        self::query(true, '', $filter);
+        self::assertCount(1, $GLOBALS['__bcc_cache']['bcc_discovery'] ?? [], 'read again, and kept');
+    }
+
+    /**
+     * When nobody can say whether the read model is filled, the older query
+     * answers this call, and its answer is not kept.
+     */
+    public function testAnAnswerFromAGuessedPathIsNotKept(): void
+    {
+        eval('namespace BCC\Trust\Core; final class Plugin { public static function instance(): self { return new self(); } public function pageReadModelRepository(): Repositories\PageReadModelRepository { return new Repositories\PageReadModelRepository(); } }');
+        $db      = $GLOBALS['wpdb'];
+        $ask     = static function (): array {
+            $service = (new \ReflectionClass(PageDiscoveryService::class))->newInstanceWithoutConstructor();
+            // Twice by the same service: the guess is remembered, and stays a guess.
+            $service->query(['chain_slug' => 'cosmos']);
+
+            return $service->query(['chain_slug' => 'cosmos']);
+        };
+
+        $db->failsOn = 'has_data';
+        self::assertFalse($ask()['chain_applied'], 'the older query answered');
+        self::assertSame([], $GLOBALS['__bcc_cache']['bcc_discovery'] ?? []);
+
+        $db->failsOn = '';
+        $ask();
+        self::assertCount(1, $GLOBALS['__bcc_cache']['bcc_discovery'] ?? [], 'really empty: the older query is the right one, and kept');
+    }
+
+    /** A list that needs no chain is kept, whether or not they can be read. */
+    public function testAListWithoutTheChainsDoesNotReadThem(): void
+    {
+        $GLOBALS['wpdb']->failsOn = 'WHERE is_active = 1';
+
+        self::query(true, '');
+
+        self::assertCount(1, $GLOBALS['__bcc_cache']['bcc_discovery'] ?? []);
+        self::assertSame([], \BCC\Core\Log\Logger::$lines);
+    }
+
+    /** Everybody else still gets an empty list of chains. */
+    public function testTheOtherCallersOfTheChainsSeeNoDifference(): void
+    {
+        self::assertSame([], ChainRepository::getActiveIfRead(), 'no chain is an answer');
+
+        unset($GLOBALS['__bcc_cache']['bcc_chains']);
+        $GLOBALS['wpdb']->failsOn = 'WHERE is_active = 1';
+        self::assertNull(ChainRepository::getActiveIfRead());
+        self::assertSame([], ChainRepository::getActive());
     }
 
     /** @return iterable<string, array{bool, string}> */
