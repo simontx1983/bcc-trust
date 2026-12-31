@@ -228,4 +228,14 @@ final class ListTabsReadFailureRenderTest extends TestCase
             self::assertStringNotContainsString('could not be read', $this->render($fn), $fn);
         }
     }
+
+    public function testTheActivityTabPrintsTheDetailsEscaped(): void
+    {
+        ListRenderWorld::$activity['activity'][0]->details = '{"via":"rest","reason":"<b>x</b>"}';
+
+        $html = html_entity_decode($raw = $this->render('bcc_trust_render_activity_tab'), ENT_QUOTES);
+
+        self::assertStringContainsString('{"via":"rest","reason":"<b>x</b>"}', $html);
+        self::assertStringNotContainsString('<b>x</b>', $raw);
+    }
 }
