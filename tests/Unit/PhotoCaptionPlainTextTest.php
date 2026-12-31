@@ -18,8 +18,8 @@ use PHPUnit\Framework\TestCase;
  *
  * PeepSo stores a web address as an `<a>` element and a typed `<` as
  * `&lt;`. The clean-up is bcc-core's REAL
- * ActivityFeedService::plainTextFromStoredContent(), the one a status post
- * uses, so this suite fails if either side changes.
+ * ActivityFeedService::plainTextOfPost(), the one a status post uses, so this
+ * suite fails if either side changes.
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -66,6 +66,33 @@ final class PhotoCaptionPlainTextTest extends TestCase
         $GLOBALS['__bcc_caption_posts'][self::POST] = $stored;
 
         self::assertSame($expected, PhotoBodyHydrator::resolvePhotoCaption(self::POST));
+    }
+
+    /** Something typed between "<" and ">" is only whole in the second column PeepSo saves. */
+    public function testAWordInBracketsIsPartOfTheCaption(): void
+    {
+        $GLOBALS['__bcc_caption_posts'][self::POST] = ['our  at work', 'our &lt;validator&gt; at work'];
+
+        self::assertSame('our <validator> at work', PhotoBodyHydrator::resolvePhotoCaption(self::POST));
+
+        $bodies = (new GifBodyHydrator())->loadGifBodies([self::POST], [self::POST => 'https://media.giphy.com/x.gif']);
+        self::assertSame('our <validator> at work', $bodies[self::POST]['caption'], 'a GIF caption too');
+    }
+
+    /**
+     * ⭐ post_content decides: a caption that was taken out or changed there
+     * does not come back from the other column.
+     */
+    public function testACaptionThatWasTakenOutDoesNotComeBack(): void
+    {
+        $GLOBALS['__bcc_caption_posts'][self::POST] = ['', 'our &lt;validator&gt; at work'];
+        self::assertNull(PhotoBodyHydrator::resolvePhotoCaption(self::POST), 'emptied');
+
+        $GLOBALS['__bcc_caption_posts'][self::POST] = [' ', 'our &lt;validator&gt; at work'];
+        self::assertNull(PhotoBodyHydrator::resolvePhotoCaption(self::POST), 'the empty-caption space');
+
+        $GLOBALS['__bcc_caption_posts'][self::POST] = ['our work', 'our &lt;validator&gt; at work'];
+        self::assertSame('our work', PhotoBodyHydrator::resolvePhotoCaption(self::POST), 'changed');
     }
 
     public function testAMissingPostHasNoCaption(): void

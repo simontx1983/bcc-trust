@@ -38,21 +38,27 @@ use BCC\Core\Log\Logger;
 use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
+use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
+use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
+use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\PeepSoFriendGate;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\ProfileSectionVisibility;
+use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Core\ValueObjects\GroupContext;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -137,6 +143,9 @@ final class FeedRankingService
      */
     private const BLOCK_REFILL_PAGES = 3;
 
+    /** How many of a member's last posts {@see newestVisibleModules()} looks at. */
+    private const NEWEST_VISIBLE_AMONG = 5;
+
     public function __construct(
         private readonly ActivityFeedService $activityFeed,
         private readonly ReputationRepository $reputationRepo,
@@ -144,7 +153,8 @@ final class FeedRankingService
         private readonly GroupContextResolver $groupContextResolver,
         private readonly FeedHydrationPipeline $hydrationPipeline,
         private ?FeedItemReportVisibility $reportVisibility = null,
-        private ?RepostEngagementSource $repostSource = null
+        private ?RepostEngagementSource $repostSource = null,
+        private ?PageFollowRepository $pageFollows = null
     ) {
     }
 
@@ -168,14 +178,38 @@ final class FeedRankingService
      */
     private function hydrateFeedItems(array $items, int $viewerId, array $excludedRootAuthorIds = [], bool $forSharedCache = false): array
     {
-        $items = $this->hydrationPipeline->hydrate($items, $viewerId);
+        $page = $this->repostReadSide($this->hydrationPipeline->hydrate(...), $excludedRootAuthorIds)
+            ->apply($this->hydrationPipeline->hydrate($items, $viewerId), $viewerId);
 
+        return $forSharedCache ? $page : self::keepUnsuspendedRoots($page, $viewerId);
+    }
+
+    /**
+     * Which of these posts {@see hydrateFeedItems()} would still show, by the
+     * same steps, without the reads that only decorate a post.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private function shownItems(array $items, int $viewerId, ViewerExclusions $exclusions): array
+    {
+        $page = $this->repostReadSide($this->hydrationPipeline->shown(...), exclusions: $exclusions)
+            ->withoutUnreadable($this->hydrationPipeline->shown($items, $viewerId), $viewerId);
+
+        return self::keepUnsuspendedRoots($page, $viewerId);
+    }
+
+    /**
+     * @param \Closure(list<array<string, mixed>>, int): list<array<string, mixed>> $hydrate for the roots
+     * @param list<int> $excludedRootAuthorIds
+     * @param ViewerExclusions|null $exclusions the viewer's lists, when they have been read already
+     */
+    private function repostReadSide(\Closure $hydrate, array $excludedRootAuthorIds = [], ?ViewerExclusions $exclusions = null): RepostReadSide
+    {
         // One memoised exclusions probe per page: the root loader below
         // runs the permalink ladder once per distinct root, and each run
         // would otherwise re-read the viewer's block, hide and caution lists.
-        $exclusions = null;
-
-        $page = (new RepostReadSide(
+        return new RepostReadSide(
             function (int $rootActId, int $forViewer) use (&$exclusions, $excludedRootAuthorIds): ?array {
                 $exclusions ??= $this->viewerExclusions($forViewer);
 
@@ -186,17 +220,24 @@ final class FeedRankingService
 
                 return $root;
             },
-            fn(array $roots, int $forViewer): array => $this->hydrationPipeline->hydrate($roots, $forViewer),
+            $hydrate,
             $this->repostSource ?? new PostEngagementRepostSource()
-        ))->apply($items, $viewerId);
+        );
+    }
 
+    /**
+     * @param list<array<string, mixed>> $page
+     * @return list<array<string, mixed>>
+     */
+    private static function keepUnsuspendedRoots(array $page, int $viewerId): array
+    {
         // The loader left the roots' suspension question to this line, which
         // asks it once for the whole page instead of once per root. The
         // items' own authors were judged before hydration, so a page without
         // reposts has nothing left to ask.
         $hasRoot = array_filter($page, static fn (array $item): bool => is_array($item['repost_of'] ?? null)) !== [];
 
-        return $hasRoot && !$forSharedCache ? self::keepUnsuspended($page, $viewerId) : $page;
+        return $hasRoot ? self::keepUnsuspended($page, $viewerId) : $page;
     }
 
     /**
@@ -485,11 +526,13 @@ final class FeedRankingService
     /**
      * The events that call forgetHotFeed() (through $forget, which the
      * caller wraps in its own error handling): an account deleted, a handle
-     * changed, a privacy write that touched `real_name_hidden`, a profile
+     * changed, a display name changed (wherever it is saved), a profile
+     * picture removed, a privacy write that touched `real_name_hidden`, a profile
      * visibility that changed (MyProfilePrefsEndpoint), and a suspension or
      * unsuspension (UserInfoRepository::notifySuspensionChanged, after the
      * commit), an account kept off public surfaces, and a community that
-     * enters or leaves `publish` ($userId is 0: no one member's change).
+     * enters or leaves `publish` or is deleted while published ($userId is
+     * 0: no one member's change).
      * Here, not inline in Plugin, so a test can register them and fire them.
      *
      * @param callable(string $why, int $userId): void $forget
@@ -501,6 +544,16 @@ final class FeedRankingService
         }, 30, 1);
         add_action('bcc_handle_changed', static function ($userId) use ($forget): void {
             $forget('handle_changed', (int) $userId);
+        }, 30, 1);
+        // WordPress fires this for every save of a member, so compare.
+        add_action('profile_update', static function ($userId, $before) use ($forget): void {
+            $now = get_userdata((int) $userId);
+            if ($before instanceof \WP_User && $now !== false && $now->display_name !== $before->display_name) {
+                $forget('display_name_changed', (int) $userId);
+            }
+        }, 30, 2);
+        add_action('bcc_avatar_removed', static function ($userId) use ($forget): void {
+            $forget('avatar_removed', (int) $userId);
         }, 30, 1);
         add_action('bcc_privacy_settings_changed', static function ($userId, $keys) use ($forget): void {
             if (is_array($keys) && in_array('real_name_hidden', $keys, true)) {
@@ -529,6 +582,14 @@ final class FeedRankingService
                 $forget('community_status_changed', 0);
             }
         }, 30, 3);
+        // A published community deleted outright has no status change. On
+        // `after_delete_post` the row and its meta are gone, so a rebuild
+        // finds the community missing, which counts as not published.
+        add_action('after_delete_post', static function ($postId, $post) use ($forget): void {
+            if ($post instanceof \WP_Post && $post->post_type === 'peepso-group' && $post->post_status === 'publish') {
+                $forget('community_deleted', 0);
+            }
+        }, 30, 2);
     }
 
     /**
@@ -955,6 +1016,8 @@ final class FeedRankingService
         // ProfileAccess::postVisibilityArgs().
         [$friendIds, $enforceF02] = ProfileAccess::postVisibilityArgs($viewerId);
 
+        $watched = $scope === 'following' ? $this->watchedPages($viewerId) : [];
+
         // ⚠ F-54: EXACT mutual-block filter over each page's authors. The
         // `$excluded` list above is a cheap pre-filter and is NOT sufficient
         // — see keepUnblockedOrNull(). F-297: a page it empties is
@@ -967,6 +1030,7 @@ final class FeedRankingService
                 $limit,
                 $excluded === [] ? null : $excluded,
                 $hidden === []   ? null : $hidden,
+                ...$watched,
                 viewerFriendIds: $friendIds,
                 enforcePostVisibility: $enforceF02
             ),
@@ -976,6 +1040,38 @@ final class FeedRankingService
 
         $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
         return $payload;
+    }
+
+    /**
+     * The pages whose own posts belong in the viewer's "Following", as the
+     * argument bcc-core's getFeed() takes: the pages they watch and may
+     * open, whoever runs them. A page's own posts are its announcements and
+     * the posts written for it. What the person who runs it writes elsewhere
+     * takes a follow of that person.
+     *
+     * Empty when the viewer watches no such page, and when this bcc-core
+     * does not read watched pages yet: an unknown named argument would end
+     * every feed read in a fatal.
+     *
+     * @return array{watchedPageIds?: list<int>}
+     * @throws ActivityReadFailedException when the watched pages could not be read
+     */
+    private function watchedPages(int $viewerId): array
+    {
+        $max = ActivityFeedService::class . '::WATCHED_PAGES_MAX';
+        if ($viewerId <= 0 || !defined($max)) {
+            return [];
+        }
+
+        try {
+            $pageIds = ($this->pageFollows ??= new PageFollowRepository())
+                ->findPageIdsForUser($viewerId, (int) constant($max));
+        } catch (RepositoryReadFailure) {
+            throw new ActivityReadFailedException('[bcc-trust] FeedRankingService: the watched pages could not be read.');
+        }
+        $pageIds = PageAccess::openableAmong($pageIds, $viewerId);
+
+        return $pageIds === [] ? [] : ['watchedPageIds' => $pageIds];
     }
 
     /**
@@ -1670,11 +1766,109 @@ final class FeedRankingService
      */
     public function getActivityForAuthor(int $authorId, int $viewerId, ?string $cursor = null, int $limit = 20): array
     {
-        // F-438 / F-455: a list that could not be read throws (503), never
-        // an unfiltered or silently emptied page; see viewerExclusions().
+        // ⚠ F-54: EXACT mutual-block filter over each page's authors (the
+        // exclusion list in the read is a cheap pre-filter and is NOT
+        // sufficient — see keepUnblockedOrNull()), and every other page
+        // filter: a SECRET page's announcements leave its operator's wall
+        // for a viewer the page does not admit. A page they empty is read
+        // past (F-297), which a wall now needs too: an operator's recent
+        // activity can be a run of notices on a secret page.
+        $payload = self::fetchPastBlockedPages(
+            $this->authorPages($authorId, $viewerId, $this->viewerExclusions($viewerId), $limit),
+            $cursor,
+            $viewerId
+        );
+
+        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
+        return $payload;
+    }
+
+    /**
+     * For each of these members, the module of the newest post $viewerId may
+     * see on that member's Activity tab: the same read and page filters as
+     * {@see getActivityForAuthor()}, and the steps of hydration that still
+     * drop a post ({@see shownItems()}: a removed review, a plain repost of
+     * something the viewer may not see). Null when none of the member's last
+     * NEWEST_VISIBLE_AMONG listed posts may be seen.
+     *
+     * One activity read per member and no further pages, and the settings and
+     * filters once for all of them: for a handful of members at a time.
+     *
+     * The caller has already checked that the viewer may see these members;
+     * that check of the activity route is not repeated here.
+     *
+     * @param list<int> $authorIds
+     * @return array<int, int|null> member id => module id
+     * @throws ActivityReadFailedException when a list, the posts or a filter's own read could not be read: never "nothing visible"
+     */
+    public function newestVisibleModules(array $authorIds, int $viewerId): array
+    {
+        if ($authorIds === []) {
+            return [];
+        }
+
+        // One read each for all of them, instead of one per member below.
+        PrivacySettings::prime($authorIds);
+        ProfileSectionVisibility::prime($authorIds);
+        UserMetaRepository::valuesOrUnknown($authorIds, [HandleService::META_HANDLE]);
+        cache_users($authorIds);
+
         $exclusions = $this->viewerExclusions($viewerId);
-        $excluded   = $exclusions->excludedAuthorIds();
-        $hidden     = $exclusions->hiddenActivityIds();
+        $items      = [];
+        $from       = [];
+        foreach ($authorIds as $authorId) {
+            foreach ($this->authorPages($authorId, $viewerId, $exclusions, self::NEWEST_VISIBLE_AMONG)(null)['items'] as $item) {
+                // The module now: the last step may rename a post's kind.
+                $kind                       = $item['post_kind'] ?? null;
+                $module                     = is_string($kind) ? (self::moduleIdsForKinds([$kind])[0] ?? null) : null;
+                $items[]                    = $item;
+                $from[(string) $item['id']] = [$authorId, $module];
+            }
+        }
+
+        // Every filter once, over all these members' posts.
+        $kept = self::filterPage($items, $viewerId, self::pageFilters());
+        if ($kept === null) {
+            throw new ActivityReadFailedException(
+                '[bcc-trust] FeedRankingService: a page filter could not be read for a newest-post check. That is NOT "nothing visible".'
+            );
+        }
+
+        $waiting = [];
+        foreach ($kept as $item) {
+            $waiting[$from[(string) $item['id']][0]][] = $item;
+        }
+
+        // Newest first: a member's next post is looked at only when the last
+        // step drops the one before it. The post that stays decides, also
+        // when it has no module of its own.
+        $out = array_fill_keys($authorIds, null);
+        while ($waiting !== []) {
+            foreach ($this->shownItems(array_column($waiting, 0), $viewerId, $exclusions) as $item) {
+                [$authorId, $module] = $from[(string) $item['id']];
+                $out[$authorId]      = $module;
+                unset($waiting[$authorId]);
+            }
+            $waiting = array_filter(array_map(static fn (array $posts): array => array_slice($posts, 1), $waiting));
+        }
+
+        return $out;
+    }
+
+    /**
+     * Reads one member's Activity tab page by page, as $viewerId may see it,
+     * before the page filters.
+     *
+     * F-438 / F-455: $exclusions comes from {@see viewerExclusions()}, where
+     * a list that could not be read throws (503), never an unfiltered or
+     * silently emptied page.
+     *
+     * @return callable(?string): array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
+     */
+    private function authorPages(int $authorId, int $viewerId, ViewerExclusions $exclusions, int $limit): callable
+    {
+        $excluded = $exclusions->excludedAuthorIds();
+        $hidden   = $exclusions->hiddenActivityIds();
 
         // Group posts: as on the main feed, no exclusion list. A wall is a
         // one-author slice of the same stream, gated in bcc-core's
@@ -1691,31 +1885,17 @@ final class FeedRankingService
         // null = every public module, the unchanged query.
         $moduleIds = self::wallModuleIds($authorId, $viewerId);
 
-        // ⚠ F-54: EXACT mutual-block filter over each page's authors (the
-        // `$excluded` list above is a cheap pre-filter and is NOT
-        // sufficient — see keepUnblockedOrNull()), and every other page
-        // filter: a SECRET page's announcements leave its operator's wall
-        // for a viewer the page does not admit. A page they empty is read
-        // past (F-297), which a wall now needs too: an operator's recent
-        // activity can be a run of notices on a secret page.
-        $payload = self::fetchPastBlockedPages(
-            fn (?string $pageCursor): array => $this->activityFeed->getActivityForAuthor(
-                $authorId,
-                $viewerId,
-                $pageCursor,
-                $limit,
-                $excluded === [] ? null : $excluded,
-                $hidden === []   ? null : $hidden,
-                viewerFriendIds: $friendIds,
-                enforcePostVisibility: $enforceF02,
-                moduleIds: $moduleIds
-            ),
-            $cursor,
-            $viewerId
+        return fn (?string $pageCursor): array => $this->activityFeed->getActivityForAuthor(
+            $authorId,
+            $viewerId,
+            $pageCursor,
+            $limit,
+            $excluded === [] ? null : $excluded,
+            $hidden === []   ? null : $hidden,
+            viewerFriendIds: $friendIds,
+            enforcePostVisibility: $enforceF02,
+            moduleIds: $moduleIds
         );
-
-        $payload['items'] = $this->hydrateFeedItems($payload['items'], $viewerId);
-        return $payload;
     }
 
     /**
@@ -1738,6 +1918,9 @@ final class FeedRankingService
      * already says so, and a member who never touched a switch is
      * unaffected because absent meta means SHOWN.
      *
+     * The automatic watch posts leave the same way while the member hides
+     * their watchlist ({@see WatchPostVisibility}).
+     *
      * ⚠ Only these two sections have a module of their own. About,
      * Verifications, Halls and Operator are profile CONTENT, not activity
      * kinds, so no wall row corresponds to them; Disputes posts
@@ -1755,6 +1938,9 @@ final class FeedRankingService
         }
         if (ProfileSectionVisibility::hides(ProfileSectionVisibility::SECTION_REVIEWS, $authorId, $viewerId)) {
             $hiddenKinds[] = 'review';
+        }
+        if (WatchPostVisibility::hides($authorId, $viewerId)) {
+            $hiddenKinds[] = WatchPostVisibility::KIND;
         }
         if ($hiddenKinds === []) {
             return null;
@@ -2080,7 +2266,21 @@ final class FeedRankingService
             // The root loader already applies it for a real viewer; this is
             // for the shared hot payload, built for nobody.
             self::keepRepostRootsVisibleOrNull(...),
+            // An automatic watch post, and a repost of one, follows its
+            // author's "Hide my watchlist" switch.
+            self::keepVisibleWatchPosts(...),
         ];
+    }
+
+    /**
+     * {@see WatchPostVisibility::keepVisible()}, which never fails a page.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function keepVisibleWatchPosts(array $items, int $viewerId): array
+    {
+        return WatchPostVisibility::keepVisible($items, $viewerId, self::withoutRepostRoot(...));
     }
 
     /**

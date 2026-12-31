@@ -41,6 +41,10 @@ final class NftDiscoveryBoundaryTest extends TestCase
         'app/Domain/Onchain/Admin/NftDiscoveryPage.php',
         'app/Domain/Onchain/Admin/Views/NftCapabilityEditorPanel.php',
         'app/Domain/Onchain/Services/NftDiscoveryControlPlaneSnapshot.php',
+        'app/Domain/Onchain/Admin/NftCollectionListIntake.php',
+        'app/Domain/Onchain/Admin/Views/NftCollectionListPanel.php',
+        'app/Domain/Onchain/Support/CollectionListRun.php',
+        'app/Domain/Onchain/Services/ReviewedCollectionService.php',
         // ⚠ `CosmwasmPassStopReason.php` LEFT THIS LIST IN S8 — the file is
         // deleted. Every rule here reads the file it names, so a stale entry
         // turns each sweep into a warning over an empty string rather than a
@@ -512,6 +516,30 @@ final class NftDiscoveryBoundaryTest extends TestCase
         }
     }
 
+
+    /**
+     * A pasted list is still one contract per form post: its routes are
+     * admin-post only, and one request never loops over lookups or creations.
+     */
+    public function testThePastedListHasNoOtherWayInAndNoLoopOverContracts(): void
+    {
+        $code = self::code('app/Domain/Onchain/Admin/NftCollectionListIntake.php');
+
+        preg_match_all('/add_action\(\s*([^,]+),/', $code, $hooks);
+        self::assertCount(4, $hooks[1]);
+        foreach ($hooks[1] as $hook) {
+            self::assertStringStartsWith("'admin_post_' . self::ACTION_", trim($hook));
+        }
+
+        self::assertSame(1, substr_count($code, '->add('));
+        self::assertSame(1, substr_count($code, '->createCommunity('));
+        foreach (['lookUp', 'create'] as $step) {
+            self::assertSame(1, substr_count($code, 'self::' . $step . '('), $step . '() has one caller');
+            $body = substr($code, (int) strpos($code, 'function ' . $step . '('));
+            $body = substr($body, 0, (int) strpos($body, "\n    }"));
+            self::assertDoesNotMatchRegularExpression('/\b(?:for|foreach|while)\s*\(/', $body, $step . '() works on one line');
+        }
+    }
 
     /**
      * No bulk, family-wide or automatic control exists.

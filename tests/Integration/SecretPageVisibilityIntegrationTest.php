@@ -8,6 +8,7 @@ use BCC\Core\Repositories\PeepSoPagePrivacy;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
 use BCC\Trust\Core\Repositories\ReadModelHealthRepository;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
@@ -61,6 +62,8 @@ final class SecretPageVisibilityIntegrationTest extends TestCase
     protected function setUp(): void
     {
         $this->ensureTables();
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
+        WatcherTables::ensure();
 
         $GLOBALS['wpdb']->clearFaultInjection();
         \BCC\Core\Log\Logger::reset();

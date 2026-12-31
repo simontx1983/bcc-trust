@@ -19,8 +19,8 @@ if (!defined('ABSPATH')) {
  * literal "active session count" isn't a meaningful query. What IS
  * meaningful, and what this page exposes:
  *
- *   1. JWT lifetime configuration — TTL_SECONDS + REFRESH_GRACE_SECONDS
- *      from BCC\Trust\Core\Support\JwtToken. Informational only.
+ *   1. JWT lifetime configuration — TTL_SECONDS, REFRESH_GRACE_SECONDS
+ *      and MAX_SESSION_SECONDS from BCC\Trust\Core\Support\JwtToken. Informational only.
  *   2. Recent auth events from the activity log (account_email_changed,
  *      account_password_changed, sessions_revoked_all, account_deleted,
  *      wallet_linked, wallet_unlinked) — the audit-trail of identity-
@@ -203,9 +203,14 @@ final class SessionsPage
             esc_html(self::humanDuration($grace))
         );
         printf(
-            '<tr><th>Effective max-age</th><td><code>%d</code> &nbsp; <span style="color:var(--bcc-text-muted);">(%s — TTL + grace)</span></td></tr>',
+            '<tr><th>One token, never renewed</th><td><code>%d</code> &nbsp; <span style="color:var(--bcc-text-muted);">(%s — TTL + grace)</span></td></tr>',
             $totalTtl,
             esc_html(self::humanDuration($totalTtl))
+        );
+        printf(
+            '<tr><th>MAX_SESSION_SECONDS</th><td><code>%d</code> &nbsp; <span style="color:var(--bcc-text-muted);">(%s from the sign-in, renewals included)</span></td></tr>',
+            JwtToken::MAX_SESSION_SECONDS,
+            esc_html(self::humanDuration(JwtToken::MAX_SESSION_SECONDS))
         );
 
         echo '</tbody></table>';

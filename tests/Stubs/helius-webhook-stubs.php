@@ -12,6 +12,7 @@
  *   marked         list<string>    signatures markSeen accepted this run
  *   deleted_args   list<list<string>>  deleteSignatures call args
  *   ingest_calls   int             NftHoldingsIndexer::ingest invocation count
+ *   ingested       list<array<string,mixed>>  events of the last successful ingest
  *   metrics        list<array{string,string}>  DegradationMetrics::record calls
  */
 
@@ -68,6 +69,7 @@ namespace BCC\Trust\Onchain\Services {
                 if (!empty($GLOBALS['__bcc_helius_fixture']['ingest_throws'])) {
                     throw new \RuntimeException('simulated ingest failure');
                 }
+                $GLOBALS['__bcc_helius_fixture']['ingested'] = $events;
             }
         }
     }
@@ -80,6 +82,7 @@ namespace BCC\Trust\Onchain\Services {
             public const OUTCOME_NO_PAYLOAD  = 'no_payload';
             public const OUTCOME_NO_CHAIN    = 'no_chain';
             public const OUTCOME_DEDUPE_FAILED = 'dedupe_failed';
+            public const OUTCOME_INGEST_FAILED = 'ingest_failed';
 
             /** @param array<string, mixed> $data */
             public static function record(array $data): void

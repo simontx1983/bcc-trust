@@ -317,19 +317,11 @@ final class WatchingRepository
     }
 
     /**
-     * Bulk reverse-lookup: given a set of user_ids (followed users),
-     * resolve each to its peepso-page (if any) so the watchlist can
-     * surface validator / project / creator card_kinds with real
-     * post_name slugs in URLs.
+     * The published pages these members run, best first, keyed by user_id.
+     * Users with no peepso-page are absent from the map.
      *
-     * Returns EVERY candidate page per user, best first, keyed by user_id.
-     * Users with no peepso-page are absent from the map (caller falls back
-     * to 'member' kind).
-     *
-     * ⚠ The caller picks, not this method: the first candidate the VIEWER
-     * may see wins (WatchingService::pageInfoVisibleTo, PageAccess). A
-     * SECRET page the viewer is not in is skipped, so the next candidate,
-     * or none, takes its place, exactly as if that page did not exist.
+     * ⚠ Not for a watchlist: which member runs which page is not something a
+     * follow of the member tells the viewer.
      *
      * Multi-page-per-user order (LOCKED — deterministic):
      *   1. Highest-priority _bcc_page_type first — validator > builder > nft > unknown.
@@ -393,62 +385,6 @@ final class WatchingRepository
             // Rows are ORDER BYed by user, then priority + ID, so each
             // user's list comes out best first.
             $map[(int) $row->user_id][] = $row;
-        }
-        return $map;
-    }
-
-    /**
-     * Bulk-resolve follow_id → card_handle for a small set of
-     * follow_ids. Used by the §C3 batch aggregator to enrich the
-     * top-3 cards in the bcc_watch_batch_emitted event payload so
-     * subscribers (feed writer, notification dispatcher) don't
-     * re-fetch handles for content the aggregator already touched.
-     *
-     * Resolution: bcc_handle preferred; PublicIdentity fallback
-     * ('member-{id}'), never user_login.
-     *
-     * Bounded by LIMIT 50 — the §C3 contract caps top-cards
-     * display at 3, and even allowing for a generous future cap
-     * 50 is well above realistic per-batch cardinality.
-     *
-     * @param list<int> $followIds
-     * @return array<int, string> follow_id => handle
-     */
-    public function findHandlesForFollowIds(array $followIds): array
-    {
-        if ($followIds === []) {
-            return [];
-        }
-
-        global $wpdb;
-        $follows  = $wpdb->prefix . 'peepso_user_followers';
-        $users    = $wpdb->users;
-        $usermeta = $wpdb->usermeta;
-
-        $placeholders = implode(',', array_fill(0, count($followIds), '%d'));
-
-        /** @var list<object{follow_id: int|numeric-string, bcc_handle: string|null, user_id: int|numeric-string}>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT uf.uf_id              AS follow_id,
-                    handle.meta_value     AS bcc_handle,
-                    uf.uf_passive_user_id AS user_id
-               FROM {$follows} uf
-               INNER JOIN {$users} u
-                  ON u.ID = uf.uf_passive_user_id
-               LEFT JOIN {$usermeta} handle
-                  ON handle.user_id = uf.uf_passive_user_id
-                 AND handle.meta_key = 'bcc_handle'
-              WHERE uf.uf_id IN ({$placeholders})
-              LIMIT 50",
-            ...$followIds
-        ));
-
-        $map = [];
-        foreach ($rows ?: [] as $row) {
-            $map[(int) $row->follow_id] = \BCC\Trust\Core\Support\PublicIdentity::handle(
-                (int) $row->user_id,
-                $row->bcc_handle
-            );
         }
         return $map;
     }
@@ -643,12 +579,10 @@ final class WatchingRepository
      * `uf.uf_passive_user_id`. `$like` is bcc-core's
      * UserMetaRepository::nameQueryLike(); NULL is no filter.
      *
-     * A followed member matches by what the list shows for them:
-     *   - their @handle, or their display name only where others see it
-     *     (bcc-core's shared filter, F-512: never a hidden real name);
-     *   - or the title or slug of one of their PUBLISHED, NON-SECRET pages,
-     *     the page a resolved item shows. A secret page's title is never
-     *     searched, so a search cannot reveal one.
+     * A followed member matches by what the list shows for them: their
+     * @handle, or their display name only where others see it (bcc-core's
+     * shared filter, F-512: never a hidden real name). ⚠ Not the pages they
+     * run: a match on a page's title would say who runs it.
      *
      * The caller checks that bcc-core has the filter before passing a
      * `$like` (WatchingService::getWatching()).
@@ -661,16 +595,9 @@ final class WatchingRepository
             return ['', []];
         }
 
-        global $wpdb;
-
         return [
-            ' AND (' . \BCC\Core\Repositories\UserMetaRepository::publicNameMatchSql('uf.uf_passive_user_id')
-            . " OR EXISTS (SELECT 1 FROM {$wpdb->posts} AS bcc_wq_p"
-            . ' WHERE bcc_wq_p.post_author = uf.uf_passive_user_id'
-            . " AND bcc_wq_p.post_type = 'peepso-page' AND bcc_wq_p.post_status = 'publish'"
-            . ' AND ' . \BCC\Core\Repositories\PeepSoPagePrivacy::notSecretSql('bcc_wq_p.ID')
-            . ' AND (bcc_wq_p.post_title LIKE %s OR bcc_wq_p.post_name LIKE %s)))',
-            [$like, $like, $like, $like],
+            ' AND ' . \BCC\Core\Repositories\UserMetaRepository::publicNameMatchSql('uf.uf_passive_user_id'),
+            [$like, $like],
         ];
     }
 }

@@ -10,6 +10,7 @@ use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Services\Feed\FeedHydrationPipeline;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\GroupContextResolver;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -281,6 +282,30 @@ final class SecretPageFeedProjectionTest extends TestCase
         $this->firstPage([self::secretNotice(2)]);
 
         self::assertSame(['feed_2'], self::ids($this->service()->getActivityForAuthor(self::OPERATOR, self::MEMBER)));
+    }
+
+    /** The newest visible post, by the wall's own filters, from one read. */
+    public function testTheNewestVisibleModuleSkipsTheNoticeAViewerMayNotSee(): void
+    {
+        require_once CoreSibling::require('src/Feed/FeedItemNormalizer.php');
+        $this->firstPage([self::secretNotice(2), self::post(1)]);
+        $newest = fn (int $viewer): array => $this->service()->newestVisibleModules([self::OPERATOR], $viewer);
+
+        self::assertSame([self::OPERATOR => 1], $newest(self::STRANGER));
+        self::assertSame([self::OPERATOR => 1], $newest(0), 'anonymous');
+        self::assertSame([self::OPERATOR => 205], $newest(self::MEMBER), 'a member of the page sees the notice');
+    }
+
+    public function testNothingVisibleAmongTheLastPostsIsNullWithoutReadingOn(): void
+    {
+        require_once CoreSibling::require('src/Feed/FeedItemNormalizer.php');
+        $GLOBALS['__bcc_spf']['pages'] = [
+            ''   => \bcc_spf_page([self::secretNotice(2)], 'c2'),
+            'c2' => \bcc_spf_page([self::openNotice(3)]),
+        ];
+
+        self::assertSame([self::OPERATOR => null], $this->service()->newestVisibleModules([self::OPERATOR], self::STRANGER));
+        self::assertSame(['getActivityForAuthor:'], $GLOBALS['__bcc_spf']['reads']);
     }
 
     public function testThePageFeedRunsTheSameFilters(): void

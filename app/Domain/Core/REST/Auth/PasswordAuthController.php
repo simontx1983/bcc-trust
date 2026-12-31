@@ -265,6 +265,9 @@ final class PasswordAuthController
                     409
                 );
             }
+            if ($code === \BCC\Trust\Core\Services\AccountRecoveryService::ADDRESS_BUSY) {
+                return ApiResponse::error('bcc_unavailable', 'Sign-up is unavailable. Please try again.', 503);
+            }
             // Never the typed email (security review, 2026-11-18): the code
             // and WordPress's own message are enough to triage an insert
             // failure, and a log is no place for a member's address.

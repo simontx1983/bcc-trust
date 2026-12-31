@@ -28,6 +28,13 @@
  * hygiene backfill writes too, so the two stop fighting, and PeepSo's own
  * surfaces stop showing logins. Real first/last names are untouched.
  *
+ * The option itself is held at 0. A member's public name is the one they
+ * chose (wp_users.display_name, see PublicIdentity). With the option on, in
+ * either mode, PeepSo answers WordPress's own lookup of a member with its
+ * computed name instead, so get_userdata() no longer returns the stored one.
+ * The filter above stays for PeepSo's own screens and mails, which use the
+ * computed name whatever the option says.
+ *
  * @package BCC\Trust\Core\Support
  */
 
@@ -41,9 +48,27 @@ if (!defined('ABSPATH')) {
 
 final class PeepSoNameParts
 {
+    /** PeepSo's "Use PeepSo names everywhere" setting. */
+    public const OPTION = 'use_name_everywhere';
+
     public static function register(): void
     {
         add_filter('peepso_get_name_parts', [self::class, 'filter'], 10, 2);
+        add_filter('peepso_filter_get_option_' . self::OPTION, [self::class, 'keepStoredNames'], PHP_INT_MAX);
+    }
+
+    /**
+     * PeepSo's `use_name_everywhere` option, last: always 0 ("No"), whatever
+     * the stored setting says. PeepSo applies this filter on every read of
+     * the option, so its admin screen shows "No" too.
+     *
+     * @param mixed $stored the saved value (ignored)
+     */
+    public static function keepStoredNames(mixed $stored = 0): int
+    {
+        unset($stored);
+
+        return 0;
     }
 
     /**

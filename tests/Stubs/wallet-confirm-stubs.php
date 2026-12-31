@@ -189,9 +189,24 @@ namespace {
             }
         }
     }
+    if (!function_exists('add_action')) {
+        function add_action(string $hook, callable $cb, int $priority = 10, int $args = 1): bool
+        {
+            return add_filter($hook, $cb, $priority, $args);
+        }
+        function remove_action(string $hook, callable $cb, int $priority = 10): bool
+        {
+            return remove_filter($hook, $cb, $priority);
+        }
+    }
     if (!function_exists('wp_delete_user')) {
+        /** Like core: reads the member itself, and hands that record to `delete_user` before the delete. */
         function wp_delete_user(int $id): bool
         {
+            $u = $GLOBALS['__bcc_ph']['users'][$id];
+            foreach ($GLOBALS['__bcc_ph']['filters']['delete_user'] ?? [] as $cb) {
+                $cb($id, null, new \WP_User($id, $u['email'], $u['login'], $u['display']));
+            }
             $GLOBALS['__bcc_wc']['deleted'][] = $id;
             return true;
         }

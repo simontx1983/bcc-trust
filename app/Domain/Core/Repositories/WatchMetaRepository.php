@@ -8,7 +8,8 @@
  * Scope: this repository owns the bcc_watch_meta table only. Queries
  * that JOIN with peepso_follower (e.g., the watchlist list endpoint)
  * belong in a Service that composes this Repository with the PeepSo
- * follow store — never inline here.
+ * follow store — never inline here. The one exception is
+ * {@see WatchMetaRepository::deleteForMember()}.
  *
  * Uniqueness: follow_id is PK, so 1:1 with peepso_follower rows.
  *
@@ -19,6 +20,8 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -34,6 +37,8 @@ if (!defined('ABSPATH')) {
  */
 class WatchMetaRepository
 {
+    use GuardsReadFailures;
+
     /** Explicit projection of the columns consumed by this repository. */
     private const COLUMNS = 'follow_id, tier_at_watch, batch_id, watched_at';
 
@@ -105,48 +110,43 @@ class WatchMetaRepository
     }
 
     /**
-     * Fetch members for many batches in one round-trip. Used by the §A3
-     * feed-body hydrator to compose watch_batch top_cards across a feed
-     * page.
+     * Delete up to $limit rows of the follows a member made or got, for the
+     * deletion of their account.
      *
-     * Rows are returned grouped by batch_id, ordered within each
-     * group by (watched_at ASC, follow_id ASC) — the same order the
-     * §C3 aggregator used to pick the top 3, so the rendered feed
-     * top_cards matches the at-emit-time top_cards exactly.
+     * The one place here that reads PeepSo's follower table: nothing else
+     * says whose row it is. So it has to run before those rows go.
      *
-     * Bounded by LIMIT 1000 — covers a feed page of ~50 batches with
-     * ~20 members each.
-     *
-     * @param list<string> $batchIds
-     * @phpstan-return array<string, list<WatchMetaRow>>
+     * @return int follows found (fewer than $limit: none are left)
+     * @throws RepositoryReadFailure when a statement did not run
      */
-    public function findManyByBatchIds(array $batchIds): array
+    public function deleteForMember(int $userId, int $limit): int
     {
-        if ($batchIds === []) {
-            return [];
-        }
-
         global $wpdb;
-        $placeholders = implode(',', array_fill(0, count($batchIds), '%s'));
+        $follows = $wpdb->prefix . 'peepso_user_followers';
 
-        /** @var list<WatchMetaRow>|null $rows */
-        $rows = $wpdb->get_results($wpdb->prepare(
-            'SELECT ' . self::COLUMNS . " FROM {$this->table}
-              WHERE batch_id IN ({$placeholders})
-              ORDER BY batch_id ASC, watched_at ASC, follow_id ASC
-              LIMIT 1000",
-            ...$batchIds
-        ));
-
-        $map = [];
-        foreach ($rows ?: [] as $row) {
-            $bid = (string) $row->batch_id;
-            if (!isset($map[$bid])) {
-                $map[$bid] = [];
-            }
-            $map[$bid][] = $row;
+        $rows = self::runRead((string) $wpdb->prepare(
+            "(SELECT f.uf_id FROM {$follows} f JOIN {$this->table} m ON m.follow_id = f.uf_id
+               WHERE f.uf_active_user_id = %d LIMIT %d)
+             UNION
+             (SELECT f.uf_id FROM {$follows} f JOIN {$this->table} m ON m.follow_id = f.uf_id
+               WHERE f.uf_passive_user_id = %d LIMIT %d)
+             LIMIT %d",
+            $userId,
+            $limit,
+            $userId,
+            $limit,
+            $limit
+        ), __FUNCTION__, true);
+        if ($rows === []) {
+            return 0;
         }
-        return $map;
+
+        $ids = implode(',', array_map(static fn (object $row): int => (int) ($row->uf_id ?? 0), $rows));
+        if ($wpdb->query("DELETE FROM {$this->table} WHERE follow_id IN ({$ids})") === false) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, self::lastReadError());
+        }
+
+        return count($rows);
     }
 
     /**

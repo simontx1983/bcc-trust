@@ -82,10 +82,25 @@ final class PeepSoNamePartsNeverLoginTest extends TestCase
     {
         PeepSoNameParts::register();
         self::assertSame(
-            [['peepso_get_name_parts', [PeepSoNameParts::class, 'filter'], 10, 2]],
+            [
+                ['peepso_get_name_parts', [PeepSoNameParts::class, 'filter'], 10, 2],
+                ['peepso_filter_get_option_use_name_everywhere', [PeepSoNameParts::class, 'keepStoredNames'], PHP_INT_MAX, 1],
+            ],
             $GLOBALS['__pn_filters']
         );
     }
+
+    /**
+     * With the option on, in either mode, PeepSo answers WordPress's lookup
+     * of a member with its computed name instead of the stored one.
+     */
+    public function testPeepSosNameOptionReadsAsNoWhateverIsStored(): void
+    {
+        foreach ([null, false, '', 0, '0', 1, '1', 2, '2'] as $stored) {
+            self::assertSame(0, PeepSoNameParts::keepStoredNames($stored));
+        }
+    }
+
     /**
      * Review finding on #602: a REAL first name equal to the login must not
      * be swapped, or aggressive mode would write "<handle> Tx" into

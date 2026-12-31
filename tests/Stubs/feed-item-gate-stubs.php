@@ -123,6 +123,12 @@ namespace BCC\Trust\Core {
             {
                 return new Repositories\HiddenActivityRepository();
             }
+
+            /** Never asked here: no post of this world is in a community. */
+            public function groupsService(): Services\GroupsService
+            {
+                return (new \ReflectionClass(Services\GroupsService::class))->newInstanceWithoutConstructor();
+            }
         }
     }
 }

@@ -158,7 +158,8 @@ final class GroupMembersService
         //     as for the rows), read once for the page. An open roster's
         //     rows were already judged by it; owner and manager views, and
         //     closed and secret rosters, show every tile, so their cards
-        //     are judged here.
+        //     are judged here. The same answer decides the tile's own
+        //     fields: without it, only the basics.
         if ($visible === null) {
             $visible = $userIds === [] ? [] : array_fill_keys(ProfileAccess::filterVisible($userIds, false), true);
         }
@@ -182,6 +183,10 @@ final class GroupMembersService
                 // will momentarily disagree with items.length but
                 // self-heals on the next paginate.
                 continue;
+            }
+
+            if (!isset($visible[$userId])) {
+                $summary = UserViewService::basicSummary($summary);
             }
 
             $item         = array_merge($summary, self::rosterFields($row, $withJoinTimes));
