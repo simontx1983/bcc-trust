@@ -23,9 +23,11 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoActivityRepository;
+use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Core\Plugin;
@@ -104,7 +106,11 @@ final class BlogService
     /**
      * Return paginated blog items authored by $userId, newest-first.
      *
+     * Empty when the signed-in viewer and the author have blocked each other,
+     * in either direction, as on the Activity tab (§K1).
+     *
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
+     * @throws ActivityReadFailedException when a read that decides did not run
      */
     public function getUserBlog(
         int $userId,
@@ -171,6 +177,16 @@ final class BlogService
                 'session_viewer_id'  => $sessionViewerId,
                 'profile_user_id'    => $userId,
             ]);
+        }
+
+        // §K1 blocks, exact for this one author. False without a query for
+        // the author and for a signed-out visitor.
+        $blocked = PeepSoBlockRepository::isMutuallyBlockedOrUnknown($sessionViewerId, $userId);
+        if ($blocked === null) {
+            throw new ActivityReadFailedException('[bcc-trust] BlogService: the block state could not be read.');
+        }
+        if ($blocked) {
+            return self::emptyPage();
         }
 
         // Over-fetch by 1 to detect has_more without a separate count.
