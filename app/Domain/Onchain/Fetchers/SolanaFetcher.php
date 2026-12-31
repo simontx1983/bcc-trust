@@ -842,7 +842,8 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             if ($isIt($v)) {
                 $address = (string) ($v['nodePubkey'] ?? '');
                 // Names from the cache only: this path never makes the names
-                // read (the index run does). No cache = the stored name is kept.
+                // read (the index run does). No name in it = the stored name
+                // is kept: only the index run knows whether it may go.
                 $monikers = $this->cachedMonikers($all);
 
                 // ⚠ NO RANK FROM A SINGLE VALIDATOR. A rank is a position in
@@ -856,7 +857,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                     0,
                     self::voteAccountIndex($all)['votes'][$address] ?? null,
                     $monikers[$address] ?? null,
-                    $monikers === null
+                    !isset($monikers[$address])
                 );
                 unset($mapped['voting_power_rank']);
 

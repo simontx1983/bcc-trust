@@ -75,6 +75,12 @@ final class SolanaVoteGate
         return $this->decision->writes;
     }
 
+    /** Was the list judged to be at fault? Then nobody is gone for not being let through. */
+    public function braked(): bool
+    {
+        return $this->decision->brake;
+    }
+
     /**
      * Ask the two services about the histories this run could not settle.
      * Only when both say the same is anything decided.

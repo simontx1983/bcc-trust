@@ -843,11 +843,13 @@ class ChainRefreshService
                             if (ValidatorRepository::markIndexed($chainId, $listed, $runAt)) {
                                 // Retiring is destructive, so it asks for more
                                 // than a clean verdict: the same verified
-                                // baseline page creation needs (below), and
-                                // addresses to have been stamped at all.
+                                // baseline page creation needs (below),
+                                // addresses to have been stamped at all, and no
+                                // brake: what it stops is listed, only unstamped.
                                 if (ValidatorIndexCleanRuns::record($chainId, $runAt)
                                     && $mintBaselineVerified
                                     && $listed !== []
+                                    && !($gate?->braked() ?? false)
                                 ) {
                                     self::retireUnlisted($chainId, (string) $chain->name, $runAt);
                                 }

@@ -73,6 +73,26 @@ final class IndexRunSolanaGateTest extends TestCase
         self::assertSame($steps, array_values(array_intersect(array_column(\IndexRunRecorder::$calls, 0), $steps)));
     }
 
+    /** @return array<string, array{bool}> */
+    public static function brake(): array
+    {
+        return ['the brake is on' => [true], 'the brake is off' => [false]];
+    }
+
+    /** What the brake stops is listed, only not stamped: nobody is retired for that. The run still counts. */
+    #[DataProvider('brake')]
+    public function testUnderTheBrakeNobodyIsRetired(bool $braked): void
+    {
+        \IndexRunRecorder::$gateBraked = $braked;
+        $before = array_map(static fn (int $i): string => gmdate('Y-m-d H:i:s', (int) strtotime(self::RUN_AT . ' UTC') - $i * 4 * 3600), range(1, 17));
+        \IndexRunRecorder::$options['bcc_onchain_validator_clean_runs'] = [self::CHAIN => $before];
+
+        self::index(400, 410);
+
+        self::assertCount($braked ? 0 : 1, \IndexRunRecorder::callsOf('validators.retireUnlisted'));
+        self::assertSame(self::RUN_AT, \IndexRunRecorder::$options['bcc_onchain_validator_clean_runs'][self::CHAIN][0]);
+    }
+
     public function testWithNoAnswerFromTheGateNothingIsWritten(): void
     {
         \IndexRunRecorder::$gateThrows = true;

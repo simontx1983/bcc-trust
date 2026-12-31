@@ -62,6 +62,9 @@ namespace {
         /** The Solana gate throws instead of answering. */
         public static bool $gateThrows = false;
 
+        /** Is the gate's brake on. */
+        public static bool $gateBraked = false;
+
         public static function reset(): void
         {
             self::$chains       = [];
@@ -75,6 +78,7 @@ namespace {
             self::$retired      = 0;
             self::$refusals     = [];
             self::$gateThrows   = false;
+            self::$gateBraked   = false;
         }
 
         public static function record(string $what, mixed $detail = null): void
@@ -336,6 +340,11 @@ namespace BCC\Trust\Onchain\Services {
             public function validators(): array
             {
                 return array_slice($this->list, 0, -1);
+            }
+
+            public function braked(): bool
+            {
+                return \IndexRunRecorder::$gateBraked;
             }
 
             public function settle(): void

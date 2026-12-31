@@ -23,7 +23,9 @@ if (!defined('ABSPATH')) {
  *   V's history is not the stored  takes nothing, checked with two services.
  *                                  A suspicion is over when a list shows the
  *                                  stored one again; once both services have
- *                                  confirmed it, only when both show it
+ *                                  confirmed it, only when both show it. They
+ *                                  are asked whenever the list doesn't say
+ *                                  the opposite
  *   V gone, I names nothing        it has left the list
  *   V gone or unknown, I names     held, staff decide; a row nothing hangs on
  *     one other account              (no page, claim or wallet) takes it
@@ -38,10 +40,11 @@ if (!defined('ABSPATH')) {
  *
  * THE BRAKE: when more than one listed validator in ten (and at least
  * BRAKE_MIN) would be stopped in the same run, the list or its format is at
- * fault, not the validators. No case is opened then; suspicions are still
- * kept and those rows take nothing. Only what THIS list says counts, so the
- * brake is off with the first good one. A row without a stored vote account
- * never counts: that value is missing here, not in the list.
+ * fault, not the validators. No case is opened then and nobody is added; a
+ * case that is open goes on, suspicions are still kept and those rows take
+ * nothing. Only what THIS list says counts, so the brake is off with the
+ * first good one. A row without a stored vote account never counts: that
+ * value is missing here, not in the list.
  *
  * Pure: no database, no clock, no network. The caller stores the result.
  *
@@ -112,8 +115,8 @@ final class SolanaRowDecision
     /** @var array<string, true> */
     private array $storedNodes = [];
 
-    /** @var array<int, SolanaState> new holds, dropped again when the brake is on */
-    private array $newHolds = [];
+    /** @var array<int, SolanaState> rows with a new case, dropped again when the brake is on */
+    private array $newCases = [];
 
     private int $stopped = 0;
 
@@ -150,11 +153,12 @@ final class SolanaRowDecision
         if ($this->brake) {
             $this->ask = [];
         } else {
-            $this->states += $this->newHolds;
+            $this->states = array_replace($this->states, $this->newCases);
             uasort($this->ask, static fn (array $a, array $b): int => [$b['suspected'], $a['checked']] <=> [$a['suspected'], $b['checked']]);
         }
 
-        if ($addNew) {
+        // A list that may be wrong adds nobody: a page is made for a new row.
+        if ($addNew && !$this->brake) {
             $this->addNew($entries);
         }
     }
@@ -255,8 +259,8 @@ final class SolanaRowDecision
             if ($next['case_state'] === self::SUSPECTED) {
                 $this->stopped += $verdict === VoteCreditHistory::SUSPICIOUS ? 1 : 0;
                 $this->ask[$id] = ['suspected' => true] + $ask;
-            } elseif ($goesOn) {
-                $this->ask[$id] = $ask;
+            } elseif ($verdict !== VoteCreditHistory::SUSPICIOUS) {
+                $this->ask[$id] = $ask; // also when the stored epoch has left the list
             }
 
             return;
@@ -272,19 +276,28 @@ final class SolanaRowDecision
         }
 
         $next = $state;
+        $case = null;
         $next['unclear_since'] = $goesOn ? null : ($state['unclear_since'] ?? $this->now);
         if ($same) {
             $next = self::closed($next);
             $this->write($row, $entry, $vote, false);
         } else {
             $taken = isset($this->storedNodes[$node]) || count($this->byNode[$node]) > 1;
-            $next  = self::opened($next, $taken ? self::IDENTITY_TAKEN : self::NEW_IDENTITY, self::WAITING, $node, $vote, $this->now);
+            $case  = $taken ? self::IDENTITY_TAKEN : self::NEW_IDENTITY;
             if ($goesOn) {
                 $this->write($row, $entry, $vote, true);
             }
         }
         if ($goesOn || ($same && !$stored)) {
             $next = self::withHistory($next, $vote, $credits->lastFinished($this->newestEpoch));
+        }
+        if ($case !== null) {
+            $open = self::opened($next, $case, self::WAITING, $node, $vote, $this->now);
+            if ([$state['case_kind'], $state['seen_identity'], $state['seen_vote']] === [$case, $node, $vote]) {
+                $next = $open; // the same case as before: it goes on under the brake too
+            } else {
+                $this->newCases[$id] = $open;
+            }
         }
         $this->put($row, $next);
         if (!$goesOn && $stored) {
@@ -368,7 +381,7 @@ final class SolanaRowDecision
             return;
         }
         $this->stopped += $row['vote_account'] !== null ? 1 : 0;
-        $this->newHolds[$row['id']] = $next;
+        $this->newCases[$row['id']] = $next;
     }
 
     /** @param SolanaRow $row */

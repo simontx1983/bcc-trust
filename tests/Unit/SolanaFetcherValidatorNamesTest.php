@@ -315,6 +315,19 @@ final class SolanaFetcherValidatorNamesTest extends TestCase
         self::assertTrue($row['keep_moniker']);
         self::assertCount(1, \BccWire::$urls, 'only the vote-account read: the names read is the index run\'s');
     }
+
+    /** The names were read and this identity published none: the short address never replaces a stored name here. */
+    public function testASingleReadOfAnUnnamedValidatorKeepsTheStoredName(): void
+    {
+        \BccWire::$queue = [self::voteAccounts(), self::infoAccounts([self::ID_B => 'Beta'])];
+        $this->index();
+
+        $data = $this->fetcher()->enrich_validator(self::ID_A, (object) ['id' => '7', 'vote_account' => self::VOTE_A]);
+
+        self::assertSame(self::ID_A, $data['operator_address']);
+        self::assertTrue($data['keep_moniker']);
+    }
+
     // ── what the index run needs to know which validator an entry is ───
 
     /** Each entry carries its own vote account and history, also when its identity names two. */

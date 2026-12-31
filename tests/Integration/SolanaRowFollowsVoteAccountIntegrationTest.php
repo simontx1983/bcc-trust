@@ -523,6 +523,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertSame('not_open', SolanaIdentityChange::confirm($id, self::a('N')), 'a second click finds no case');
 
         $unnamed = ['name_published' => false, 'moniker' => 'NNNNNN...NNNN'] + $this->entry('N', 'V');
+        self::assertTrue(ValidatorRepository::enrichByOperator(['moniker' => 'NNNNNN...NNNN', 'keep_moniker' => true] + $this->entry('N', 'V'), 3600));
+        self::assertSame('Stored name', $this->row($id)[2], 'also between two runs');
         $this->run_([$unnamed]);
         self::assertSame('Stored name', $this->row($id)[2], 'its name stays until the new address publishes one');
         $this->run_([$this->entry('N', 'V', name: 'New name')]);

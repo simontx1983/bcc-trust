@@ -224,6 +224,10 @@ final class SolanaRowDecisionTest extends TestCase
         self::assertSame([[], []], [$back->writes, $back->states]);
         self::assertFalse($back->ask[1]['suspected']);
 
+        $late = self::run_([self::entry('I', 'V', [[1135, 900, 800], [1136, 950, 900]])], [$row]);
+        self::assertSame([[], []], [$late->writes, $late->states], 'the stored epoch has left the list: still held');
+        self::assertSame([1], array_keys($late->ask), 'but the services still have it');
+
         $still = self::run_([self::entry('I', 'V', self::OTHER_HISTORY)], [$row]);
         self::assertSame([[], [], []], [$still->writes, $still->states, $still->ask]);
     }
@@ -387,6 +391,39 @@ final class SolanaRowDecisionTest extends TestCase
         self::assertSame([D::HISTORY, D::SUSPECTED, 'I2', 'V2'], self::case_($d, 2), 'suspicions are always kept');
         self::assertSame($brake ? [null, null, null, null] : [D::OTHER_VOTE, D::HELD, 'I1', 'W1'], self::case_($d, 1), 'no case is opened under the brake');
         self::assertCount($brake ? 0 : $stopped - 1, $d->ask);
+    }
+
+    /** Under the brake nothing new begins: no case and no validator. What was open goes on. */
+    public function testUnderTheBrakeNothingNewBegins(): void
+    {
+        $open    = ['case_kind' => D::NEW_IDENTITY, 'case_state' => D::WAITING, 'seen_identity' => 'N2', 'seen_vote' => 'V2', 'case_since' => self::OLD, 'checked_at' => self::OLD];
+        $entries = [self::entry('N1', 'V1', [[1127, 600, 500], [1128, 700, 600], [1129, 750, 700], [1130, 760, 750]]), self::entry('N2', 'V2'), self::entry('M3', 'V3'), self::entry('N4', 'V4'), self::entry('N5', 'V5'), self::entry('X', 'VX')];
+        $rows    = [self::row(1, 'I1', 'V1', ['epoch' => 1127, 'credits' => 600]), self::row(2, 'I2', 'V2', $open), self::row(3, 'I3', 'V3', ['seen_identity' => 'N3', 'seen_vote' => 'V3'] + $open),
+            self::row(4, 'I4', 'V4', ['case_kind' => D::IDENTITY_TAKEN, 'seen_identity' => 'N4', 'seen_vote' => 'V4'] + $open), self::row(5, 'I5', 'V5', ['seen_identity' => 'N5', 'seen_vote' => 'W5'] + $open)];
+        for ($i = 10; $i < 30; $i++) {
+            $entries[] = self::entry('I' . $i, 'V' . $i, []);
+            $rows[]    = self::row($i, 'I' . $i, 'V' . $i);
+        }
+
+        $d = self::run_($entries, $rows);
+        self::assertTrue($d->brake);
+        self::assertSame(['I1', 'I2', 'I3', 'I4', 'I5'], array_keys(self::writes($d)), 'their figures go on, and X is not added');
+        self::assertTrue(self::writes($d)['I1']['keep_stored_name']);
+        self::assertSame([null, null, null, null], self::case_($d, 1), 'no new case');
+        self::assertSame([1128, 700], [$d->states[1]['epoch'], $d->states[1]['credits']], 'its history is stored all the same');
+        self::assertSame([D::NEW_IDENTITY, D::WAITING, 'N2', 'V2'], self::case_($d, 2), 'an open case goes on');
+        self::assertSame([self::OLD, self::NOW], [$d->states[2]['case_since'], $d->states[2]['checked_at']]);
+        self::assertSame([], array_intersect([3, 4, 5], array_keys($d->states)), 'another identity, kind or vote account is another case: not now');
+
+        $calm = self::run_($entries, $rows, others: 300);
+        self::assertFalse($calm->brake);
+        self::assertArrayHasKey('X', self::writes($calm));
+        self::assertSame([D::NEW_IDENTITY, D::WAITING, 'N1', 'V1'], self::case_($calm, 1));
+        self::assertSame([1128, 700], [$calm->states[1]['epoch'], $calm->states[1]['credits']]);
+        self::assertSame([D::NEW_IDENTITY, D::WAITING, 'M3', 'V3'], self::case_($calm, 3));
+        self::assertSame([D::NEW_IDENTITY, D::WAITING, 'N4', 'V4'], self::case_($calm, 4));
+        self::assertSame([D::NEW_IDENTITY, D::WAITING, 'N5', 'V5'], self::case_($calm, 5));
+        self::assertSame(self::NOW, $calm->states[3]['case_since']);
     }
 
     /** ⭐ The brake follows the list: on while it is wrong, off with the first good one, and nobody is left behind. */
