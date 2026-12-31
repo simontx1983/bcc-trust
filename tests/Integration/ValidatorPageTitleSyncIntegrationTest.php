@@ -193,7 +193,7 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
         $page   = self::page('4Vc1fJ...Kq9Z', 'Name', $saved);
         $other  = self::page('4Vc1fJ...Kq9Z', 'Other', $saved);
         $id     = (int) $wpdb->get_var("SELECT meta_value FROM `{$wpdb->postmeta}` WHERE post_id = {$page} AND meta_key = '_bcc_onchain_validator_id'");
-        FormerAddressRepository::add($id, 1000, 'AnotherOldAddress1111111111111111111111111111', 'staff');
+        FormerAddressRepository::add($id, 1000, '1stOldAddress1111111111111111111111111111111', 'staff');
         FormerAddressRepository::add($id, 1000, $former, 'run');
 
         self::assertSame(['updated' => 1, 'from_address' => 1, 'edited' => 1], self::counts());

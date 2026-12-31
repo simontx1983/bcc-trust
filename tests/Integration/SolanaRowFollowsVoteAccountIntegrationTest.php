@@ -824,6 +824,23 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertNotContains([$id, 'J', 'run'], self::former());
     }
 
+    /** A list that is not clean changes no address, also one that a clean list of the same second has shown. */
+    public function testAListThatIsNotCleanChangesNoAddress(): void
+    {
+        $id   = $this->waiting();
+        $list = [$this->entry('N', 'V')];
+        $wire = $GLOBALS['__vote_wire'][self::a('V')];
+        $GLOBALS['__vote_wire'][self::a('V')][0] = null;
+        $this->laterRun($list);
+        $GLOBALS['__vote_wire'][self::a('V')] = $wire;
+
+        $this->run_($list, false);
+        self::assertSame('J', $this->row($id)[0]);
+
+        $this->run_($list);
+        self::assertSame('N', $this->row($id)[0], 'a clean one does');
+    }
+
     /** Only what this run saw and an earlier one opened, with a stored history. The change asks again for itself. */
     public function testWhoTheRunTries(): void
     {
@@ -851,6 +868,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
             self::assertSame($name === 'yes', SolanaIdentityChange::byRun($id, $this->now), $name);
         }
         self::assertFalse(SolanaIdentityChange::byRun($id + 1000, $this->now), 'no such validator');
+        self::assertSame([self::a('a'), self::a('d')], array_values(array_unique($GLOBALS['__vote_reads'])), 'no question about a case that is not open');
     }
 
     /** Five in a run: a page with an owner first, then the newest case. The rest follow in the next one. */
