@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Application;
 
 use BCC\Core\Contracts\TrustReadServiceInterface;
+use BCC\Trust\Core\Repositories\MemberBanRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 
 if (!defined('ABSPATH')) {
@@ -89,6 +90,9 @@ final class TrustReadService implements TrustReadServiceInterface
     // (Rank Phase 6, D-7): panel seat allocation retired with the panel.
 
     /**
+     * Suspended by BCC, or banned in PeepSo ({@see MemberBanRepository}): one
+     * rule for both, so every gate that asks here covers both.
+     *
      * No user_info row → NOT suspended (a missing row is not a suspension;
      * production has users without one).
      *
@@ -104,17 +108,17 @@ final class TrustReadService implements TrustReadServiceInterface
      * ⚠ REQUIRES the bcc-core version that catches SuspensionUnknownException
      * (bcc-core #84). Against an older bcc-core this exception is uncaught.
      *
-     * @throws \BCC\Core\Contracts\SuspensionUnknownException when user_info cannot be read
+     * @throws \BCC\Core\Contracts\SuspensionUnknownException when user_info or the ban cannot be read
      */
     public function isSuspended(int $userId): bool
     {
         try {
             $userInfo = \BCC\Trust\Core\Plugin::instance()->userInfoRepository()->getByUserIdOrThrow($userId);
+
+            return ($userInfo && (bool) $userInfo->is_suspended) || (new MemberBanRepository())->isBanned($userId);
         } catch (\BCC\Trust\Core\Exceptions\RepositoryException $e) {
             throw new \BCC\Core\Contracts\SuspensionUnknownException($e->getMessage(), 0, $e);
         }
-
-        return $userInfo ? (bool) $userInfo->is_suspended : false;
     }
 
     /**

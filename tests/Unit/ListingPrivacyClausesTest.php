@@ -34,6 +34,7 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Repositories\UserSyncRepository;
 use BCC\Trust\Core\Support\PrivacySettings;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -46,12 +47,13 @@ final class ListingPrivacyClausesTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/listing-privacy-stubs.php';
+        require_once __DIR__ . '/../Stubs/site-administrator-permissions-stub.php';
         $GLOBALS['__bcc_lp'] = ['admin' => false];
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_lp'], $GLOBALS['wpdb']);
+        unset($GLOBALS['__bcc_lp'], $GLOBALS['wpdb'], $GLOBALS['__bcc_site_admin']);
         parent::tearDown();
     }
 
@@ -95,6 +97,76 @@ final class ListingPrivacyClausesTest extends TestCase
     private static function publicExclusionClause(): string
     {
         return UserSyncRepository::publicExclusionSql($GLOBALS['wpdb']->users . '.ID');
+    }
+
+    // ── members who blocked each other ───────────────────────────────
+
+    /** Both directions, for the reader who asks, as MySQL receives it. */
+    private static function blockClause(int $viewerId): string
+    {
+        return UserSyncRepository::withoutBlockedSqlForUserQuery($viewerId);
+    }
+
+    /** @return array<string, array{array<string, mixed>}> */
+    public static function memberListings(): array
+    {
+        return [
+            'a search'                  => [[]],
+            'a list of given members'   => [['include' => [7, 8]]],
+            'a community member list'   => [[PrivacySettings::ARG_IGNORE_SEARCH_OPTOUT => true]],
+            'the members a user follows' => [['_peepso_args' => ['following' => 1]]],
+        ];
+    }
+
+    /** @param array<string, mixed> $args */
+    #[DataProvider('memberListings')]
+    public function testMembersWhoBlockedEachOtherAreLeftOutOfEachOthersListings(array $args): void
+    {
+        $where = $this->searchQuery($args, 42)->query_where;
+
+        self::assertSame(1, substr_count($where, ' AND ' . self::blockClause(42)));
+        self::assertStringContainsString('b_by.blk_user_id = 42 AND b_by.blk_blocked_id = wp_users.ID', $where);
+        self::assertStringContainsString('b_of.blk_user_id = wp_users.ID AND b_of.blk_blocked_id = 42', $where);
+    }
+
+    public function testTheBlockRuleDoesNotDependOnTheFriendsPlugin(): void
+    {
+        eval('final class PeepSoFriendsPlugin {}');
+
+        self::assertStringContainsString(self::blockClause(42), $this->searchQuery([], 42)->query_where);
+    }
+
+    public function testASignedOutSearchCarriesNoBlockRule(): void
+    {
+        $q = $this->searchQuery([], 0);
+
+        self::assertStringNotContainsString('peepso_blocks', $q->query_where);
+        self::assertStringContainsString(self::optOutClause(), $q->query_where, 'control: the other rules are there');
+        self::assertStringNotContainsString(' AND  AND ', $q->query_where, 'nothing empty is added');
+    }
+
+    /** Site administrators find every member. */
+    public function testSiteAdministratorsAreExemptFromTheBlockRule(): void
+    {
+        $GLOBALS['__bcc_site_admin'] = true;
+
+        self::assertSame('', $this->searchQuery([], 42)->query_where);
+    }
+
+    /** PeepSo's own list of the members a viewer blocked still shows them. */
+    public function testTheListOfBlockedMembersIsLeftAsItIs(): void
+    {
+        $q = $this->searchQuery(['_peepso_args' => ['blocked' => 1]], 42);
+
+        self::assertStringNotContainsString('peepso_blocks', $q->query_where);
+    }
+
+    public function testFilteringTwiceAppendsTheBlockRuleOnce(): void
+    {
+        $q = $this->searchQuery([], 42);
+        PrivacySettings::filterPeepSoUserQuery($q);
+
+        self::assertSame(1, substr_count($q->query_where, self::blockClause(42)));
     }
 
     // ── the staff-set public exclusion: same path, same gating ───────
@@ -179,7 +251,7 @@ final class ListingPrivacyClausesTest extends TestCase
      */
     public function testAdminsAreExemptFromThePublicExclusion(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $q = $this->searchQuery();
 
@@ -324,7 +396,7 @@ final class ListingPrivacyClausesTest extends TestCase
      */
     public function testAdminsAreExemptFromTheOptOut(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $q = $this->searchQuery();
 
@@ -338,7 +410,7 @@ final class ListingPrivacyClausesTest extends TestCase
      */
     public function testAnAdminGetsTheCallersArgsBackByteForByte(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $incoming = [
             'number'     => 10,
@@ -465,12 +537,12 @@ final class ListingPrivacyClausesTest extends TestCase
 
     public function testAdminsAreNotFiltered(): void
     {
-        $GLOBALS['__bcc_lp']['admin'] = true;
+        $GLOBALS['__bcc_site_admin'] = true;
 
         $q = $this->query(42);
         PrivacySettings::filterPeepSoUserQuery($q);
 
-        self::assertSame('', $q->query_where, 'admins see everyone, matching is_accessible_static');
+        self::assertSame('', $q->query_where, 'site administrators see everyone, as in the profile gate');
     }
 
     /**

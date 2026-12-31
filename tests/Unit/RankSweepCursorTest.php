@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Rank\Tests\Unit {
 
+    use BCC\Core\DB\AdvisoryLock;
     use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+    use BCC\Trust\Rank\Repositories\TierDaysRepository;
     use BCC\Trust\Rank\Services\RankPromotionEngine;
     use BCC\Trust\Rank\Services\TierSnapshotService;
     use BCC\Trust\Rank\Support\RankScoringConfig;
@@ -12,6 +14,7 @@ namespace BCC\Trust\Rank\Tests\Unit {
     use BCC\Trust\Rank\Tests\Fakes\FakeReputation;
     use BCC\Trust\Rank\Tests\Fakes\FakeTierDays;
     use PHPUnit\Framework\Attributes\CoversClass;
+    use PHPUnit\Framework\Attributes\DataProvider;
     use PHPUnit\Framework\Attributes\PreserveGlobalState;
     use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
     use PHPUnit\Framework\TestCase;
@@ -30,14 +33,19 @@ namespace BCC\Trust\Rank\Tests\Unit {
      */
     #[CoversClass(RankPromotionEngine::class)]
     #[CoversClass(TierSnapshotService::class)]
+    #[CoversClass(TierDaysRepository::class)]
     #[RunTestsInSeparateProcesses]
     #[PreserveGlobalState(false)]
     final class RankSweepCursorTest extends TestCase
     {
+        private const SNAPSHOT_LOCK = 'bcc_rank_tier_snapshot';
+
         protected function setUp(): void
         {
             parent::setUp();
+            require_once __DIR__ . '/../Stubs/vc-delete-lock-stub.php';
             require_once __DIR__ . '/../Stubs/rank-sweep-cursor-stubs.php';
+            AdvisoryLock::reset();
             \RankSweepWorld::reset();
             TestEngine::$clock = 0;
             TestEngine::$secondsPerUser = 0;
@@ -334,6 +342,50 @@ namespace BCC\Trust\Rank\Tests\Unit {
 
             self::assertSame(6, TestSnapshot::$state['after'] ?? null);
             self::assertFalse(TestSnapshot::$state['complete'] ?? true);
+        }
+
+        // ── daily tier snapshot: single-flight lock ─────────────────────
+
+        public function testAHeldSnapshotLockSkipsTheTickAndTouchesNothing(): void
+        {
+            \RankSweepWorld::$userIds = self::users(5);
+            AdvisoryLock::$held = [self::SNAPSHOT_LOCK => true];
+
+            self::snapshot()->runDailySnapshot();
+
+            self::assertSame([self::SNAPSHOT_LOCK], AdvisoryLock::$acquired, 'asked once, through bcc-core');
+            self::assertSame([], \RankSweepWorld::$recorded);
+            self::assertNull(TestSnapshot::$state, 'the day stays open for the next run');
+            self::assertSame([], AdvisoryLock::$released, 'a lock this run did not take is not released');
+        }
+
+        /** @return array<string, array{int, int, bool}> seconds per batch, failed reads, complete */
+        public static function snapshotEndings(): array
+        {
+            return [
+                'complete'          => [0, 0, true],
+                'cut by the budget' => [20, 0, false],
+                'a failed read'     => [0, 1, false],
+            ];
+        }
+
+        #[DataProvider('snapshotEndings')]
+        public function testTheSnapshotLockIsReleasedHoweverTheRunEnds(int $secondsPerBatch, int $readFailures, bool $complete): void
+        {
+            \RankSweepWorld::$userIds = self::users(300);
+            \RankSweepWorld::$readFailures = $readFailures;
+            TestSnapshot::$secondsPerBatch = $secondsPerBatch;
+
+            try {
+                self::snapshot()->runDailySnapshot();
+                self::assertSame(0, $readFailures, 'a failed read must propagate');
+            } catch (RepositoryReadFailure) {
+                self::assertSame(1, $readFailures);
+            }
+
+            self::assertSame($complete, TestSnapshot::$state['complete'] ?? false);
+            self::assertSame([self::SNAPSHOT_LOCK], AdvisoryLock::$released);
+            self::assertSame([], AdvisoryLock::$held, 'the next run can take it');
         }
     }
 

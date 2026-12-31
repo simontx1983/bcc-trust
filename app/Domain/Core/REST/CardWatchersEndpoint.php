@@ -102,6 +102,10 @@ final class CardWatchersEndpoint
 
         $offset = (int) $request->get_param('offset');
         $limit  = (int) $request->get_param('limit');
+        if ($limit < 1) {
+            // Not sent: the documented page size, not the service's minimum of 1.
+            $limit = CardWatchersService::DEFAULT_LIMIT;
+        }
         $viewer = get_current_user_id();
 
         // 'validator_card' → 'validator', etc.: the kind the target page must be.

@@ -11,8 +11,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Pins ClaimRepository::userHasVerifiedClaimOnPage() — the canonical
- * claim→page resolution behind the page-image permission gate
- * (PagesEndpoint::requireClaimer) — against a real MySQL, exercising the
+ * claim→page resolution behind the page-image permission gate for pages that
+ * are no validator page (PagesEndpoint::mayChangePicture; a validator page asks
+ * ValidatorPageOperatorAuthority) — against a real MySQL, exercising the
  * genuine two-leg validator+collection UNION.
  *
  * The load-bearing assertions:

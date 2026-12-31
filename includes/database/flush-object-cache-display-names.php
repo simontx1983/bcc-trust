@@ -34,3 +34,78 @@ if (!function_exists('bcc_trust_flush_object_cache_for_display_names')) {
         return BCC_TRUST_MIGRATION_COMPLETE;
     }
 }
+
+if (!function_exists('bcc_trust_forget_cached_member_rows')) {
+
+    /**
+     * One-off (2026-12-28): drop the cached copy of every member's wp_users
+     * row, so get_userdata() reads the stored display_name again.
+     *
+     * While PeepSo's `use_name_everywhere` was on, WordPress could cache a
+     * row carrying PeepSo's computed name, and that entry has no expiry.
+     * PeepSoNameParts now holds the option at 0; this removes what was
+     * cached before.
+     *
+     * Only the `users` entries, never wp_cache_flush(): the cache is shared.
+     * One bounded query and one multi-delete per batch, ids ascending.
+     *
+     * Two passes. A request that began on the previous code can cache such
+     * a row again after the first one, so everything is dropped once more
+     * when no request from before can still be running.
+     *
+     * Status contract: option not held yet (old code still being replaced)
+     * → WAITING; DB error → INCOMPLETE; batch cap → MORE; first pass done
+     * → WAITING until the second is due; second pass done → COMPLETE.
+     */
+    function bcc_trust_forget_cached_member_rows(): string
+    {
+        global $wpdb;
+
+        $batchSize       = 500;
+        $maxBatches      = 20;
+        $secondPassAfter = 600; // longer than any request or cron run
+        $cursorOption    = 'bcc_trust_forget_member_rows_cursor';
+        $firstPassOption = 'bcc_trust_forget_member_rows_first_pass';
+
+        // Clearing before the option is held would only let the computed
+        // names be cached again.
+        if ((int) apply_filters('peepso_filter_get_option_use_name_everywhere', 1) !== 0) {
+            return BCC_TRUST_MIGRATION_WAITING;
+        }
+
+        $firstPassAt = (int) get_option($firstPassOption, 0);
+        if ($firstPassAt > 0 && time() - $firstPassAt < $secondPassAfter) {
+            return BCC_TRUST_MIGRATION_WAITING;
+        }
+
+        $cursor = (int) get_option($cursorOption, 0);
+        for ($i = 0; $i < $maxBatches; $i++) {
+            $ids = $wpdb->get_col($wpdb->prepare(
+                "SELECT ID FROM {$wpdb->users} WHERE ID > %d ORDER BY ID ASC LIMIT %d",
+                $cursor,
+                $batchSize
+            ));
+            if ($wpdb->last_error !== '') {
+                return BCC_TRUST_MIGRATION_INCOMPLETE;
+            }
+
+            $ids = array_map('intval', $ids);
+            if ($ids !== []) {
+                wp_cache_delete_multiple($ids, 'users');
+                $cursor = (int) end($ids);
+                update_option($cursorOption, $cursor, false);
+            }
+            if (count($ids) < $batchSize) {
+                delete_option($cursorOption);
+                if ($firstPassAt === 0) {
+                    update_option($firstPassOption, time(), false);
+                    return BCC_TRUST_MIGRATION_WAITING;
+                }
+                delete_option($firstPassOption);
+                return BCC_TRUST_MIGRATION_COMPLETE;
+            }
+        }
+
+        return BCC_TRUST_MIGRATION_MORE;
+    }
+}

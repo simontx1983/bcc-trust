@@ -133,14 +133,7 @@ namespace BCC\Trust\Rank\Tests\Fakes {
             return 0;
         }
 
-        public function acquireSnapshotLock(): bool
-        {
-            return true;
-        }
-
-        public function releaseSnapshotLock(): void
-        {
-        }
+        // The snapshot lock is the repository's own, over the AdvisoryLock stub.
     }
 
     final class FakeReputation extends ReputationRepository

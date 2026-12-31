@@ -2,7 +2,8 @@
 /**
  * Doubles for NotificationJoinRequestLinkTest (F-389): bcc-core's
  * PeepSoGroupRepository, answering findManyByIds() from
- * $GLOBALS['__njr_groups'] (group id => object with post_name).
+ * $GLOBALS['__njr_groups'] (group id => object with post_name) and
+ * getMembershipStatus() from $GLOBALS['__njr_statuses'] ('user:group' => status).
  *
  * ⚠ Required from setUp() of a #[RunTestsInSeparateProcesses] class, never at
  * file scope, and guarded with class_exists(..., false): a plain
@@ -15,6 +16,8 @@ namespace BCC\Core\Repositories {
     if (!class_exists(PeepSoGroupRepository::class, false)) {
         final class PeepSoGroupRepository
         {
+            public const PENDING_INVITE = 'pending_user';
+
             /** @var list<list<int>> every findManyByIds() argument, in order */
             public static array $lookups = [];
 
@@ -33,6 +36,11 @@ namespace BCC\Core\Repositories {
                 }
 
                 return $out;
+            }
+
+            public static function getMembershipStatus(int $userId, int $groupId): ?string
+            {
+                return $GLOBALS['__njr_statuses'][$userId . ':' . $groupId] ?? null;
             }
         }
     }

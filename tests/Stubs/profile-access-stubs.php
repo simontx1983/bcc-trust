@@ -15,10 +15,12 @@
  * "share" it. If another test needs a PeepSoUser, give it its own
  * subprocess stub rather than widening this one.
  *
- * `PeepSoUser::is_accessible_static` is a SPY as well as a stub: it
- * records every call, which is what lets the test prove ProfileAccess'
- * own guards run BEFORE PeepSo is consulted instead of inferring it from
- * a return value that would be false either way.
+ * The `peepso_user_is_accessible` filter is a SPY as well as a stub: it is
+ * the gate's last step for everybody but the owner and a site
+ * administrator, and it records every call. That lets the test prove
+ * ProfileAccess' own guards run BEFORE the ladder is asked instead of
+ * inferring it from a return value that would be false either way. The
+ * rungs themselves are SiteAdministratorsOnlyTest's.
  *
  * ── §F-182 additions ────────────────────────────────────────────────
  *
@@ -41,7 +43,7 @@
  *
  * Fixture ($GLOBALS['__bcc_profile_access']):
  *   levels[<uid>]    => int|string|null  the stored usr_profile_acc
- *   verdicts[<acc>]  => bool             what PeepSo's ladder answers
+ *   verdicts[<acc>]  => bool             what the filter answers for a level
  *   calls            => list<array{acc: mixed, user_id: int}>  spy log
  *   viewer_id        => int              get_current_user_id()
  *   is_admin         => bool             Permissions::is_admin()
@@ -169,26 +171,6 @@ namespace {
                     ? $roles[$this->userId]
                     : 'member';
             }
-
-            /**
-             * Stub + spy. The real one lives in peepso/classes/user.php
-             * and applies owner-exempt, admin-exempt, the 10/20/40 switch
-             * and then the `peepso_user_is_accessible` filter (where
-             * peepso-friends grants 30). None of that is reimplemented
-             * here — this suite tests ProfileAccess' own guards and its
-             * delegation, NOT PeepSo's ladder, which belongs to PeepSo.
-             *
-             * @param mixed $acc
-             */
-            public static function is_accessible_static($acc, int $userId): bool
-            {
-                $GLOBALS['__bcc_profile_access']['calls'][] = [
-                    'acc'     => $acc,
-                    'user_id' => $userId,
-                ];
-
-                return bcc_profile_access_fixture()['verdicts'][(int) $acc] ?? false;
-            }
         }
     }
 }
@@ -251,6 +233,23 @@ namespace BCC\Core\Permissions {
 }
 
 namespace BCC\Trust\Core\Support {
+    if (!\function_exists('BCC\Trust\Core\Support\apply_filters')) {
+        /**
+         * @param mixed $value
+         * @param mixed ...$args the level, then the owner
+         * @return mixed
+         */
+        function apply_filters(string $hook, $value, ...$args)
+        {
+            if ($hook !== 'peepso_user_is_accessible') {
+                return $value;
+            }
+            $GLOBALS['__bcc_profile_access']['calls'][] = ['acc' => $args[0], 'user_id' => $args[1]];
+
+            return \bcc_profile_access_fixture()['verdicts'][$args[0]] ?? false;
+        }
+    }
+
     // Shadows the WordPress function for the one namespace whose code
     // calls it — see this file's header for why it is not global.
     if (!\function_exists('BCC\Trust\Core\Support\get_current_user_id')) {

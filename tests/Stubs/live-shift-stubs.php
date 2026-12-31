@@ -84,3 +84,22 @@ namespace BCC\Core\Repositories {
         }
     }
 }
+
+namespace {
+    /** For the switch rules: nobody is signed in, and nobody is an admin. */
+    if (!function_exists('get_current_user_id')) {
+        function get_current_user_id(): int
+        {
+            return 0;
+        }
+    }
+
+    if (!function_exists('user_can')) {
+        function user_can(int $userId, string $capability): bool
+        {
+            unset($userId, $capability);
+
+            return false;
+        }
+    }
+}

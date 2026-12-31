@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
  * stored name.
  *
  * ValidatorPageMinter writes the title once. The card has shown the current
- * name since then (CardViewService::preferMoniker()), but search matches and
+ * name since then (ValidatorDisplayName::shown()), but search matches and
  * shows the title, and so do bells, review posts and lists. A page created
  * before its validator's name was read stayed findable by address only.
  *

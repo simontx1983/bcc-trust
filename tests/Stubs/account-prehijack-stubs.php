@@ -30,12 +30,17 @@ namespace BCC\Core\Permissions {
     // F-305: every auth response carries `suspended`
     // (AuthSupport::resolveSuspended). $GLOBALS['__bcc_susp'] maps user id →
     // true | false | null (UNKNOWN); absent → false. auth-session-stubs.php
-    // defines the same double when it is loaded first.
+    // defines the same double when it is loaded first. The administrators in
+    // $GLOBALS['__bcc_susp_admins'] are never suspended for a caller that
+    // leaves the bypass on, as in bcc-core.
     if (!class_exists(__NAMESPACE__ . '\Permissions', false)) {
         final class Permissions
         {
             public static function suspensionState(?int $user_id = null, bool $allowAdminBypass = true): ?bool
             {
+                if ($allowAdminBypass && in_array((int) $user_id, $GLOBALS['__bcc_susp_admins'] ?? [], true)) {
+                    return false;
+                }
                 $map = $GLOBALS['__bcc_susp'] ?? [];
                 return array_key_exists((int) $user_id, $map) ? $map[(int) $user_id] : false;
             }
@@ -104,16 +109,18 @@ namespace BCC\Core\DB {
     if (!class_exists(AdvisoryLock::class, false)) {
         final class AdvisoryLock
         {
-            /** Records 'acquire:<key>' / 'release:<key>'; lock_deny makes acquire fail. */
+            /** Records 'acquire:<key>' / 'release:<key>'; lock_deny makes acquire fail: every key, or those starting with it. */
             public static function acquire(string $key, int $timeout = 0): bool
             {
                 $GLOBALS['__bcc_ph']['locks'][] = 'acquire:' . $key;
+                $deny = $GLOBALS['__bcc_ph']['lock_deny'] ?? false;
+                $free = is_string($deny) ? !str_starts_with($key, $deny) : !$deny;
                 // on_acquire: another request writes while this one waited for the lock.
-                if (empty($GLOBALS['__bcc_ph']['lock_deny']) && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
+                if ($free && is_callable($GLOBALS['__bcc_ph']['on_acquire'] ?? null)) {
                     // The hook removes itself when it has acted.
                     ($GLOBALS['__bcc_ph']['on_acquire'])($key);
                 }
-                return empty($GLOBALS['__bcc_ph']['lock_deny']);
+                return $free;
             }
 
             public static function release(string $key): void
@@ -150,6 +157,21 @@ namespace BCC\Core\Log {
             public static function error(string $message, array $context = []): void
             {
                 $GLOBALS['__bcc_ph']['log_errors'][] = $message;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Repositories {
+    // HandleService asks it whether a free-looking handle belonged to a
+    // deleted account. In these worlds none did. GoneHandlesTest loads the
+    // real class before this file.
+    if (!class_exists(GoneHandleRepository::class, false)) {
+        final class GoneHandleRepository
+        {
+            public function has(string $fingerprint): bool
+            {
+                return false;
             }
         }
     }
@@ -301,11 +323,17 @@ namespace {
     if (!function_exists('wp_update_user')) {
         /**
          * @param array<string, mixed> $data
-         * @return int
+         * @return int|\WP_Error
          */
         function wp_update_user(array $data)
         {
             $id = (int) $data['ID'];
+            if (!empty($GLOBALS['__bcc_ph']['fail_user_update'])) {
+                return new \WP_Error('db_update_error', 'Could not update user in the database.');
+            }
+            if (isset($data['display_name'])) {
+                $GLOBALS['__bcc_ph']['users'][$id]['display'] = (string) $data['display_name'];
+            }
             if (isset($data['user_email'])) {
                 $GLOBALS['__bcc_ph']['users'][$id]['email'] = (string) $data['user_email'];
             }
@@ -348,10 +376,13 @@ namespace {
         function get_userdata($id)
         {
             $u = $GLOBALS['__bcc_ph']['users'][(int) $id] ?? null;
-            if ($u === null) {
+            // `unreadable`: the member is there, but this read answers nothing.
+            if ($u === null || in_array((int) $id, $GLOBALS['__bcc_ph']['unreadable'] ?? [], true)) {
                 return false;
             }
-            $user = new \WP_User((int) $id, $u['email'], $u['login'], $u['display']);
+            // A test can leave an outdated name in the shared cache.
+            $name = $GLOBALS['__bcc_ph']['cached_display'][(int) $id] ?? $u['display'];
+            $user = new \WP_User((int) $id, $u['email'], $u['login'], $name);
             if (isset($u['registered'])) {
                 $user->user_registered = gmdate('Y-m-d H:i:s', (int) $u['registered']);
             }
@@ -451,6 +482,9 @@ namespace {
         function wp_cache_delete($key, string $group = ''): bool
         {
             $GLOBALS['__bcc_ph']['cache_deletes'][] = $group . ':' . $key;
+            if ($group === 'users') {
+                unset($GLOBALS['__bcc_ph']['cached_display'][(int) $key]);
+            }
             return true;
         }
     }
@@ -617,6 +651,11 @@ namespace BCC\Core\Observability {
                 if (isset($GLOBALS['__bcc_hibp']) && is_array($GLOBALS['__bcc_hibp'])) {
                     $GLOBALS['__bcc_hibp']['metrics'][] = $subsystem . '/' . $event;
                 }
+            }
+
+            public static function readEvent(string $subsystem, string $event, int $timestamp): int
+            {
+                return count(array_keys($GLOBALS['__bcc_ph']['metrics'] ?? [], $subsystem . ':' . $event, true));
             }
         }
     }

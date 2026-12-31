@@ -3,11 +3,10 @@
  * DbWriteCheck — "did the database accept this write?" for callers outside
  * the Repositories layer (§1: $wpdb is only touched here).
  *
- * Used by MyProfilePrefsEndpoint's Phase 2 (#449 review, M1), where each
- * write goes through a WordPress API (update_user_meta, PeepSo's
- * update_peepso_user) whose RETURN VALUE cannot be used as the signal:
- * update_user_meta() answers false for an UNCHANGED value exactly as for a
- * failure. `$wpdb->last_error` is the signal instead: it is cleared before
+ * Used by MyProfilePrefsEndpoint's Phase 2 (#449 review, M1), where most
+ * writes go through a WordPress API (update_user_meta) whose RETURN VALUE
+ * cannot be used as the signal: it answers false for an UNCHANGED value
+ * exactly as for a failure. `$wpdb->last_error` is the signal instead: it is cleared before
  * the write and is non-empty afterwards only if a query in it failed.
  *
  * ⚠ LAST-RESORT CHECK, NOT EXHAUSTIVE. wpdb::query() has failure paths that

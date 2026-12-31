@@ -136,10 +136,14 @@ final class AnnouncementCommentRepository
      * Tombstones are returned IN POSITION, not filtered: §4.32.7 requires it,
      * and the service decides what a tombstone may say.
      *
+     * $hideBlockedFor leaves out the comments, tombstones included, of members
+     * blocked either way ({@see CommentRepository::withoutBlockedSql()}); 0
+     * leaves nothing out. Required, so a caller has to decide.
+     *
      * @return Page
      * @throws RepositoryException when the read fails
      */
-    public function listForAnnouncement(int $announcementId, int $limit, ?string $cursor): array
+    public function listForAnnouncement(int $announcementId, int $limit, ?string $cursor, int $hideBlockedFor): array
     {
         if ($announcementId <= 0) {
             return ['rows' => [], 'has_more' => false];
@@ -154,6 +158,12 @@ final class AnnouncementCommentRepository
             "c.comment_approved IN ('1', '0')",
         ];
         $params = [$announcementId, AnnouncementPostType::COMMENT_TYPE];
+
+        [$notBlocked, $blockParams] = CommentRepository::withoutBlockedSql('c.user_id', $hideBlockedFor);
+        if ($notBlocked !== '') {
+            $where[] = $notBlocked;
+            array_push($params, ...$blockParams);
+        }
 
         $decoded = KeysetCursor::decode(KeysetCursor::SURFACE_ANNOUNCEMENT_COMMENTS, $cursor);
         if ($decoded !== null) {

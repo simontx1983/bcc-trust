@@ -1936,6 +1936,10 @@ final class Plugin
         // flips email_digest = false. Returns HTML, not JSON.
         \BCC\Trust\Core\REST\DigestUnsubscribeEndpoint::register();
 
+        // The page "Do not contact me again": POST /no-more-messages (signed
+        // by our website) and the owner's GET /no-more-messages/list (key).
+        \BCC\Trust\Core\REST\NoMoreMessagesEndpoint::register();
+
         // V1.5: §I1 admin manual-trigger for the weekly digest cron.
         // POST /admin/digest/run-now — manage_options gated, 5-min
         // cooldown. For smoke-test convenience and post-incident
@@ -1956,6 +1960,9 @@ final class Plugin
         // (auto-hide threshold, admin queue) attach to bcc_content_reported.
         \BCC\Trust\Core\REST\MyReportsEndpoint::register();
 
+        // POST /me/feedback: what a signed-in member tells the team.
+        \BCC\Trust\Core\REST\MyFeedbackEndpoint::register();
+
         // V1 contract: §K1 Phase C admin moderation —
         // GET /admin/reports + POST /admin/reports/:id/resolve.
         // Capability-gated to manage_options (V1 = admins only).
@@ -1973,7 +1980,7 @@ final class Plugin
     public function registerValidatorTeamListeners(): void
     {
         add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\AccountSecurityMailer::class, 'validatorTeamChanged'], 10, 8);
-        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\ValidatorTeamInviteNotifier::class, 'onTeamChanged'], 10, 8);
+        add_action('bcc_validator_team_changed', [\BCC\Trust\Core\Services\ValidatorTeamInviteNotifier::class, 'onTeamChanged'], 10, 9);
     }
 
     /**
@@ -3016,9 +3023,9 @@ final class Plugin
 
         // Collection-stances slice — waitlist go-live bell. Fired by
         // GatedGroupProvisioningService when a verified collection's
-        // holder community is created. Dispatcher is idempotent per
-        // (user, collection) via CollectionSignalRepository.notified_at,
-        // so re-provision sweeps can't double-bell.
+        // holder community is created, once per community. The dispatcher
+        // stamps each member it told (CollectionSignalRepository.notified_at),
+        // so a collection's next community doesn't tell them again.
         add_action(
             'bcc_gated_group_provisioned',
             function (int $groupId, int $collectionId, int $chainId, string $contract): void {

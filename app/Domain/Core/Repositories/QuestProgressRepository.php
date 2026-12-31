@@ -10,11 +10,16 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
 if (!defined('ABSPATH')) {
     exit;
 }
 
 class QuestProgressRepository {
+
+    use GuardsReadFailures;
 
     private string $table;
 
@@ -57,6 +62,25 @@ class QuestProgressRepository {
         );
 
         return ($result === 1);
+    }
+
+    /**
+     * Is this quest on record for the member?
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function hasCompletionOrThrow(int $userId, string $slug): bool {
+        global $wpdb;
+
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT quest_slug FROM {$this->table} WHERE user_id = %d AND quest_slug = %s LIMIT 1",
+                $userId,
+                $slug
+            ),
+            __FUNCTION__,
+            true
+        ) !== null;
     }
 
     /**

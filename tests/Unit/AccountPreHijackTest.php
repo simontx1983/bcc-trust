@@ -48,6 +48,7 @@ final class AccountPreHijackTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/current-user-stub.php';
         $GLOBALS['__bcc_ph'] = [
             'users'      => [],
             'meta'       => [],

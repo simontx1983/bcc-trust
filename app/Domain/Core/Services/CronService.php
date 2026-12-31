@@ -86,6 +86,7 @@ class CronService
         // content_reports cleanup never touches pending rows.
         Plugin::instance()->scoreEventRepository()->cleanupOld();
         Plugin::instance()->contentReportRepository()->cleanupResolved();
+        (new \BCC\Trust\Core\Repositories\FeedbackRepository())->cleanUp();
 
         // GitHub / X link flow: drop expired states and parked results (an
         // abandoned flow must not leave an encrypted token in user meta).
@@ -978,6 +979,8 @@ class CronService
             // BCC because PeepSo's own maintenance bundle is not run here.
             // See Integration\PeepSoUpkeep for what it does and never does.
             'bcc_trust_peepso_upkeep'          => 'bcc_five_minutes',
+            // Ends PeepSo bans whose end date is reached (Integration\PeepSoBanExpiry).
+            'bcc_trust_peepso_ban_expiry'      => 'hourly',
         ];
 
         /**
@@ -1169,8 +1172,9 @@ class CronService
                 // Without this, only wallets verified through the Core domain's
                 // REST path would have scoring rows.
                 if ($chain && $address) {
-                    $existing = WalletSignalRepository::getForUserChain((int) $userId, $chain);
-                    if (!$existing) {
+                    // Only a row whose wallet the member has now counts: one
+                    // left behind by a removed wallet is not this one's.
+                    if (!isset(WalletSignalRepository::getAllForUser((int) $userId)[$chain])) {
                         WalletSignalRepository::upsert(
                             (int) $userId,
                             $chain,
@@ -1188,12 +1192,12 @@ class CronService
             }
         }, 5, 3);
 
-        // When a wallet is disconnected via the onchain-signals UI,
-        // zero the scoring row so trust scores update immediately.
-        add_action('bcc_wallet_disconnected', function ($userId, $chain) {
-            WalletSignalRepository::disconnect((int) $userId, $chain);
+        // The removed wallet's own row is deleted by
+        // BonusService::handleWalletDisconnect(). The member's other wallets
+        // on that chain keep theirs untouched.
+        add_action('bcc_wallet_disconnected', function ($userId) {
             PageDataLoader::bustForUser((int) $userId);
-        }, 10, 2);
+        }, 10, 1);
 
         add_action('save_post', function ($postId, $post) {
             if (in_array($post->post_type, ['peepso-page', 'post', 'page'], true)) {

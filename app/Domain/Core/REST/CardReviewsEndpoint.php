@@ -169,6 +169,10 @@ final class CardReviewsEndpoint
 
         $page    = (int) $request->get_param('page');
         $perPage = (int) $request->get_param('per_page');
+        if ($perPage < 1) {
+            // Not sent: the documented page size, not the service's minimum of 1.
+            $perPage = CardReviewsService::DEFAULT_PAGE_SIZE;
+        }
         $viewer  = get_current_user_id();
 
         // ⚠ SECRET PAGES (the three card kinds). A viewer PageAccess refuses

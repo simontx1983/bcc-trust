@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Unit;
 
 use BCC\Core\Repositories\PeepSoMessageRepository;
 use BCC\Trust\Core\Services\MessagesService;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -61,6 +62,7 @@ final class MessageRevealTest extends TestCase
 
     protected function setUp(): void
     {
+        require_once CoreSibling::require('src/Feed/ActivityFeedService.php');
         PeepSoMessageRepository::reset();
         $GLOBALS['__bcc_122_posts'] = [];
     }
@@ -115,6 +117,18 @@ final class MessageRevealTest extends TestCase
         $out = self::service()->revealMessageBody(self::VIEWER, self::CONVERSATION, self::MESSAGE);
 
         $this->assertSame(['id' => self::MESSAGE, 'body' => self::REAL_BODY, 'is_deleted' => false], $out);
+    }
+
+    /** The text as it was typed, from what is saved for an ordinary member. */
+    public function testTheRevealedTextIsWhatWasTyped(): void
+    {
+        self::seedHappyPath();
+        $GLOBALS['__bcc_122_posts'][self::MESSAGE]->post_content =
+            'Tom &amp; Jerry, 5 &lt; 6 and 7 &gt; 3, <a href="https://x.io/p?a=1&amp;b=2" rel="nofollow">https://x.io/p?a=1&amp;b=2</a>';
+
+        $out = self::service()->revealMessageBody(self::VIEWER, self::CONVERSATION, self::MESSAGE);
+
+        $this->assertSame('Tom & Jerry, 5 < 6 and 7 > 3, https://x.io/p?a=1&b=2', $out['body']);
     }
 
     /** Author 0 is what bcc-core's account eraser leaves. The text is gone from the row as well. */

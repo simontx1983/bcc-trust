@@ -337,14 +337,15 @@ class EndorsementService {
 
     /**
      * Hydrate raw endorsement rows into the §J.6 contract-stable item
-     * shape (page_title + page_url + page-owner avatar, current tier
+     * shape (page_title + page_url + the page's own picture, current tier
      * snapshot, weight + context + reason + timestamp).
      *
      * Used by UsersEndpoint::endorsements (`GET /users/:handle/endorsements`).
      *
      * Snapshot sources by target family:
-     *   - entity-card rows — tier/score/avatar from bcc_page_read_model,
-     *     page_url from the post permalink (unchanged from the legacy read).
+     *   - entity-card rows — tier/score from bcc_page_read_model, page_url
+     *     from the post permalink, avatar = the picture on the page's own
+     *     card (CardViewService::pageAvatarUrls()), never its owner's.
      *   - member self-page rows (page_id > ID_BASE; only produced by the
      *     attestation-backed read — the frozen legacy table never held
      *     them) — tier/score from the member's self-page score row (the
@@ -369,17 +370,18 @@ class EndorsementService {
                 $card_page_ids[] = $pid;
             }
         }
-        $rm_rows = [];
+        $rm_rows      = [];
+        $pagePictures = [];
         if (!empty($card_page_ids)) {
             $rm_rows = \BCC\Trust\Core\Plugin::instance()->pageReadModelRepository()->getByPageIds($card_page_ids);
-            // Prime post caches so the per-row get_permalink() below is a
-            // cache hit rather than one query per entity card.
-            _prime_post_caches($card_page_ids, false, false);
+            // Primes the post caches too, so the per-row get_permalink()
+            // below is a cache hit rather than one query per entity card.
+            $pagePictures = CardViewService::pageAvatarUrls($card_page_ids);
         }
 
-        // Pre-pass: batch the two per-row lookups the loop used to do —
-        // self-page scores (getByPageId → getBatchScoreData) and avatars
-        // for both member and entity owners (per-row get_avatar_url →
+        // Pre-pass: batch the two per-row lookups the loop used to do for
+        // vouched-for members: self-page scores (getByPageId →
+        // getBatchScoreData) and their avatars (per-row get_avatar_url →
         // one cached bulk resolve).
         $selfPageIds = [];
         $memberById  = [];
@@ -395,11 +397,6 @@ class EndorsementService {
                 $memberById[$pid] = $memberId;
                 if ($memberId > 0) {
                     $avatarIds[$memberId] = true;
-                }
-            } else {
-                $rm = $rm_rows[$pid] ?? null;
-                if ($rm && $rm->owner_id) {
-                    $avatarIds[(int) $rm->owner_id] = true;
                 }
             }
         }
@@ -430,11 +427,8 @@ class EndorsementService {
                 $tier       = $score !== null ? sanitize_key($score['reputation_tier']) : 'unavailable';
                 $pageUrl    = '';
             } else {
-                $rm     = $rm_rows[$pid] ?? null;
-                $avatar = '';
-                if ($rm && $rm->owner_id) {
-                    $avatar = $avatars[(int) $rm->owner_id] ?? '';
-                }
+                $rm         = $rm_rows[$pid] ?? null;
+                $avatar     = $pagePictures[$pid] ?? '';
                 $trustScore = $rm ? (int) round((float) $rm->trust_score) : null;
                 $tier       = $rm ? sanitize_key($rm->reputation_tier ?? 'neutral') : 'unavailable';
                 $permalink  = get_permalink($pid);

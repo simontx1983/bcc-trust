@@ -49,6 +49,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Media\ImageNormaliser;
+use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
 use WP_REST_Request;
@@ -358,21 +359,46 @@ final class MyProfileEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
+        // Per-ACCOUNT limit on cheap self-scoped writes (F-134).
+        if (!\BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $userId)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+        }
+
         $peepso = self::peepsoUserOrError($userId);
         if ($peepso instanceof WP_REST_Response) {
             return $peepso;
         }
 
+        $failure = null;
         try {
             $peepso->delete_avatar();
+            if (self::hasPictureFile($peepso, self::pictureHash($userId, 'avatar'), ['avatar.jpg', 'avatar-full.jpg', 'avatar-orig.jpg'])) {
+                $failure = 'a picture file is still there';
+            }
         } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::warning('[MyProfileEndpoint] avatar delete failed', [
-                'user_id' => $userId,
-                'error'   => $e->getMessage(),
-            ]);
-            // Non-fatal — return success either way (idempotent).
+            $failure = $e->getMessage();
         }
 
+        // PeepSo's removal deletes the files and keeps `peepso_avatar_hash`,
+        // so no member field changes and the media cache is not cleared by
+        // its usual hooks. Clear it here, also after a failure: part of the
+        // files may be gone.
+        PeepSoMediaCache::bust($userId);
+        do_action('bcc_avatar_removed', $userId);
+
+        if ($failure !== null) {
+            \BCC\Core\Log\Logger::error('[MyProfileEndpoint] avatar delete failed', [
+                'user_id' => $userId,
+                'error'   => $failure,
+            ]);
+            return ApiResponse::error(
+                'bcc_internal_error',
+                'Could not remove avatar. Please try again.',
+                500
+            );
+        }
+
+        // A member without a picture lands here too: nothing to remove is a success.
         return self::userResponse($userId);
     }
 
@@ -444,21 +470,48 @@ final class MyProfileEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
+        // Per-ACCOUNT limit on cheap self-scoped writes (F-134).
+        if (!\BCC\Core\Security\Throttle::allow('me_write', \BCC\Trust\Core\REST\Auth\AuthSupport::ME_WRITE_RATE_LIMIT, 60, 'me_write:' . $userId)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please slow down.', 429);
+        }
+
         $peepso = self::peepsoUserOrError($userId);
         if ($peepso instanceof WP_REST_Response) {
             return $peepso;
         }
 
+        // Read first: PeepSo forgets the hash even when a file stays.
+        $hash    = self::pictureHash($userId, 'cover');
+        $failure = null;
         try {
             $peepso->delete_cover_photo();
         } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::warning('[MyProfileEndpoint] cover delete failed', [
-                'user_id' => $userId,
-                'error'   => $e->getMessage(),
-            ]);
-            // Non-fatal — idempotent.
+            $failure = $e->getMessage();
+        }
+        if (self::hasPictureFile($peepso, $hash, ['cover.jpg', 'cover-750.jpg'])) {
+            $failure ??= 'a picture file is still there';
+            if ($hash !== '') {
+                // Without it the next try would not find the file.
+                update_user_meta($userId, 'peepso_cover_hash', $hash);
+            }
         }
 
+        // Also after a failure: part of the files may be gone.
+        PeepSoMediaCache::bust($userId);
+
+        if ($failure !== null) {
+            \BCC\Core\Log\Logger::error('[MyProfileEndpoint] cover delete failed', [
+                'user_id' => $userId,
+                'error'   => $failure,
+            ]);
+            return ApiResponse::error(
+                'bcc_internal_error',
+                'Could not remove cover photo. Please try again.',
+                500
+            );
+        }
+
+        // A member without a cover lands here too: nothing to remove is a success.
         return self::userResponse($userId);
     }
 
@@ -581,6 +634,34 @@ final class MyProfileEndpoint
         }
 
         return \PeepSoUser::get_instance($userId);
+    }
+
+    /**
+     * Whether one of the files PeepSo keeps for a member's picture is on
+     * disk. PeepSo doesn't report a file it could not delete, so this is how
+     * deleteAvatar() and deleteCover() learn of it.
+     *
+     * @param list<string> $names
+     */
+    private static function hasPictureFile(\PeepSoUser $peepso, string $hash, array $names): bool
+    {
+        $prefix = $peepso->get_image_dir() . ($hash !== '' ? $hash . '-' : '');
+
+        foreach ($names as $name) {
+            if (file_exists($prefix . $name)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @param 'avatar'|'cover' $picture */
+    private static function pictureHash(int $userId, string $picture): string
+    {
+        $hash = get_user_meta($userId, "peepso_{$picture}_hash", true);
+
+        return is_string($hash) ? $hash : '';
     }
 
     /**
