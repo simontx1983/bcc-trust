@@ -42,6 +42,7 @@ final class ReservedWordsWiringTest extends TestCase
         }
         require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';
         require_once __DIR__ . '/../Stubs/account-prehijack-stubs.php';
+        require_once __DIR__ . '/../Stubs/OAuthIdentityReads.php';
         require_once __DIR__ . '/../Stubs/breached-password-stubs.php';
         require_once __DIR__ . '/../Stubs/signup-cleanup-stubs.php';
         require_once __DIR__ . '/../../includes/database/backfill-canonical-handles.php';
@@ -52,15 +53,7 @@ final class ReservedWordsWiringTest extends TestCase
             'audit' => [], 'locks' => [], 'deleted' => [], 'wallets' => [], 'reset_keys' => [], 'current_user' => 0,
         ];
         $GLOBALS['wpdb'] = new class {
-            public string $prefix = 'wp_';
-            public string $usermeta = 'wp_usermeta';
-            public string $last_error = '';
-
-            /** @param mixed ...$args */
-            public function prepare(string $sql, ...$args): string
-            {
-                return $sql;
-            }
+            use \BCC\Trust\Core\Tests\Stubs\OAuthIdentityReads;
 
             /** @return list<string> */
             public function get_col(string $sql): array
