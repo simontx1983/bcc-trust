@@ -19,6 +19,8 @@ namespace {
         public static array $firing = [];
         /** @var array<string, mixed> */
         public static array $options = [];
+        /** @var list<list<string>> */
+        public static array $primed = [];
         /** @var list<string> */
         public static array $logs = [];
         /** @var list<string> */
@@ -81,6 +83,24 @@ namespace {
     function get_option(string $name, mixed $default = false): mixed
     {
         return HeartbeatWorld::$options[$name] ?? $default;
+    }
+
+    function delete_option(string $name): bool
+    {
+        unset(HeartbeatWorld::$options[$name]);
+        return true;
+    }
+
+    /** @param list<string> $names */
+    function wp_prime_option_caches(array $names): void
+    {
+        HeartbeatWorld::$primed[] = $names;
+    }
+
+    /** @return array<string, array{interval: int}> */
+    function wp_get_schedules(): array
+    {
+        return ['daily' => ['interval' => 86400]];
     }
 
     function wp_next_scheduled(string $hook): int

@@ -95,7 +95,7 @@ final class RankScheduler
         try {
             \BCC\Trust\Core\Plugin::instance()->apprenticeReadinessService()->runConfirmationSweep();
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold($run);
+            CronHealthSnapshot::recordFailure(self::EVENT_CONFIRMATION_SWEEP, $run);
             \BCC\Core\Log\Logger::error('[bcc-trust] rank confirmation sweep failed', [
                 'error' => $e->getMessage(),
                 'class' => get_class($e),
@@ -113,7 +113,7 @@ final class RankScheduler
             // A continuation runs under its own hook: it stamps the daily job.
             CronHealthSnapshot::record(self::EVENT_DAILY_EVALUATE);
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold($run);
+            CronHealthSnapshot::recordFailure(self::EVENT_DAILY_EVALUATE, $run);
             \BCC\Core\Log\Logger::error('[bcc-trust] rank daily evaluate failed', [
                 'error' => $e->getMessage(),
                 'class' => get_class($e),
@@ -129,7 +129,7 @@ final class RankScheduler
         try {
             \BCC\Trust\Core\Plugin::instance()->pollService()->closeDuePolls();
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold($run);
+            CronHealthSnapshot::recordFailure(self::EVENT_POLL_CLOSE_SWEEP, $run);
             \BCC\Core\Observability\DegradationMetrics::record('rank_scoring', 'poll_close_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] rank poll close sweep failed', [
                 'error' => $e->getMessage(),
@@ -145,10 +145,10 @@ final class RankScheduler
 
         try {
             if (!\BCC\Trust\Core\Plugin::instance()->stewardshipSweepService()->run()) {
-                CronHealthSnapshot::withhold($run); // logged there
+                CronHealthSnapshot::recordFailure(self::EVENT_STEWARDSHIP_SWEEP, $run); // logged there
             }
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold($run);
+            CronHealthSnapshot::recordFailure(self::EVENT_STEWARDSHIP_SWEEP, $run);
             // Reuse the existing rank_scoring evidence-ingest metric — the
             // sweep's whole job is minting evidence, and reusing it avoids a
             // cross-repo bcc-core map + docs bump for a new event name.
@@ -174,7 +174,7 @@ final class RankScheduler
                 CronHealthSnapshot::withhold($run);
             }
         } catch (\Throwable $e) {
-            CronHealthSnapshot::withhold($run);
+            CronHealthSnapshot::recordFailure(self::EVENT_DAILY_TIER_SNAPSHOT, $run);
             \BCC\Core\Observability\DegradationMetrics::record('rank_scoring', 'tier_snapshot_failed');
             \BCC\Core\Log\Logger::error('[bcc-trust] rank tier snapshot failed', [
                 'error' => $e->getMessage(),
