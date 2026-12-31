@@ -99,6 +99,7 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Feed\ActivityFeedService;
 use BCC\Core\PeepSo\PeepSoMessageWriter;
 use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\PeepSoMessageRepository;
@@ -399,6 +400,7 @@ final class MessagesService
                     'slug'       => $slug,
                     'avatar_url' => $avatar,
                 ],
+                // The queue holds the text as typed, nothing to decode yet.
                 'preview'        => self::previewBody((string) $r->body),
                 // The sender only needs one honest state — the queue's
                 // internal queued/retryable/processing distinctions are
@@ -637,9 +639,10 @@ final class MessagesService
      *     page and delivered to its FIRST verified operator when the
      *     page is claimed. No fake conversation, no fabricated
      *     recipient, no conversation id.
-     *   - previously claimed but currently unclaimed, or AMBIGUOUS
-     *     (more than one verified operator) → fail closed with a
-     *     generic unavailable state. The first-claim queue is never
+     *   - previously claimed but currently unclaimed, AMBIGUOUS (more
+     *     than one verified operator), or claimed by an operator who is
+     *     suspended → fail closed with a generic unavailable state, the
+     *     one the page's card shows. The first-claim queue is never
      *     reopened, and competing claimants are never revealed.
      *
      * @return array{conversation_id: int, message_id: int, is_new_conversation: bool}
@@ -674,6 +677,10 @@ final class MessagesService
 
         if ($resolution['state'] === \BCC\Trust\Onchain\Repositories\ClaimRepository::OPERATOR_RESOLVED
             && $resolution['user_id'] !== null) {
+            // The card's rule (CardViewService::resolvePageMessagingState()).
+            if (\BCC\Trust\Core\Support\ProfileAccess::suspendedAuthorsHiddenFrom([$resolution['user_id']], $viewerId) !== []) {
+                return self::messagingUnavailable();
+            }
             // Live send under ordinary DM rules.
             return $this->sendMessage($viewerId, $resolution['user_id'], null, $body);
         }
@@ -778,9 +785,9 @@ final class MessagesService
     /**
      * The single generic "can't message this page right now" response.
      * Deliberately identical for the previously-claimed-now-unclaimed
-     * state, the AMBIGUOUS state, and the kill-switch — the wire must
-     * not distinguish them (no claimant identities, no hint that
-     * competing claims exist).
+     * state, the AMBIGUOUS state, a suspended operator, and the
+     * kill-switch — the wire must not distinguish them (no claimant
+     * identities, no hint that competing claims exist).
      *
      * @return array{error: string, message: string}
      */
@@ -1016,7 +1023,9 @@ final class MessagesService
 
         return [
             'id'         => (int) $post->ID,
-            'body'       => $deleted ? self::DELETED_MESSAGE_PLACEHOLDER : (string) $post->post_content,
+            'body'       => $deleted
+                ? self::DELETED_MESSAGE_PLACEHOLDER
+                : ActivityFeedService::plainTextFromStoredContent((string) $post->post_content),
             'is_deleted' => $deleted,
         ];
     }
@@ -1615,12 +1624,6 @@ final class MessagesService
     }
 
     /**
-     * Strip HTML and collapse whitespace, then truncate to the inbox
-     * preview cap. PeepSo stores message bodies in `wp_posts.post_content`
-     * which can carry filtered HTML / shortcodes; previews want plain
-     * text.
-     */
-    /**
      * One thread message, for `getThread`.
      *
      * ⚠ `body` IS SUBSTITUTED when the sender is blocked, and that is a
@@ -1639,6 +1642,10 @@ final class MessagesService
      * blocked sender — not in `body`, not in any sibling key. The test
      * asserts that over the serialised row rather than over `body`
      * alone.
+     *
+     * An ordinary member's "&" is stored as `&amp;`, a loose "<" as
+     * `&lt;` and a web address as an `<a>`. `body` is the text a reader
+     * should see; it may hold a "<" and must be printed as text.
      *
      * @param array<string, mixed> $r
      * @param array<int, UserMini> $userViews
@@ -1667,7 +1674,7 @@ final class MessagesService
             'body'                     => match (true) {
                 $deleted => self::DELETED_MESSAGE_PLACEHOLDER,
                 $blocked => self::BLOCKED_PREVIEW_PLACEHOLDER,
-                default  => (string) $r['body'],
+                default  => ActivityFeedService::plainTextFromStoredContent((string) $r['body']),
             },
             'posted_at'                => self::isoFromMysql((string) $r['posted_at']),
             'is_inline_notice'         => $r['post_type'] === 'peepso-message-notic',
@@ -1710,7 +1717,9 @@ final class MessagesService
             'preview'                  => match (true) {
                 $deleted => self::DELETED_MESSAGE_PLACEHOLDER,
                 $blocked => self::BLOCKED_PREVIEW_PLACEHOLDER,
-                default  => self::previewBody((string) $r['last_msg_content']),
+                default  => self::previewBody(
+                    ActivityFeedService::plainTextFromStoredContent((string) $r['last_msg_content'])
+                ),
             },
             'posted_at'                => self::isoFromMysql((string) $r['last_msg_posted_at']),
             'sender_blocked_by_viewer' => $blocked,
@@ -2048,10 +2057,15 @@ final class MessagesService
         ];
     }
 
-    private static function previewBody(string $body): string
+    /**
+     * One line of PLAIN text, cut at the preview cap. Stored message text
+     * goes through ActivityFeedService::plainTextFromStoredContent() first:
+     * cutting it before that could split an `&amp;`, and taking tags out
+     * here would eat the words after a typed "<".
+     */
+    private static function previewBody(string $text): string
     {
-        $stripped = wp_strip_all_tags($body, true);
-        $collapsed = (string) preg_replace('/\s+/u', ' ', $stripped);
+        $collapsed = (string) preg_replace('/\s+/u', ' ', $text);
         $collapsed = trim($collapsed);
         if (mb_strlen($collapsed) <= self::PREVIEW_MAX_CHARS) {
             return $collapsed;

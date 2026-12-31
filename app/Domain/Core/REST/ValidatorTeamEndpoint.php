@@ -146,7 +146,7 @@ final class ValidatorTeamEndpoint
         return self::pageRequest($request, static function (int $actor, int $page): WP_REST_Response {
             $result = Teams::leave($actor, $page);
             return $result['ok'] ? self::ok(['left' => true]) : self::failure($result);
-        }, true);
+        }, true, true);
     }
 
     public function visibility(WP_REST_Request $request): WP_REST_Response
@@ -219,16 +219,16 @@ final class ValidatorTeamEndpoint
     }
 
     /** @param callable(int,int):WP_REST_Response $handler */
-    private static function pageRequest(WP_REST_Request $request, callable $handler, bool $write = false): WP_REST_Response
+    private static function pageRequest(WP_REST_Request $request, callable $handler, bool $write = false, bool $leaving = false): WP_REST_Response
     {
-        return self::authenticated(static function (int $actor) use ($request, $handler, $write): WP_REST_Response {
+        return self::authenticated(static function (int $actor) use ($request, $handler, $write, $leaving): WP_REST_Response {
             $page = self::routeId($request, 'pageId');
             if ($page === null) {
                 return self::invalid('pageId');
             }
             if ($write) {
                 Reads::page($actor, $page);
-                Reads::authorizeMember($actor, $page);
+                $leaving ? Reads::authorizeLeaving($actor, $page) : Reads::authorizeMember($actor, $page);
             }
             return $handler($actor, $page);
         }, $write);

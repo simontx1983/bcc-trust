@@ -12,7 +12,7 @@ use PHPUnit\Framework\TestCase;
  * `bcc_system_health` filter), agree in BOTH directions:
  *
  *   1. every event trust records is registered in core's map, or it never
- *      reaches /system/health;
+ *      reaches /system/health (or it is in LOG_ONLY, and then must not);
  *   2. every event registered under a TRUST-EMITTED subsystem has an emitter
  *      in trust, or the health page shows a counter that can never move.
  *
@@ -49,6 +49,7 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'account_security_mail',
         'attestation_synthesis',
         'audit_log_swallow',
+        'auth_refresh_refused',
         'auth_throttle',
         'auth_token',
         'caution_list',
@@ -73,6 +74,16 @@ final class DegradationMetricsCoreMapTest extends TestCase
         'validator_index',
         'validator_messaging',
         'validator_relationships',
+    ];
+
+    /**
+     * Counted for a log line only: subsystem => why. They must NOT be in
+     * core's map, because everything in it can raise a degradation alert.
+     *
+     * @var array<string, string>
+     */
+    private const LOG_ONLY = [
+        'auth_refresh_refused' => 'most refused sign-in renewals are normal; SessionController::refusedRefresh() logs them at a few steps per hour',
     ];
 
     /**
@@ -120,6 +131,11 @@ final class DegradationMetricsCoreMapTest extends TestCase
                 array_values(array_unique(array_map(static fn (string $a): string => $a . '_ceiling', $actions[1]))),
                 'the event is the caller\'s action + "_ceiling"',
             ],
+            'app/Domain/Core/REST/Auth/SessionController.php' => [
+                \BCC\Trust\Core\REST\Auth\SessionController::REFUSED_REFRESH_COUNTER,
+                array_keys(\BCC\Trust\Core\REST\Auth\SessionController::REFUSED_REFRESH_KINDS),
+                'the event is the kind of refusal, a key of REFUSED_REFRESH_KINDS',
+            ],
             'app/Domain/Core/Repositories/HiddenActivityRepository.php' => [
                 'moderation_hidden_ids',
                 $literals('app/Domain/Core/Repositories/HiddenActivityRepository.php', "/self::recordReadFailure\\(\\s*'([a-z0-9_]+)'/"),
@@ -157,6 +173,10 @@ final class DegradationMetricsCoreMapTest extends TestCase
     {
         $map = self::coreMap();
         foreach (self::emitted() as $subsystem => $events) {
+            if (isset(self::LOG_ONLY[$subsystem])) {
+                self::assertArrayNotHasKey($subsystem, $map, "'{$subsystem}' is counted for a log line only and must not raise an alert");
+                continue;
+            }
             self::assertArrayHasKey($subsystem, $map, "trust records into '{$subsystem}', which bcc-core does not register");
             foreach ($events as $event) {
                 self::assertContains($event, $map[$subsystem], "trust records '{$subsystem}.{$event}', which bcc-core does not register");
@@ -199,6 +219,9 @@ final class DegradationMetricsCoreMapTest extends TestCase
     {
         $map     = self::coreMap();
         $emitted = self::emitted();
+        foreach (array_keys(self::LOG_ONLY) as $subsystem) {
+            self::assertArrayHasKey($subsystem, $emitted, "'{$subsystem}' is listed as log only but trust no longer records it");
+        }
         foreach (array_keys(self::NOT_EMITTED + self::EMITTED_ELSEWHERE) as $key) {
             [$subsystem, $event] = explode('.', $key, 2);
             self::assertContains($event, $map[$subsystem] ?? [], "{$key} is listed but no longer registered");

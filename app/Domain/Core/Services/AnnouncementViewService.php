@@ -65,6 +65,7 @@ namespace BCC\Trust\Core\Services;
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Support\KeysetCursor;
+use BCC\Trust\Core\Support\PlainTextFields;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -217,7 +218,7 @@ final class AnnouncementViewService
 
         // `body` is Markdown SOURCE (§4.32.3), detail only, never rendered
         // server-side — §9 keeps UI out of PHP.
-        $model['body'] = self::str($row, 'post_content');
+        $model['body'] = self::typed($row, 'post_content');
 
         return $model;
     }
@@ -241,10 +242,10 @@ final class AnnouncementViewService
 
         return [
             'id'               => self::ID_PREFIX . $id,
-            'title'            => self::str($row, 'post_title'),
+            'title'            => self::typed($row, 'post_title'),
             // §4.32.3: required, first-class, stored in post_excerpt, and
             // NEVER inferred from the body.
-            'summary'          => self::str($row, 'post_excerpt'),
+            'summary'          => self::typed($row, 'post_excerpt'),
             'published_at'     => $published,
             'updated_at'       => $updated,
             'is_pinned'        => self::flag($row, 'is_pinned'),
@@ -395,6 +396,15 @@ final class AnnouncementViewService
         $v = $row->{$field} ?? null;
 
         return is_scalar($v) ? (string) $v : '';
+    }
+
+    /**
+     * A text column as its author typed it: AnnouncementWriteService stores it
+     * coded. ⚠ Plain text that may hold `<`; the reader never prints it as HTML.
+     */
+    private static function typed(object $row, string $field): string
+    {
+        return PlainTextFields::textFromStored(self::str($row, $field));
     }
 
     /**

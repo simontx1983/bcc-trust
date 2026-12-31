@@ -163,4 +163,79 @@ final class NftHolders1155DeltaIntegrationTest extends TestCase
         // path is never exercised in production.
         self::assertSame(2, $this->heldTotal());
     }
+
+    // ── Amounts at the limit of the column ──────────────────────────────
+
+    private const LIMIT = 4294967295; // INT UNSIGNED, written out
+
+    /**
+     * Transfers as the fetcher hands them over, through the real planner.
+     *
+     * @param list<array{0: 'in'|'out', 1: int, 2: int}> $transfers direction, amount, block
+     */
+    private function batch(array $transfers): void
+    {
+        $address = '0x' . str_repeat('a', 40);
+        $events  = [];
+        foreach ($transfers as [$direction, $amount, $block]) {
+            $events[] = [
+                'chain_id' => self::CHAIN, 'contract_address' => self::CONTRACT, 'token_id' => '1',
+                'token_standard' => 'ERC-1155', 'amount' => $amount, 'block_number' => $block,
+                'confirmed_at' => '2026-01-01 00:00:00',
+                ($direction === 'in' ? 'to_address' : 'from_address') => $address,
+            ];
+        }
+        $plan = \BCC\Trust\Onchain\Services\NftHoldingsIndexer::planBatch(
+            self::CHAIN, $events, [$address => self::WALLET], static fn (): bool => false, 'evm'
+        );
+        NftHoldingsRepository::ingestBatch($plan['upserts'], $plan['deletes'], $plan['deltas']);
+    }
+
+    public function testTwoAtTheLimitAndAllOutLeaveNoHoldingInOneBatch(): void
+    {
+        $this->batch([['in', self::LIMIT, 100], ['in', self::LIMIT, 101], ['out', self::LIMIT, 102]]);
+
+        self::assertNull($this->heldTotal());
+    }
+
+    public function testTwoAtTheLimitAndAllOutLeaveNoHoldingOverTwoBatches(): void
+    {
+        $this->batch([['in', self::LIMIT, 100], ['in', self::LIMIT, 101]]);
+        self::assertNull($this->heldTotal(), 'not known, so not counted');
+
+        $this->batch([['out', self::LIMIT, 102]]);
+        self::assertNull($this->heldTotal());
+
+        // The next known amount counts again.
+        $this->batch([['in', 4, 103]]);
+        self::assertSame(4, $this->heldTotal());
+    }
+
+    /** A part goes out of an amount that isn't known: no number is claimed. */
+    public function testAPartOutOfAnUnknownAmountClaimsNothing(): void
+    {
+        $this->batch([['in', self::LIMIT, 100], ['out', self::LIMIT, 101]]);
+        self::assertNull($this->heldTotal(), 'one batch');
+
+        $this->batch([['in', self::LIMIT, 102]]);
+        $this->batch([['out', 7, 103]]);
+        self::assertNull($this->heldTotal(), 'two batches');
+    }
+
+    public function testARowAtTheLimitProvesNoHoldingOnItsOwn(): void
+    {
+        $this->delta(self::LIMIT - 1, 100);
+        self::assertSame(self::LIMIT - 1, $this->heldTotal(), 'the largest known amount');
+        self::assertCount(1, NftHoldingsRepository::findVisibleForWallet(self::WALLET, self::CHAIN));
+
+        $this->delta(1, 101);
+        self::assertSame(self::LIMIT, $this->storedBalance());
+        self::assertNull($this->heldTotal());
+        self::assertSame([], NftHoldingsRepository::countVisibleByContractOrThrow(self::CHAIN, self::CONTRACT, [self::WALLET]));
+        self::assertSame([], NftHoldingsRepository::findVisibleForWallet(self::WALLET, self::CHAIN));
+
+        // Another token of the same collection still does.
+        $this->delta(3, 102, '2');
+        self::assertSame(3, $this->heldTotal());
+    }
 }
