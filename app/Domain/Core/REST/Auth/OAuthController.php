@@ -77,7 +77,8 @@ final class OAuthController
                         'required'          => false,
                         'type'              => 'string',
                         'default'           => '',
-                        'sanitize_callback' => 'sanitize_email',
+                        // As sent: oauthLogin() decides whether it is a plain address.
+                        'sanitize_callback' => static fn ($value): string => is_string($value) ? $value : '',
                     ],
                     'display_name' => [
                         'required'          => false,
@@ -203,6 +204,18 @@ final class OAuthController
     }
 
     /**
+     * The address exactly as the provider confirmed it, or ''.
+     *
+     * An address counts only when WordPress's own cleaning leaves it as it
+     * is. Any other one is no address here, as for a provider that sends
+     * none: /auth/oauth-complete then asks for one, and a code confirms it.
+     */
+    private static function plainEmail(string $email): string
+    {
+        return sanitize_email($email) === $email ? $email : '';
+    }
+
+    /**
      * POST /auth/oauth — OAuth SSO login bridge.
      *
      * Called by the Next.js `signIn` callback after a successful Google/Twitter
@@ -228,7 +241,7 @@ final class OAuthController
 
         $provider    = (string) $request->get_param('provider');
         $providerId  = (string) $request->get_param('provider_id');
-        $email       = sanitize_email((string) $request->get_param('email'));
+        $email       = self::plainEmail((string) $request->get_param('email'));
 
         if (!in_array($provider, ['google', 'twitter', 'github'], true)) {
             return ApiResponse::error('bcc_invalid_request', 'Unsupported OAuth provider.', 400);
@@ -421,11 +434,15 @@ final class OAuthController
      * POST /auth/oauth-complete — finish OAuth signup by choosing a handle.
      *
      * Consumes the provider_token issued by /auth/oauth, creates a BCC account
-     * (email pre-verified, random password), links the OAuth provider ID in user
-     * meta, and returns a full JWT.
+     * (random password), links the OAuth provider ID in user meta, and returns
+     * a full JWT.
      *
      * If /auth/oauth didn't capture an email for this provider (Twitter), the
      * `email` param is required here — /signup/complete-profile collects it.
+     * An address the provider did not confirm belongs to nobody until its code
+     * or link comes back: it waits (PendingEmailService::
+     * META_PENDING_SIGNUP_EMAIL), and the account carries a stand-in address
+     * meanwhile, as after a wallet sign-up.
      *
      * Validation errors (invalid handle, handle taken, invalid/missing email,
      * email taken) leave the provider_token intact so the user can correct and
@@ -535,6 +552,17 @@ final class OAuthController
         );
     }
 
+    /**
+     * The handle or the address is in use. `reason_code` says which of the
+     * two, and only when the provider confirmed the address: then it is the
+     * caller's own. With a typed address the answer carries no reason,
+     * neither for the address nor for the handle.
+     */
+    private static function taken(string $message, string $reason, bool $emailProviderVerified): WP_REST_Response
+    {
+        return ApiResponse::error('bcc_conflict', $message, 409, $emailProviderVerified ? ['reason_code' => $reason] : null);
+    }
+
     private static function spentProviderToken(): WP_REST_Response
     {
         return ApiResponse::error('bcc_invalid_oauth_token', 'Session expired. Please sign in again.', 400);
@@ -601,25 +629,9 @@ final class OAuthController
             return self::spentProviderToken();
         }
 
-        $handleService = Plugin::instance()->handleService();
-        $err           = $handleService->validate($handle);
-        if ($err !== null) {
-            return ApiResponse::error($err, AuthSupport::handleErrorMessage($err), 422);
-        }
-        if (!$handleService->isAvailable($handle)) {
-            return ApiResponse::error('bcc_conflict', 'That handle is already taken.', 409);
-        }
-
         $provider   = (string) ($data['provider'] ?? '');
         $providerId = (string) ($data['provider_id'] ?? '');
         $email      = (string) ($data['email'] ?? '');
-
-        // A name left empty is the handle, as in the wallet and password
-        // sign-ups. The form never shows the provider's name, so it is not
-        // used, and /auth/oauth does not keep it.
-        if ($displayName === '') {
-            $displayName = $handle;
-        }
 
         // '1' ONLY when the bridge explicitly said the provider verified this
         // email (stored on the provider token by oauthLogin as
@@ -633,7 +645,26 @@ final class OAuthController
         // USER-TYPED: never trusted for identity (see the email-fallback gate
         // in oauthLogin()).
         $emailProviderVerified = ($data['email_verified'] ?? false) === true
-            && AuthSupport::isProviderVerifiedEmail($provider, $email, true);
+            && AuthSupport::isProviderVerifiedEmail($provider, $email, true)
+            // F-458: on the reserved domain it is replaced by a typed one below.
+            && \BCC\Trust\Core\Services\AccountRecoveryService::isUsableEmail($email);
+
+        $handleService = Plugin::instance()->handleService();
+        $err           = $handleService->validate($handle);
+        if ($err !== null) {
+            return ApiResponse::error($err, AuthSupport::handleErrorMessage($err), 422);
+        }
+        if (!$handleService->isAvailable($handle)) {
+            return self::taken('That handle is already taken.', 'handle_taken', $emailProviderVerified);
+        }
+
+        // A name left empty is the handle, as in the wallet and password
+        // sign-ups. The form never shows the provider's name, so it is not
+        // used, and /auth/oauth does not keep it.
+        if ($displayName === '') {
+            $displayName = $handle;
+        }
+
         // F-458: an address on the reserved placeholder domain is not usable,
         // from the provider or typed.
         if (!\BCC\Trust\Core\Services\AccountRecoveryService::isUsableEmail($email)) {
@@ -672,34 +703,47 @@ final class OAuthController
                 }
             }
 
+            $accountEmail = $email;
+            $waiting      = [];
+            if (!$emailProviderVerified) {
+                // wp_insert_user() only sees the stand-in address, so whether
+                // the typed one is in use is asked here.
+                if (email_exists($email) !== false) {
+                    return self::taken('An account with that email already exists.', 'email_taken', false);
+                }
+                $accountEmail = AuthSupport::newPlaceholderEmail();
+                $waiting      = [\BCC\Trust\Core\Services\PendingEmailService::META_PENDING_SIGNUP_EMAIL => $email];
+            }
+
             $login    = AuthSupport::deriveLogin($handle);
             $password = wp_generate_password(64, true, true);
 
             $userId = \BCC\Trust\Core\Services\AccountRecoveryService::createAccount([
                 'user_login'   => $login,
-                'user_email'   => $email,
+                'user_email'   => $accountEmail,
                 'user_pass'    => $password,
                 'display_name' => $displayName,
                 'role'         => 'subscriber',
                 // Core saves meta_input BEFORE firing user_register, so the
                 // handle-assignment hook in Plugin.php sees the chosen handle
-                // and leaves it alone.
+                // and leaves it alone. The waiting address is stored here too:
+                // there is never an account without it.
                 'meta_input'   => [
                     HandleService::META_HANDLE => $handle,
+                    ...$waiting,
                 ],
             ], false); // the password above is random and never shown
 
             if (is_wp_error($userId)) {
                 $code = $userId->get_error_code();
                 if ($code === 'existing_user_login' || AuthSupport::isDuplicateKeyError($userId)) {
-                    return ApiResponse::error('bcc_conflict', 'That handle is already taken.', 409);
+                    return self::taken('That handle is already taken.', 'handle_taken', $emailProviderVerified);
                 }
                 if ($code === 'existing_user_email') {
-                    return ApiResponse::error(
-                        'bcc_conflict',
-                        'An account with that email already exists.',
-                        409
-                    );
+                    return self::taken('An account with that email already exists.', 'email_taken', $emailProviderVerified);
+                }
+                if ($code === \BCC\Trust\Core\Services\AccountRecoveryService::ADDRESS_BUSY) {
+                    return ApiResponse::error('bcc_unavailable', 'Your sign-up is still being completed. Please try again.', 503);
                 }
                 Logger::error('[bcc-trust] oauth-complete wp_insert_user failed', [
                     'code'     => $code,
