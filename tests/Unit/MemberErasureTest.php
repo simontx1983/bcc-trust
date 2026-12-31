@@ -390,12 +390,13 @@ final class MemberErasureTest extends TestCase
             return; // the account may be gone: the test above has its next round
         }
 
-        // The job takes the deletion back and touches no wallet either.
+        // The job touches no wallet either. It takes the deletion back, unless
+        // WordPress has already removed the account's details.
         \ErasureWorld::$now += 300;
         MemberErasureJob::run();
         self::assertSame(2, \ErasureWorld::$held['wallet.user_id.10']);
-        self::assertSame([], \ErasureWorld::$rows);
-        self::assertSame([], \ErasureWorld::$handles);
+        self::assertSame($stop === 'wordpress' ? 'failed' : null, \ErasureWorld::$rows[self::ALICE]['open_steps']['account'] ?? null);
+        self::assertSame($stop === 'wordpress' ? [self::ALICE => true] : [], \ErasureWorld::$handles);
 
         // And the next try really deletes.
         \ErasureWorld::$accountStays = false;
@@ -403,6 +404,31 @@ final class MemberErasureTest extends TestCase
         self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
         self::assertSame([], array_filter(\ErasureWorld::$held));
         self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+    }
+
+    /** The check failed and the account is still there: the member keeps what they sign in with, and can try again. */
+    public function testAnAccountThatCouldNotBeCheckedAndLivesIsGivenBack(): void
+    {
+        \ErasureWorld::$held['wallet.user_id.10'] = 2;
+        \add_action('delete_user', static function (): void {
+            \ErasureWorld::$lookupFails = true;
+            throw new \ErasureDied('before WordPress touched anything');
+        }, 99);
+
+        try {
+            MemberErasure::deleteAccount(self::ALICE);
+        } catch (\ErasureDied) {
+        }
+        \ErasureWorld::$now += 300;
+        MemberErasureJob::run();
+        self::assertNotSame([], \ErasureWorld::$rows, 'unknown is no answer');
+
+        \ErasureWorld::$lookupFails = false;
+        \ErasureWorld::$now        += 3600;
+        MemberErasureJob::run();
+        self::assertSame([], \ErasureWorld::$rows, 'no deletion is open any more');
+        self::assertSame([], \ErasureWorld::$handles);
+        self::assertSame(2, \ErasureWorld::$held['wallet.user_id.10']);
     }
 
     public function testTheWalletStepRefusesALivingAccount(): void
@@ -472,6 +498,137 @@ final class MemberErasureTest extends TestCase
             \ErasureWorld::$now++;
             MemberErasureJob::run();
         }
+    }
+
+    // ── an account that is only half deleted ────────────────────────────
+
+    private static function stopHalfway(): void
+    {
+        \ErasureWorld::$diesHalfway = true;
+        try {
+            MemberErasure::deleteAccount(self::ALICE);
+            self::fail('the request ends');
+        } catch (\ErasureDied) {
+        }
+        \ErasureWorld::$diesHalfway = false;
+        \ErasureWorld::$events      = [];
+    }
+
+    /** Its member may not be able to sign in. The job never deletes an account that exists, so the row waits for staff. */
+    public function testAHalfDeletedAccountWaitsForStaff(): void
+    {
+        self::stopHalfway();
+        \ErasureWorld::$held['wallet.user_id.10'] = 2;
+
+        $wait = 300;
+        foreach (range(1, 40) as $look) {
+            \ErasureWorld::$now += $wait;
+            MemberErasureJob::run();
+            $row = \ErasureWorld::$rows[self::ALICE];
+            self::assertSame('failed', $row['open_steps']['account'], "look {$look}");
+            self::assertSame(self::at(86400), $row['next_run_at'], 'once a day is enough');
+            $wait = 86400;
+        }
+
+        self::assertArrayHasKey(self::ALICE, \ErasureWorld::$users);
+        self::assertSame([], \ErasureWorld::$events, 'nothing of theirs is touched');
+        self::assertSame(2, \ErasureWorld::$held['wallet.user_id.10']);
+        self::assertSame([self::ALICE => true], \ErasureWorld::$handles, 'nobody else gets the handle');
+        self::assertSame([['user_id' => self::ALICE]], self::errors(), 'logged once, with the number only');
+    }
+
+    public function testSystemHealthSaysWhatStaffHaveToDo(): void
+    {
+        self::stopHalfway();
+        self::assertSame([], MemberErasureJob::contributeHealth([])['member_erasure']['needs_staff'], 'the job has not looked yet');
+
+        \ErasureWorld::$now += 300;
+        MemberErasureJob::run();
+
+        $block = MemberErasureJob::contributeHealth([])['member_erasure'];
+        self::assertSame('stuck', $block['state']);
+        self::assertSame(['Account 10 is only half deleted. Delete it once more under Users in wp-admin; the rest follows by itself.'], $block['needs_staff']);
+        self::assertSame([], $block['failing_steps']);
+
+        \ErasureWorld::$metrics = [];
+        \ErasureWorld::$now    += 60;
+        MemberErasureJob::run();
+        self::assertSame(['member_erasure.stuck'], \ErasureWorld::$metrics, 'the operator gets a mail');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function waysToDeleteItOnceMore(): iterable
+    {
+        yield 'staff, in wp-admin'                     => ['wp-admin'];
+        yield 'the member, who could still sign in'    => ['member'];
+        yield 'past our code, straight in the table'   => ['table'];
+    }
+
+    #[DataProvider('waysToDeleteItOnceMore')]
+    public function testOnceTheAccountIsGoneTheRestFollows(string $way): void
+    {
+        self::stopHalfway();
+        \ErasureWorld::$held = ['wallet.user_id.10' => 2, 'patterns.user_id.10' => 3];
+        \ErasureWorld::$now += 300;
+        MemberErasureJob::run();
+
+        if ($way === 'table') {
+            unset(\ErasureWorld::$users[self::ALICE]);
+            \ErasureWorld::$now += 86400;
+            MemberErasureJob::run();
+        } elseif ($way === 'member') {
+            self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+        } else {
+            \ErasureWorld::$currentUser = self::STAFF;
+            self::assertTrue(\wp_delete_user(self::ALICE));
+        }
+
+        self::assertSame([], array_filter(\ErasureWorld::$held));
+        self::assertSame([[], null], [\ErasureWorld::$rows[self::ALICE]['open_steps'], \ErasureWorld::$rows[self::ALICE]['next_run_at']]);
+        $block = MemberErasureJob::contributeHealth([])['member_erasure'];
+        self::assertSame(['ok', [], 0], [$block['state'], $block['needs_staff'], $block['open']]);
+    }
+
+    /** The second try stops too: the account is still half deleted, and that is still known. */
+    public function testASecondStopIsStillKnown(): void
+    {
+        self::stopHalfway();
+        self::stopHalfway();
+
+        \ErasureWorld::$now += 300;
+        MemberErasureJob::run();
+
+        self::assertSame('failed', \ErasureWorld::$rows[self::ALICE]['open_steps']['account'] ?? null);
+    }
+
+    /** An account that had no handle or role to begin with proves nothing by having none. */
+    public function testAnAccountThatWasNeverCompleteIsNotHalfDeleted(): void
+    {
+        \ErasureWorld::$incomplete   = [self::ALICE => true];
+        \ErasureWorld::$accountStays = true;
+        MemberErasure::deleteAccount(self::ALICE);
+
+        \ErasureWorld::$now += 300;
+        MemberErasureJob::run();
+
+        self::assertSame([], \ErasureWorld::$rows);
+    }
+
+    /** A failed read is no proof either: nothing starts, and the job decides nothing. */
+    public function testAnAccountThatCannotBeLookedAtChangesNothing(): void
+    {
+        \ErasureWorld::$detailsFail = true;
+        self::assertFalse(MemberErasure::deleteAccount(self::ALICE));
+        self::assertSame([], \ErasureWorld::$events);
+
+        \ErasureWorld::$detailsFail = false;
+        self::stopHalfway();
+        $before = \ErasureWorld::$rows[self::ALICE]['open_steps'];
+        \ErasureWorld::$detailsFail = true;
+        \ErasureWorld::$now        += 300;
+        MemberErasureJob::run();
+        self::assertSame($before, \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertSame([], \ErasureWorld::$events);
     }
 
     // ── the time limits ─────────────────────────────────────────────────
@@ -644,7 +801,7 @@ final class MemberErasureTest extends TestCase
         $block = MemberErasureJob::contributeHealth(['other' => 1]);
         self::assertSame(1, $block['other']);
         self::assertEquals(
-            ['state' => 'stuck', 'failing_steps' => ['push', 'patterns'], 'open' => 2, 'failing' => 2, 'overdue' => 0],
+            ['state' => 'stuck', 'needs_staff' => [], 'failing_steps' => ['push', 'patterns'], 'open' => 2, 'failing' => 2, 'overdue' => 0],
             $block['member_erasure']
         );
         self::assertStringNotContainsString('110', (string) json_encode($block));

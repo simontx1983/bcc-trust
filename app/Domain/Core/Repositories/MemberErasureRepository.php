@@ -193,6 +193,24 @@ class MemberErasureRepository
     }
 
     /**
+     * Has the account its handle ($handleKey) and its role? Both are rows
+     * WordPress deletes before the account itself.
+     *
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function isComplete(int $userId, string $handleKey): bool
+    {
+        global $wpdb;
+
+        return (int) self::runReadVar((string) $wpdb->prepare(
+            "SELECT COUNT(DISTINCT meta_key) FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key IN (%s, %s)",
+            $userId,
+            $handleKey,
+            $wpdb->prefix . 'capabilities'
+        ), __FUNCTION__, true) === 2;
+    }
+
+    /**
      * Delete one batch of the rows in which $column holds the member.
      *
      * $table and $column come from MemberErasureSteps only, never from input.

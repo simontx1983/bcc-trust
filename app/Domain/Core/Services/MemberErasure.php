@@ -54,6 +54,9 @@ final class MemberErasure
     private const RETRY_AFTER = [300, 3600, 21600];
     private const RETRY_DAILY = 86400;
 
+    /** How often the job looks whether staff have deleted a half deleted account. */
+    private const LOOK_DAILY = 86400;
+
     private const LOCK_PREFIX = 'bcc_member_erasure_';
 
     /**
@@ -176,7 +179,7 @@ final class MemberErasure
             }
 
             if ($repository->accountExists($userId)) {
-                self::undo($userId);
+                self::undo($row);
 
                 return true;
             }
@@ -276,7 +279,16 @@ final class MemberErasure
         $repository = new MemberErasureRepository();
         $error      = '';
         try {
-            $written = $repository->accountExists($userId)
+            $written = $repository->accountExists($userId);
+            if ($written) {
+                // An earlier try may have left the account half deleted.
+                if ($repository->isComplete($userId, HandleService::META_HANDLE)) {
+                    $open[MemberErasureSteps::ACCOUNT] = MemberErasureSteps::OPEN;
+                } elseif (isset($repository->find($userId)['open_steps'][MemberErasureSteps::ACCOUNT])) {
+                    $open[MemberErasureSteps::ACCOUNT] = MemberErasureSteps::FAILED;
+                }
+            }
+            $written = $written
                 && $repository->open($userId, self::utc(0), $startedBy, BearerAuth::userIsAdmin($userId), $open, self::utc(self::REQUEST_GRACE));
         } catch (\Throwable $e) {
             $written = false;
@@ -305,6 +317,7 @@ final class MemberErasure
      */
     private static function work(int $userId, array $open, int $tries, string $startedBy, float $deadline): void
     {
+        unset($open[MemberErasureSteps::ACCOUNT]); // it is gone
         $order = array_keys($open);
         usort($order, static fn (string $a, string $b): int => ($open[$a] === MemberErasureSteps::FAILED) <=> ($open[$b] === MemberErasureSteps::FAILED));
 
@@ -344,15 +357,54 @@ final class MemberErasure
         }
     }
 
-    /** The account was not deleted after all: its handles are its own again. */
-    private static function undo(int $userId): void
+    /**
+     * The account was not deleted after all: its handles are its own again.
+     * An account WordPress left half deleted is not taken back, see
+     * waitForStaff().
+     *
+     * @param ErasureRow $row
+     */
+    private static function undo(array $row): void
     {
-        $undone = GoneHandles::forget($userId) && (new MemberErasureRepository())->remove($userId);
+        $userId     = $row['user_id'];
+        $repository = new MemberErasureRepository();
+        if (isset($row['open_steps'][MemberErasureSteps::ACCOUNT]) && !$repository->isComplete($userId, HandleService::META_HANDLE)) {
+            self::waitForStaff($row);
+
+            return;
+        }
+        $undone = GoneHandles::forget($userId) && $repository->remove($userId);
 
         Logger::error('[bcc-trust] a deletion did not go through: the account still exists', [
             'user_id' => $userId,
             'undone'  => $undone,
         ]);
+    }
+
+    /**
+     * WordPress deletes an account's details first and the account last. This
+     * one lost details and is still there. Its member may not be able to sign
+     * in any more, and the job never deletes an account that exists, so staff
+     * have to delete it once more. System Health says so.
+     *
+     * The row stays until then with every step on it, and the handles stay
+     * taken. Logged once.
+     *
+     * @param ErasureRow $row
+     */
+    private static function waitForStaff(array $row): void
+    {
+        $userId = $row['user_id'];
+        $known = $row['open_steps'][MemberErasureSteps::ACCOUNT] === MemberErasureSteps::FAILED;
+        $saved = (new MemberErasureRepository())->save(
+            $userId,
+            [MemberErasureSteps::ACCOUNT => MemberErasureSteps::FAILED] + $row['open_steps'],
+            $row['tries'],
+            self::utc(self::LOOK_DAILY)
+        );
+        if (!$known || !$saved) {
+            Logger::error('[bcc-trust] an account is only half deleted; staff have to delete it once more', ['user_id' => $userId]);
+        }
     }
 
     private static function end(int $userId): void

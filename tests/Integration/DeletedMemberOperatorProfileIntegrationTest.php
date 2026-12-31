@@ -169,7 +169,7 @@ final class DeletedMemberOperatorProfileIntegrationTest extends TestCase
     public function testTheAccountsDeletionRunsItAfterTheClaimsEnded(): void
     {
         $steps    = MemberErasureSteps::all();
-        $claims   = array_search('wallets', $steps, true);
+        $claims   = array_search('claims', $steps, true);
         $operator = array_search('operator', $steps, true);
 
         self::assertIsInt($claims);

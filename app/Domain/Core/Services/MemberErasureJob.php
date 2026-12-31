@@ -80,7 +80,8 @@ final class MemberErasureJob
     }
 
     /**
-     * `bcc_system_health`: counts and step names, no member numbers.
+     * `bcc_system_health`: counts and step names. An account's number only
+     * where staff have to do something about that account.
      *
      * @param array<string, mixed> $health
      * @return array<string, mixed>
@@ -91,13 +92,19 @@ final class MemberErasureJob
         try {
             $block = $repository->counters(self::FAILING_FROM, self::overdueBefore());
             $steps = [];
+            $staff = [];
             if ($block['open'] > 0) {
                 foreach ($repository->soonest(200) as $row) {
+                    if (self::needsStaff($row)) {
+                        $staff[] = sprintf('Account %d is only half deleted. Delete it once more under Users in wp-admin; the rest follows by itself.', $row['user_id']);
+                        continue;
+                    }
                     $steps += array_filter($row['open_steps'], static fn (string $answer): bool => $answer === MemberErasureSteps::FAILED);
                 }
             }
             $health['member_erasure'] = [
-                'state'         => $block['failing'] + $block['overdue'] > 0 ? 'stuck' : 'ok',
+                'state'         => $staff !== [] || $block['failing'] + $block['overdue'] > 0 ? 'stuck' : 'ok',
+                'needs_staff'   => $staff,
                 'failing_steps' => array_keys($steps),
             ] + $block;
         } catch (\Throwable) {
@@ -110,7 +117,13 @@ final class MemberErasureJob
     /** @param ErasureRow $row */
     private static function isStuck(array $row): bool
     {
-        return $row['tries'] >= self::FAILING_FROM || $row['requested_at'] < self::overdueBefore();
+        return self::needsStaff($row) || $row['tries'] >= self::FAILING_FROM || $row['requested_at'] < self::overdueBefore();
+    }
+
+    /** @param ErasureRow $row */
+    private static function needsStaff(array $row): bool
+    {
+        return ($row['open_steps'][MemberErasureSteps::ACCOUNT] ?? '') === MemberErasureSteps::FAILED;
     }
 
     private static function overdueBefore(): string

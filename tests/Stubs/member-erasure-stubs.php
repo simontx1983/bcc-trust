@@ -25,6 +25,11 @@ namespace {
         /** WordPress says "deleted", and the account is still there. */
         public static bool $accountStays = false;
         public static bool $lookupFails = false;
+        /** @var array<int, true> accounts without their handle or role */
+        public static array $incomplete = [];
+        /** The request ends after WordPress has deleted the details, before the account. */
+        public static bool $diesHalfway = false;
+        public static bool $detailsFail = false;
 
         /** @var array<int, array<string, mixed>> the to-do table */
         public static array $rows = [];
@@ -116,7 +121,11 @@ namespace {
             return false;
         }
         do_action('delete_user', $id);
-        ErasureWorld::$events[] = 'wordpress:' . $id;
+        ErasureWorld::$events[]        = 'wordpress:' . $id;
+        ErasureWorld::$incomplete[$id] = true; // the details go first
+        if (ErasureWorld::$diesHalfway) {
+            throw new ErasureDied('the time limit');
+        }
         if (!ErasureWorld::$accountStays) {
             unset(ErasureWorld::$users[$id]);
         }
@@ -396,6 +405,15 @@ namespace BCC\Trust\Core\Repositories {
             }
 
             return isset(\ErasureWorld::$users[$userId]);
+        }
+
+        public function isComplete(int $userId, string $handleKey): bool
+        {
+            if (\ErasureWorld::$detailsFail) {
+                throw new \RuntimeException('Lost connection to MySQL server during query');
+            }
+
+            return !isset(\ErasureWorld::$incomplete[$userId]);
         }
 
         public function deleteBatch(string $table, string $column, int $userId, int $limit): ?int

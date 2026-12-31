@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
+use BCC\Trust\Core\Services\GoneHandles;
 use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Services\MemberErasure;
 use BCC\Trust\Core\Services\MemberErasureJob;
@@ -224,6 +225,43 @@ final class MemberErasureIntegrationTest extends TestCase
             self::assertSame(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column}");
         }
         self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
+    }
+
+    /** WordPress stops between the details and the account; staff delete it once more. */
+    public function testAHalfDeletedAccountKeepsItsWalletsAndWaitsForStaff(): void
+    {
+        global $wpdb;
+        $this->fillEverything(self::ALICE);
+        self::insert($wpdb->usermeta, ['user_id' => self::ALICE, 'meta_key' => $wpdb->prefix . 'capabilities', 'meta_value' => 'a:0:{}']);
+        // A handle that is not the one in the login: only the details know it.
+        self::assertSame(1, $wpdb->update($wpdb->usermeta, ['meta_value' => 'alice_now'], ['user_id' => self::ALICE, 'meta_key' => HandleService::META_HANDLE]));
+        $repository = new MemberErasureRepository();
+        self::assertTrue($repository->isComplete(self::ALICE, HandleService::META_HANDLE));
+        self::assertFalse($repository->isComplete(self::BOB, HandleService::META_HANDLE), 'no role');
+        $wpdb->failQueriesMatching = '/^DELETE FROM `' . $wpdb->users . '`/';
+
+        self::assertFalse(MemberErasure::deleteAccount(self::ALICE));
+
+        $wpdb->clearFaultInjection();
+        self::assertFalse($repository->isComplete(self::ALICE, HandleService::META_HANDLE));
+        self::assertSame(1, self::rowCount(WalletRepository::table(), 'user_id', self::ALICE));
+
+        $wpdb->update(TableRegistry::memberErasures(), ['next_run_at' => gmdate('Y-m-d H:i:s', time() - 1)], ['user_id' => self::ALICE]);
+        MemberErasureJob::run();
+        self::assertSame('failed', $repository->find(self::ALICE)['open_steps']['account'] ?? null);
+        self::assertTrue($repository->accountExists(self::ALICE));
+        self::assertSame(1, self::rowCount(WalletRepository::table(), 'user_id', self::ALICE));
+        self::assertSame([true, false], [GoneHandles::isTaken('alice_now'), GoneHandles::isTaken('nobody_yet')], 'the handle stays reserved');
+        $health = MemberErasureJob::contributeHealth([])['member_erasure'];
+        self::assertSame('stuck', $health['state']);
+        self::assertCount(1, $health['needs_staff']);
+        self::assertStringContainsString((string) self::ALICE, $health['needs_staff'][0]);
+
+        self::assertTrue(\wp_delete_user(self::ALICE));
+        foreach (self::places() as [$table, $column]) {
+            self::assertSame(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column}");
+        }
+        self::assertSame([], $repository->find(self::ALICE)['open_steps'] ?? null);
     }
 
     /** An update that fails used to be committed with the others; now nothing is, and it runs again. */

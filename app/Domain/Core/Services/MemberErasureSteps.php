@@ -45,16 +45,22 @@ final class MemberErasureSteps
 
     /**
      * These run while the account still exists: the pages they give back or
-     * recalculate may ask about it, and WordPress deletes the pages an account
-     * is still the author of. The operator profile comes after the claims:
-     * without one, nobody can save it again. Its logo is only removed while
-     * it is the member's own, and staff can hand a deleted member's content
-     * to somebody else.
+     * recalculate may ask about it. The operator profile comes after the
+     * claims: without one, nobody can save it again. Its logo is only removed
+     * while it is the member's own, and staff can hand a deleted member's
+     * content to somebody else.
      *
      * The wallet links are not among them: if the deletion stops here, the
      * member can still sign in and try again.
      */
     public const WHILE_IT_EXISTS = ['votes', 'claims', 'operator'];
+
+    /**
+     * Not a step but a mark on the row: this account was complete when its
+     * deletion began. FAILED: WordPress stopped halfway, and staff have to
+     * delete it once more (MemberErasure::waitForStaff()).
+     */
+    public const ACCOUNT = 'account';
 
     /** These run once the account is gone. The wallets first: until they are free, nobody can sign up with them. */
     private const ONCE_IT_IS_GONE = [
