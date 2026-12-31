@@ -43,6 +43,9 @@ require_once __DIR__ . '/../vendor/autoload.php';
 // plugin — fails in CI, skips locally. No autoload-dev, so required here.
 require_once __DIR__ . '/Support/CoreSibling.php';
 
+// How wpdb answers a failed statement, shared by the $wpdb doubles.
+require_once __DIR__ . '/Support/WpdbFailedStatement.php';
+
 // F-461: bcc-core files loaded on demand. PostGroupFactsRepository needs two:
 // the ProbesReads trait it reads through and GroupSyndicationGate, which owns
 // the privacy-at-post meta key it selects. Every group gate (reports,
