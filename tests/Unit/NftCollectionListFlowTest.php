@@ -323,6 +323,8 @@ final class NftCollectionListFlowTest extends TestCase
             'rate limit'           => [$unavailable('provider_rate_limited'), 'no_answer'],
             'nothing there'        => [$unavailable('malformed_response'), 'no_answer_chain'],
             'junk after a yes'     => [$unavailable('interface_confirmed', 'malformed_response'), 'no_answer'],
+            'no contract there'    => [['ok' => false, 'reason' => 'no_contract_at_address', 'evidence' => ['no_code_at_address']], 'no_contract'],
+            'does not say it is'   => [['ok' => false, 'reason' => 'nft_not_declared', 'evidence' => ['interface_not_declared']], 'not_declared'],
             'not an NFT contract'  => [['ok' => false, 'reason' => 'cw721_validation_failed'], 'not_nft'],
             'other standard'       => [['ok' => false, 'reason' => 'standard_not_supported_yet'], 'unsupported'],
             'address clash'        => [['ok' => false, 'reason' => 'identifier_key_collision'], 'collision'],
@@ -414,6 +416,41 @@ final class NftCollectionListFlowTest extends TestCase
         $this->paste(implode("\n", $lines));
         $this->finish();
         self::assertSame(array_fill(0, 4, 'no_answer_chain'), $this->states());
+    }
+
+    public function testAWrongCosmosAddressDoesNotStopItsChainAndCanBeTriedAgain(): void
+    {
+        \NftListSpy::$answers[self::COSMOS_ADDRESS] = ['ok' => false, 'reason' => 'no_contract_at_address', 'evidence' => ['no_code_at_address']];
+        self::known(self::OTHER_COSMOS_ADDRESS, 51, 'There', self::HUB);
+        $this->paste('Cosmos Hub ' . self::COSMOS_ADDRESS . "\nCosmos Hub " . self::OTHER_COSMOS_ADDRESS);
+        $this->finish();
+        self::assertSame(['no_contract', 'ready'], $this->states());
+        self::assertStringContainsString('No contract found at this address', $this->html());
+
+        self::known(self::COSMOS_ADDRESS, 52, 'Now known', self::HUB);
+        $this->step(0);
+        self::assertSame(['ready', 'ready'], $this->states());
+    }
+
+    public function testOrdinaryTokensDoNotStopTheChainAndCannotBeTriedAgain(): void
+    {
+        $lines = [];
+        foreach (range(1, 4) as $n) {
+            \NftListSpy::$answers[self::evm($n)] = ['ok' => false, 'reason' => 'nft_not_declared', 'evidence' => ['interface_not_declared']];
+            $lines[] = 'Ethereum ' . self::evm($n);
+        }
+        self::known(self::evm(5), 45, 'Five');
+        $this->paste(implode("\n", [...$lines, 'Ethereum ' . self::evm(5)]));
+        $this->finish();
+        self::assertSame([...array_fill(0, 4, 'not_declared'), 'ready'], $this->states());
+
+        $html = $this->html();
+        self::assertStringContainsString('This contract doesn’t say it is an NFT collection', $html);
+        self::assertStringContainsString('5 lines: 1 ready, 4 not possible', $html);
+        self::assertStringNotContainsString('Try again', $html);
+
+        $this->step(0);
+        self::assertCount(5, $this->calls('add'), 'pressing an old button asks nothing');
     }
 
     public function testAChainThatIsClosedIsNotKnockedOnTwice(): void
