@@ -94,6 +94,20 @@ final class CommunitySettingsServiceTest extends TestCase
         self::assertSame([], World::$calls, 'not even a read');
     }
 
+    /** "Suspended" would be a false statement, and "go on" a risk: it says try again. */
+    public function testAnAccountThatCannotBeCheckedIsAskedToTryAgain(): void
+    {
+        World::$unreadable = [self::ADMIN, self::MEMBER];
+        foreach (self::all() as $what => $result) {
+            self::assertRefused('bcc_unavailable', null, $result, $what);
+        }
+        foreach (self::all(self::MEMBER) as $what => $result) {
+            self::assertRefused('bcc_forbidden', null, $result, "{$what} by a member");
+        }
+        self::assertSame([], World::$calls, 'not even a read');
+        self::assertFalse(Service::canEdit(self::ADMIN, new GroupContext(self::GROUP, GroupType::User, PeepSoPrivacy::Open, false, null, null, null)));
+    }
+
     /** @return array<string, array{int|null, GroupType|null, string}> */
     public static function hidden(): array
     {

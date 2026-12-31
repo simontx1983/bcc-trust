@@ -299,7 +299,11 @@ final class CommunitySettingsService
      */
     private function community(int $actorId, int $groupId): GroupContext|array
     {
-        if (!self::isStaff($actorId)) {
+        $suspended = BearerAuth::userIsAdmin($actorId) ? Permissions::suspensionState($actorId, false) : true;
+        if ($suspended === null) {
+            return self::unavailable("We could not confirm your account status. Please try again in a moment.");
+        }
+        if ($suspended) {
             return ['error' => 'bcc_forbidden', 'message' => 'Admin access required.'];
         }
         $published = $groupId > 0 ? PeepSoGroupRepository::findPublishedIdentitiesOrUnknown([$groupId]) : [];

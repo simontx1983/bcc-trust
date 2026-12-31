@@ -8,8 +8,10 @@
  *
  * Gated as the /admin/ routes are: BearerAuth::requireAdmin() as the
  * permission_callback, and the same check again in every handler (gate()),
- * which also refuses a suspended account and answers in the BCC envelope. The
- * service checks once more. Every response is `no-store`.
+ * which answers in the BCC envelope and also refuses a suspended account, or
+ * says "try again" when that can't be read. SuspendedWriteGate does the same
+ * for every write; here it covers the read too. The service checks once more.
+ * Every response is `no-store`.
  *
  * Refusals carry `error.data.reason`, and `field` / `rule` for a value that
  * can't be used. The rules live in CommunitySettingsService.
@@ -22,6 +24,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Security\Throttle;
+use BCC\Trust\Core\Security\SuspendedWriteGate;
 use BCC\Trust\Core\Services\CommunitySettingsService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\BearerAuth;
@@ -95,7 +98,7 @@ final class CommunitySettingsEndpoint
         );
     }
 
-    /** Signed in, a site administrator, within the limit per minute, not suspended. Null = go on. */
+    /** Signed in, a site administrator, within the limit per minute, known not to be suspended. Null = go on. */
     private static function gate(string $bucket, int $perMinute): ?WP_REST_Response
     {
         $userId = get_current_user_id();
@@ -109,12 +112,18 @@ final class CommunitySettingsEndpoint
             return self::refuse('bcc_rate_limited', 'Too many requests.', 429); // Envelope adds Retry-After
         }
 
-        return CommunitySettingsService::isStaff($userId) ? null : self::refuse('bcc_forbidden', 'Your account is suspended.', 403);
+        $refusal = SuspendedWriteGate::refusalFor($userId);
+
+        return $refusal === null ? null : self::noStore($refusal);
     }
 
     private static function refuse(string $code, string $message, int $status): WP_REST_Response
     {
-        $response = ApiResponse::error($code, $message, $status);
+        return self::noStore(ApiResponse::error($code, $message, $status));
+    }
+
+    private static function noStore(WP_REST_Response $response): WP_REST_Response
+    {
         $response->header('Cache-Control', 'no-store');
 
         return $response;

@@ -19,8 +19,10 @@ namespace {
         public static array $requests = [];
         /** @var list<int> */
         public static array $admins = [];
-        /** @var list<int> also an account whose suspension can't be read */
+        /** @var list<int> */
         public static array $suspended = [];
+        /** @var list<int> accounts whose suspension can't be read */
+        public static array $unreadable = [];
         /** @var list<string> what fails: a method name, or "name#2" for the second call only */
         public static array $fails = [];
         /** @var array<string, int> */
@@ -239,10 +241,15 @@ namespace BCC\Core\Permissions {
     {
         public static function is_not_suspended(?int $userId = null, bool $allowAdminBypass = true): bool
         {
+            return self::suspensionState($userId, $allowAdminBypass) === false;
+        }
+
+        public static function suspensionState(?int $userId = null, bool $allowAdminBypass = true): ?bool
+        {
             if ($allowAdminBypass) {
                 throw new \LogicException('an administrator who is suspended would pass');
             }
-            return !in_array($userId, \SettingsWorld::$suspended, true);
+            return in_array($userId, \SettingsWorld::$unreadable, true) ? null : in_array($userId, \SettingsWorld::$suspended, true);
         }
     }
 }

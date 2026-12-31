@@ -97,7 +97,16 @@ final class CommunitySettingsEndpointTest extends TestCase
         $suspended                       = self::call($handler, ['name' => 'New name']);
         self::assertSame([403, 'bcc_forbidden', 'no-store'], self::parts($suspended));
         self::assertSame('Your account is suspended.', $suspended->get_data()['error']['message'] ?? null, 'refused by the route itself');
+        self::assertSame(['reason_code' => 'account_suspended'], $suspended->get_data()['error']['data'] ?? null, 'as every other write');
         self::assertSame([["community_settings_{$bucket}:1", $perMinute, 60, null]], $GLOBALS['__bcc_cst']['throttle_calls'], 'counted per staff member');
+        self::assertSame([[], []], [World::$calls, World::$doors]);
+    }
+
+    #[DataProvider('handlers')]
+    public function testAnUnreadableAccountStatusIsNotCalledSuspended(string $handler): void
+    {
+        World::$unreadable = [self::ADMIN];
+        self::assertSame([503, 'bcc_unavailable', 'no-store'], self::parts(self::call($handler, ['name' => 'New name'])));
         self::assertSame([[], []], [World::$calls, World::$doors]);
     }
 
