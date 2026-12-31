@@ -474,6 +474,7 @@ return array(
     'BCC\\Trust\\Core\\Support\\ReactionTypeRegistry' => $baseDir . '/app/Domain/Core/Support/ReactionTypeRegistry.php',
     'BCC\\Trust\\Core\\Support\\ReciprocityObservation' => $baseDir . '/app/Domain/Core/Support/ReciprocityObservation.php',
     'BCC\\Trust\\Core\\Support\\ReputationTierMap' => $baseDir . '/app/Domain/Core/Support/ReputationTierMap.php',
+    'BCC\\Trust\\Core\\Support\\ReservedWords' => $baseDir . '/app/Domain/Core/Support/ReservedWords.php',
     'BCC\\Trust\\Core\\Support\\RestrictedGroups' => $baseDir . '/app/Domain/Core/Support/RestrictedGroups.php',
     'BCC\\Trust\\Core\\Support\\RingIdentity' => $baseDir . '/app/Domain/Core/Support/RingIdentity.php',
     'BCC\\Trust\\Core\\Support\\ScoreState' => $baseDir . '/app/Domain/Core/Support/ScoreState.php',
