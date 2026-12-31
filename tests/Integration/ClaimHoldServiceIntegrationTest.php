@@ -612,6 +612,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
             'same_key' => [['page_id' => self::OSMO, 'title' => 'Northgate on Osmosis', 'chain' => ['slug' => 'ch-osmo', 'name' => 'Osmosis'], 'operator_address' => self::address('osmovaloper'), 'owner' => 'staff']],
             'hold_needs_yes' => false, 'link_needs_yes' => false, 'owner_key_hold_elsewhere' => false,
         ], $open);
+        self::assertFalse(Reads::state(self::OSMO, self::STAFF)['claimed_with_wallet'] ?? true, 'its owner was linked by staff');
 
         $holdId = $this->hold(self::HUB)['hold_id'];
         $this->wallet(self::MEMBER, 'ch-osmo', self::address('osmo'));
