@@ -737,6 +737,12 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(ChainRepository::class, false)) {
         final class ChainRepository
         {
+            /** For a test that runs the REAL CollectionRepository, which joins this table. */
+            public static function table(): string
+            {
+                return 'wp_bcc_chains';
+            }
+
             /** Mirrors production: ACTIVE chains only; a failed read looks like "none". */
             public static function getBySlug(string $slug): ?object
             {

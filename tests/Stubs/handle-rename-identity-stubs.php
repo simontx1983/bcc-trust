@@ -23,10 +23,10 @@ namespace BCC\Core\Permissions {
                 return true;
             }
 
-            /** null = unknown, as the real one answers when it cannot read. */
+            /** From $GLOBALS['__bcc_susp']; else null = unknown, as the real one answers when it cannot read. */
             public static function suspensionState(?int $userId = null, bool $allowAdminBypass = true): ?bool
             {
-                return null;
+                return $GLOBALS['__bcc_susp'][(int) $userId] ?? null;
             }
         }
     }

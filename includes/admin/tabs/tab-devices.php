@@ -97,12 +97,8 @@ function bcc_trust_render_devices_tab() {
                         <td style="font-size:12px;"><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $d->first_seen ) ) ); ?></td>
                         <td style="font-size:12px;"><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $d->last_seen ) ) ); ?></td>
                         <td style="font-size:12px;">
-                            <?php if ( ! empty( $d->ip_address ) ):
-                                $ip = @inet_ntop( $d->ip_address );
-                                if ( $ip ): ?>
-                                    <a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&ip=' . urlencode( $ip ) ) ); ?>"><?php echo esc_html( $ip ); ?></a>
-                                <?php endif;
-                            endif; ?>
+                            <?php // Only a hash is stored, never the address. ?>
+                            <?php echo empty( $d->ip_address ) ? '—' : 'hidden'; ?>
                         </td>
                         <td>
                             <a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&fingerprint=' . urlencode( $d->fingerprint ) ) ); ?>" class="button button-small">Investigate</a>

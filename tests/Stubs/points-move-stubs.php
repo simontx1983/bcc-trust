@@ -22,6 +22,12 @@ namespace {
         /** Whose rows were asked for. @var list<int> */
         public static array $cacheAskedFor = [];
 
+        /** The member's wallets to refresh. @var array<string, list<string>> */
+        public static array $wallets = ['ethereum' => ['0xabc']];
+
+        /** false = the provider doesn't answer */
+        public static bool $providerAnswers = true;
+
         /** The member who has a fresh row, 0 for nobody. */
         public static int $cachedFor = 0;
 
@@ -92,13 +98,13 @@ namespace BCC\Trust\Onchain\Services {
         /** @return array<string, list<string>> */
         public static function get_connected_wallets(int $userId): array
         {
-            return ['ethereum' => ['0xabc']];
+            return \PointsWorld::$wallets;
         }
 
-        /** @return array<string, mixed> */
-        public static function fetch(string $address, string $chain, bool $force = false): array
+        /** @return array<string, mixed>|null */
+        public static function fetch(string $address, string $chain, bool $force = false): ?array
         {
-            return ['tx_count' => 10];
+            return \PointsWorld::$providerAnswers ? ['tx_count' => 10] : null;
         }
     }
 

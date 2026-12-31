@@ -1773,9 +1773,6 @@ final class CollectionRepository
         }
 
         global $wpdb;
-        $table        = self::table();
-        $chains       = ChainRepository::table();
-        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
 
         /** @var list<object{
          *     id: string,
@@ -1795,12 +1792,58 @@ final class CollectionRepository
          *     chain_slug: string,
          *     chain_type: string
          * }>|null $rows */
+        $rows = $wpdb->get_results(self::byIdsSql($ids));
+
+        // Keyed by the ROW's own id (not the requested one) so the key and
+        // the row can never disagree — see the contract note above.
+        $map = [];
+        foreach ($rows ?: [] as $row) {
+            $map[(int) $row->id] = $row;
+        }
+        return $map;
+    }
+
+    /**
+     * One row of {@see findManyByIds()}, for a caller that must know a
+     * failed read from a missing row: the holder gate. "Missing" there means
+     * an operator has to repair the community; a failed read clears itself.
+     * One query behind two policies, not two queries.
+     *
+     * @return object{
+     *     id: string,
+     *     chain_id: string,
+     *     canonical_identifier: string|null,
+     *     chain_slug: string,
+     *     chain_type: string
+     * }|null null means the query matched no row, and nothing else
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public static function findByIdOrThrow(int $id): ?object
+    {
+        /** @var object{id: string, chain_id: string, canonical_identifier: string|null, chain_slug: string, chain_type: string}|null $row */
+        $row = self::runReadRow(self::byIdsSql([$id]), __FUNCTION__, true);
+
+        return $row;
+    }
+
+    /**
+     * The prepared SELECT behind findManyByIds() and findByIdOrThrow().
+     *
+     * @param non-empty-array<int> $ids
+     */
+    private static function byIdsSql(array $ids): string
+    {
+        global $wpdb;
+        $table        = self::table();
+        $chains       = ChainRepository::table();
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
         // PR 5b: `canonical_identifier` joins the projection because the
         // holder gate resolves identity from THIS row, not from the gate's
         // own `_bcc_gate_contract_address` post meta. Selected explicitly
         // (§2 — never `SELECT *`); `chain_type` was already here, so the
         // gate resolver gets the row and its chain family in one read.
-        $rows = $wpdb->get_results($wpdb->prepare(
+        return (string) $wpdb->prepare(
             "SELECT c.id, c.chain_id, c.contract_address, c.canonical_identifier,
                     c.collection_name, c.image_url,
                     c.token_standard, c.total_supply, c.unique_holders,
@@ -1812,15 +1855,7 @@ final class CollectionRepository
               WHERE c.id IN ({$placeholders})
               LIMIT 200",
             ...$ids
-        ));
-
-        // Keyed by the ROW's own id (not the requested one) so the key and
-        // the row can never disagree — see the contract note above.
-        $map = [];
-        foreach ($rows ?: [] as $row) {
-            $map[(int) $row->id] = $row;
-        }
-        return $map;
+        );
     }
 
     /**

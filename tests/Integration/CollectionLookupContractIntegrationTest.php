@@ -73,6 +73,21 @@ final class CollectionLookupContractIntegrationTest extends TestCase
     }
 
     /**
+     * The holder gate's single-row read answers with the same row as the
+     * list read, and null only means that no row matched.
+     */
+    public function testFindByIdOrThrowReturnsTheSameRowOrNull(): void
+    {
+        $id = $this->insertCollection(self::CONTRACT_A, 'Alpha');
+
+        self::assertEquals(
+            CollectionRepository::findManyByIds([$id])[$id],
+            CollectionRepository::findByIdOrThrow($id)
+        );
+        self::assertNull(CollectionRepository::findByIdOrThrow($id + 1000));
+    }
+
+    /**
      * THE CONTRACT. Keys are collection ids, and each row's own `id`
      * agrees with the key it is filed under.
      */

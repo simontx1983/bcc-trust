@@ -18,5 +18,11 @@ if (!\class_exists(Permissions::class, false)) {
         {
             return false;
         }
+
+        /** Nor is anybody suspended. */
+        public static function suspensionState(?int $userId = null, bool $allowAdminBypass = true): ?bool
+        {
+            return false;
+        }
     }
 }

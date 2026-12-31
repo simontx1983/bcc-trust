@@ -202,9 +202,9 @@ final class WatchingEndpoint
                 'minimum'           => 1,
                 'sanitize_callback' => 'absint',
             ],
-            // V1.6 dual-source: 'peepso' (default, backward-compatible)
-            // routes to PeepSoFollowWriter; 'page' routes to the
-            // bcc_page_follows table. The follow id space is auto-
+            // 'peepso' (default, backward-compatible) is a followed member
+            // and routes to PeepSoFollowWriter; 'page' is a watched page and
+            // routes to the bcc_page_follows table. The follow id space is auto-
             // increment in both tables and can collide, so this
             // discriminator is required for unwatch on page-follow
             // items. Frontend echoes the value back from
