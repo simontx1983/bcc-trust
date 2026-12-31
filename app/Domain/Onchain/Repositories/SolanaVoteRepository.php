@@ -23,7 +23,7 @@ if (!defined('ABSPATH')) {
  *
  * @phpstan-import-type SolanaState from SolanaRowDecision
  * @phpstan-import-type SolanaRow from SolanaRowDecision
- * @phpstan-type SolanaCase array{validator_id: int, moniker: string|null, operator_address: string, vote_account: string|null, case_kind: string|null, case_state: string|null, seen_identity: string|null, seen_vote: string|null, since: string}
+ * @phpstan-type SolanaCase array{validator_id: int, moniker: string|null, operator_address: string, vote_account: string|null, case_kind: string|null, case_state: string|null, seen_identity: string|null, seen_vote: string|null, since: string, former_of: string|null}
  */
 final class SolanaVoteRepository
 {
@@ -146,7 +146,8 @@ final class SolanaVoteRepository
 
     /**
      * The staff list: open cases, and histories nobody could compare since
-     * before $unclearBefore. The longest waiting first.
+     * before $unclearBefore. The longest waiting first. `former_of` names
+     * another validator that had the new identity address before.
      *
      * @return list<SolanaCase>
      * @throws RepositoryReadFailure
@@ -155,9 +156,8 @@ final class SolanaVoteRepository
     {
         global $wpdb;
 
-        $cases = [];
-        foreach (self::runRead((string) $wpdb->prepare(
-            'SELECT v.id, v.moniker, v.operator_address, v.vote_account, s.case_kind, s.case_state, s.seen_identity, s.seen_vote,
+        $rows = self::runRead((string) $wpdb->prepare(
+            'SELECT v.id, v.chain_id, v.moniker, v.operator_address, v.vote_account, s.case_kind, s.case_state, s.seen_identity, s.seen_vote,
                     COALESCE(s.case_since, s.unclear_since) AS since
                FROM ' . self::table() . ' s
                JOIN ' . ValidatorRepository::table() . ' v ON v.id = s.validator_id
@@ -169,9 +169,27 @@ final class SolanaVoteRepository
             SolanaRowDecision::SUSPECTED,
             $unclearBefore,
             $limit
-        ), __FUNCTION__, true) as $row) {
+        ), __FUNCTION__, true);
+
+        $moved = [];
+        foreach ($rows as $row) {
+            if (($row->case_kind ?? null) === SolanaRowDecision::NEW_IDENTITY) {
+                $moved[(int) ($row->chain_id ?? 0)][] = (string) ($row->seen_identity ?? '');
+            }
+        }
+        $once = [];
+        foreach ($moved as $chainId => $addresses) {
+            $once[$chainId] = FormerAddressRepository::onceAt($chainId, $addresses);
+        }
+
+        $cases = [];
+        foreach ($rows as $row) {
+            $id     = (int) ($row->id ?? 0);
+            $others = ($row->case_kind ?? null) === SolanaRowDecision::NEW_IDENTITY
+                ? array_diff_key($once[(int) ($row->chain_id ?? 0)][(string) ($row->seen_identity ?? '')] ?? [], [$id => true])
+                : [];
             $cases[] = [
-                'validator_id'     => (int) ($row->id ?? 0),
+                'validator_id'     => $id,
                 'moniker'          => self::text($row->moniker ?? null),
                 'operator_address' => (string) ($row->operator_address ?? ''),
                 'vote_account'     => self::text($row->vote_account ?? null),
@@ -180,6 +198,7 @@ final class SolanaVoteRepository
                 'seen_identity'    => self::text($row->seen_identity ?? null),
                 'seen_vote'        => self::text($row->seen_vote ?? null),
                 'since'            => (string) ($row->since ?? ''),
+                'former_of'        => array_values($others)[0] ?? null,
             ];
         }
 

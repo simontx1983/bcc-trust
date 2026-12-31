@@ -14,8 +14,10 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ChainRefreshService;
+use BCC\Trust\Onchain\Services\ClaimReverifySweepService;
 use BCC\Trust\Onchain\Services\SolanaIdentityChange;
 use BCC\Trust\Onchain\Services\SolanaVoteGate;
+use BCC\Trust\Onchain\Support\ProviderRequestBudget;
 use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -105,6 +107,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_trust_activity_archive` WHERE action = '" . SolanaIdentityChange::AUDIT_ACTION . "'");
         delete_option(SolanaVoteGate::BRAKE_OPTION);
         delete_option(SolanaVoteGate::UNREADABLE_OPTION);
+        delete_option(SolanaVoteGate::HELD_BACK_OPTION);
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id = 976001");
         delete_option(ValidatorIndexCleanRuns::OPTION);
     }
 
@@ -822,6 +826,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertSame(['J', 'V'], array_slice($this->row($id), 0, 2));
         self::assertSame([$case, 'waiting'], self::case_($id));
         self::assertNotContains([$id, 'J', 'run'], self::former());
+        $cases = array_column(SolanaVoteRepository::openCases(SolanaVoteGate::unclearBefore(), true, 50), 'former_of', 'validator_id');
+        self::assertSame($this->dataName() === 'another validator once had it' ? 'Stored name' : null, $cases[$id], 'staff read why');
     }
 
     /** A list that is not clean changes no address, also one that a clean list of the same second has shown. */
@@ -928,10 +934,124 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
     /** "Nobody had this address" is only believed when the question was answered. */
     public function testAFailedLookUpOfFormerAddressesIsNoAnswer(): void
     {
-        $GLOBALS['wpdb']->failQueriesMatching = '/SELECT DISTINCT validator_id FROM .*onchain_former_addresses/s';
+        $GLOBALS['wpdb']->failQueriesMatching = '/SELECT f\.address, f\.validator_id.*onchain_former_addresses/s';
 
         $this->expectException(RepositoryReadFailure::class);
         FormerAddressRepository::validatorsOnceAt($this->chainId, self::a('J'));
+    }
+
+    /** Staff read which other validator had the new address before: by its name, else its address. Its own former address names nobody. */
+    public function testTheStaffListNamesWhoHadTheNewAddressBefore(): void
+    {
+        $ids = [];
+        foreach (['own' => 'P', 'other' => 'Q', 'nameless' => 'R', 'gone' => 'S', 'nobody' => 'T'] as $who => $to) {
+            $ids[$who] = $this->stored(chr(ord('A') + count($ids)), strtolower($to), ['case_kind' => 'new_identity', 'case_state' => 'waiting', 'case_since' => $this->now, 'seen_identity' => self::a($to), 'seen_vote' => self::a(strtolower($to))], false);
+        }
+        $other    = $this->stored('K', 'X', page: false, name: 'The other one');
+        $nameless = $this->stored('L', 'Y', page: false, name: '');
+        foreach ([[$ids['own'], 'P'], [$other, 'Q'], [$ids['other'], 'Q'], [$nameless, 'R'], [99999999, 'S'], [$other, 'W']] as [$id, $address]) {
+            FormerAddressRepository::add($id, $this->chainId, self::a($address), 'run');
+        }
+
+        $named = array_column(SolanaVoteRepository::openCases(SolanaVoteGate::unclearBefore(), true, 50), 'former_of', 'validator_id');
+
+        self::assertSame([null, 'The other one', self::a('L'), 'validator 99999999', null], array_map(static fn (int $id): ?string => $named[$id], array_values($ids)));
+    }
+
+    // ── a former address under another vote account ─────────────────────
+
+    /** @return list<array{0: string, 1: string, 2: string, 3: string|null, 4: string}> name, identity, vote account, who had it, since */
+    private static function heldBack(): array
+    {
+        return array_map(
+            static fn (array $c): array => [(string) $c['moniker'], $c['seen_identity'][0] ?? '', $c['seen_vote'][0] ?? '', $c['former_of'], $c['since']],
+            SolanaVoteGate::heldBack(get_option(SolanaVoteGate::HELD_BACK_OPTION, []))
+        );
+    }
+
+    /** ⭐ It is no validator we know, and no new one by itself: no row and so no page, but staff see it for as long as it is listed. */
+    public function testAFormerAddressUnderAnotherAccountIsForStaff(): void
+    {
+        $id   = $this->waiting();
+        $mine = $this->entry('N', 'V', name: 'Mine');
+        $this->laterRun([$mine]);
+        self::assertSame([[$id, 'J', 'run']], self::former());
+        $this->laterRun([$mine]);
+        $list = [$mine, $this->entry('J', 'X', self::OTHER_HISTORY, 999.0, ' Another name '), $this->entry('K', 'Y')];
+
+        $this->laterRun($list);
+        $first = [['Another name', 'J', 'X', 'Mine', $this->now]];
+        self::assertSame($first, self::heldBack());
+        self::assertSame(2, $this->countRows(), 'K is new and was nobody\'s: added as ever');
+        self::assertSame(['N', 'V', 'Mine', 200.0], $this->row($id));
+        self::assertSame(1, SolanaVoteGate::contributeHealth([])['solana_vote_accounts']['held_back']);
+
+        $this->laterRun($list);
+        $this->run_($list, clean: false);
+        self::assertSame($first, self::heldBack(), 'seen first then');
+        self::assertSame(2, $this->countRows(), 'also a list without a baseline adds it not');
+        $this->run_([$mine], addNew: false);
+        self::assertSame($first, self::heldBack(), 'a list that adds nobody says nothing about it');
+
+        $this->laterRun([$mine, $this->entry('P', 'X', self::OTHER_HISTORY), $this->entry('K', 'Y')]);
+        self::assertSame([], self::heldBack());
+        self::assertSame(3, $this->countRows(), 'under an address nobody had before it is a new validator');
+    }
+
+    /** With the brake on the list is not believed, so the staff list keeps what it had. */
+    public function testTheBrakeLeavesTheHeldBackOnesAlone(): void
+    {
+        $gone = $this->stored('J', 'V', page: false);
+        FormerAddressRepository::add($gone, $this->chainId, self::a('Z'), 'run');
+        $list = [];
+        foreach (str_split('ABCDEFGHKL') as $letter) {
+            $this->stored($letter, strtolower($letter));
+            $list[] = $this->entry($letter, strtolower($letter));
+        }
+        $this->run_([...$list, $this->entry('J', 'V'), $this->entry('Z', 'X')]);
+        $before = self::heldBack();
+        self::assertCount(1, $before);
+
+        self::assertTrue($this->run_(array_map(static fn (array $e): array => ['epoch_credits' => self::OTHER_HISTORY] + $e, $list)));
+
+        self::assertSame($before, self::heldBack());
+    }
+
+    /**
+     * ⭐ A claim made with the identity key stays "nothing to say" after the
+     * validator took a new identity. A wallet that never was its address, or
+     * was another validator's, is still compared with the owner key.
+     */
+    public function testTheWeeklyCheckKnowsFormerAddresses(): void
+    {
+        global $wpdb;
+        $id = $this->waiting();
+        $this->laterRun([$this->entry('N', 'V')]);
+        self::assertSame('N', $this->row($id)[0]);
+        FormerAddressRepository::add($id + 1, $this->chainId, self::a('Q'), 'run');
+        foreach (['J', 'K', 'Q', 'W'] as $letter) {
+            $wpdb->insert($wpdb->prefix . 'bcc_wallet_links', ['user_id' => 976001, 'post_id' => 0, 'wallet_address' => self::a($letter), 'chain_id' => $this->chainId, 'wallet_type' => 'user', 'verified_at' => $this->now]);
+            self::assertSame('', $wpdb->last_error);
+        }
+        $claim = ClaimRepository::upsert(976001, 'validator', $id, self::a('J'), $this->chainId, 'operator');
+        self::assertIsArray($claim);
+        $row = ClaimRepository::listVerifiedEntityClaimsAfter($claim['id'] - 1, 1)[0];
+        self::assertSame(self::a('J'), $row->wallet_address);
+        $decide = static function (string $wallet) use ($row): array {
+            $GLOBALS['__vote_reads'] = [];
+            $claim = clone $row;
+            $claim->wallet_address = self::a($wallet);
+
+            return [...(new ClaimReverifySweepService())->decide($claim, new ProviderRequestBudget(10, 20)), $GLOBALS['__vote_reads'] !== []];
+        };
+
+        self::assertSame([ClaimReverifySweepService::UNKNOWN, 'owner_key_legacy_identity_wallet', false], $decide('J'));
+        self::assertSame([ClaimReverifySweepService::REVOKE, 'owner_key_changed', true], $decide('K'));
+        self::assertSame([ClaimReverifySweepService::REVOKE, 'owner_key_changed', true], $decide('Q'));
+        self::assertSame(ClaimReverifySweepService::KEEP, $decide('W')[0]);
+
+        $wpdb->failQueriesMatching = '/onchain_former_addresses/';
+        self::assertSame([ClaimReverifySweepService::UNKNOWN, 'error', false], $decide('J'));
     }
 
     /** What staff confirmed before the table existed is copied from the staff log, the archive included, and only once. */

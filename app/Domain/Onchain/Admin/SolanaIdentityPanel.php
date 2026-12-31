@@ -79,11 +79,17 @@ final class SolanaIdentityPanel
         };
     }
 
-    /** What happened, in one or two sentences. */
-    public static function explain(?string $kind, ?string $state): string
+    /**
+     * What happened, in a few short sentences.
+     *
+     * @param string|null $formerOf another validator that had the new address before
+     */
+    public static function explain(?string $kind, ?string $state, ?string $formerOf = null): string
     {
         return match ($kind) {
-            SolanaRowDecision::NEW_IDENTITY   => 'It has a new identity address. The vote account is the same. If two services confirm it, it changes by itself, usually within a day. If it is still here tomorrow, please use the button.',
+            SolanaRowDecision::NEW_IDENTITY   => $formerOf !== null
+                ? 'It has a new identity address. The vote account is the same. But another validator had this address before: ' . $formerOf . '. So it does not change by itself. Please ask the BCC developers before you use the button.'
+                : 'It has a new identity address. The vote account is the same. If two services confirm it, it changes by itself, usually within a day. If it is still here tomorrow, please use the button.',
             SolanaRowDecision::IDENTITY_TAKEN => 'It has a new identity address, but another validator uses that address too. ' . self::NO_BUTTON,
             SolanaRowDecision::OTHER_VOTE     => 'Its identity address now belongs to another vote account. ' . self::NO_BUTTON,
             SolanaRowDecision::NAMES_MANY     => 'Its identity address now belongs to more than one vote account. ' . self::NO_BUTTON,
@@ -91,6 +97,7 @@ final class SolanaIdentityPanel
             SolanaRowDecision::HISTORY        => $state === SolanaRowDecision::SUSPECTED
                 ? 'The credit history of its vote account is not the one we stored. We are checking this with two services. Nothing to do yet.'
                 : 'The credit history of its vote account is not the one we stored. Two services confirm it. ' . self::NO_BUTTON,
+            SolanaRowDecision::FORMER_ADDRESS => 'It is new in the list, but another validator had its identity address before: ' . $formerOf . '. So we did not add it, and it has no page here. There is no button for this yet. Please tell the BCC developers today, and give them the vote account.',
             default                           => 'We could not compare its credit history for more than ' . SolanaVoteGate::UNCLEAR_DAYS . ' days. Its page cannot be claimed until that works. Nothing to do.',
         };
     }
@@ -115,6 +122,8 @@ final class SolanaIdentityPanel
         if ($brake) {
             self::notice('error', 'More than one in ten Solana validators do not match what we stored. That points to a fault in the answer we got, not to the validators. We open no new cases until it is over. Please tell the BCC developers today that you see this warning.');
         }
+        $full  = count($cases) === self::LIMIT;
+        $cases = [...SolanaVoteGate::heldBack(get_option(SolanaVoteGate::HELD_BACK_OPTION, [])), ...$cases];
         if ($cases === []) {
             return;
         }
@@ -141,8 +150,8 @@ final class SolanaIdentityPanel
             <?php foreach ($cases as $case): ?>
                 <tr>
                     <td><strong><?php echo esc_html($case['moniker'] ?? $case['operator_address']); ?></strong></td>
-                    <td style="min-width:220px"><?php echo esc_html(self::explain($case['case_kind'], $case['case_state'])); ?></td>
-                    <td><?php self::storedAndSeen($case['operator_address'], $case['seen_identity']); ?></td>
+                    <td style="min-width:220px"><?php echo esc_html(self::explain($case['case_kind'], $case['case_state'], $case['former_of'])); ?></td>
+                    <td><?php self::storedAndSeen($case['operator_address'] !== '' ? $case['operator_address'] : null, $case['seen_identity']); ?></td>
                     <td><?php self::storedAndSeen($case['vote_account'], $case['seen_vote']); ?></td>
                     <td><?php echo esc_html(substr($case['since'], 0, 16)); ?></td>
                     <td><?php self::action($case); ?></td>
@@ -151,7 +160,7 @@ final class SolanaIdentityPanel
             </tbody>
         </table>
         </div>
-        <?php if (count($cases) === self::LIMIT): ?>
+        <?php if ($full): ?>
             <p><?php echo esc_html('These are the ' . self::LIMIT . ' that have waited the longest.'); ?></p>
         <?php endif;
     }

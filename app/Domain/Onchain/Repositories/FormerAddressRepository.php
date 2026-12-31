@@ -17,8 +17,9 @@ final class FormerAddressRepository
 {
     use GuardsReadFailures;
 
-    /** One address belongs to one validator at a time; far more than can have had it. */
-    private const LIMIT = 50;
+    /** Addresses in one read, and far more validators than can have had one of them. */
+    private const PER_READ = 200;
+    private const HOLDERS  = 50;
 
     public static function table(): string
     {
@@ -56,12 +57,36 @@ final class FormerAddressRepository
      */
     public static function validatorsOnceAt(int $chainId, string $address): array
     {
+        return array_keys(self::onceAt($chainId, [$address])[$address] ?? []);
+    }
+
+    /**
+     * The same for many addresses, with the validators' names of today.
+     *
+     * @param list<string> $addresses
+     * @return array<string, array<int, string>> address => validator id => name; an address nobody had is absent
+     * @throws RepositoryReadFailure
+     */
+    public static function onceAt(int $chainId, array $addresses): array
+    {
         global $wpdb;
 
-        return array_map(static fn (object $row): int => (int) ($row->validator_id ?? 0), self::runRead((string) $wpdb->prepare(
-            'SELECT DISTINCT validator_id FROM ' . self::table() . ' WHERE chain_id = %d AND address = %s ORDER BY validator_id LIMIT ' . self::LIMIT,
-            $chainId,
-            $address
-        ), __FUNCTION__, true));
+        $once = [];
+        foreach (array_chunk(array_values(array_unique($addresses)), self::PER_READ) as $chunk) {
+            foreach (self::runRead((string) $wpdb->prepare(
+                "SELECT f.address, f.validator_id, COALESCE(NULLIF(v.moniker, ''), v.operator_address, CONCAT('validator ', f.validator_id)) AS name
+                   FROM " . self::table() . ' f
+                   LEFT JOIN ' . ValidatorRepository::table() . ' v ON v.id = f.validator_id
+                  WHERE f.chain_id = %d AND f.address IN (' . implode(',', array_fill(0, count($chunk), '%s')) . ')
+                  ORDER BY f.validator_id
+                  LIMIT ' . self::PER_READ * self::HOLDERS,
+                $chainId,
+                ...$chunk
+            ), __FUNCTION__, true) as $row) {
+                $once[(string) ($row->address ?? '')][(int) ($row->validator_id ?? 0)] = (string) ($row->name ?? '');
+            }
+        }
+
+        return $once;
     }
 }

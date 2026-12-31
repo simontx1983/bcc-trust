@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Onchain\Repositories\FormerAddressRepository;
 use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use BCC\Trust\Onchain\Support\VoteCreditHistory;
@@ -20,6 +21,7 @@ if (!defined('ABSPATH')) {
  * The caller holds the validator index lock.
  *
  * @phpstan-import-type SolanaState from SolanaRowDecision
+ * @phpstan-import-type SolanaCase from SolanaVoteRepository
  */
 final class SolanaVoteGate
 {
@@ -28,6 +30,9 @@ final class SolanaVoteGate
 
     /** How many listed accounts the last clean run could not read a history of. */
     public const UNREADABLE_OPTION = 'bcc_onchain_solana_vote_unreadable';
+
+    /** New entries the last complete list had and nobody added: {@see self::heldBack()}. */
+    public const HELD_BACK_OPTION = 'bcc_onchain_solana_vote_held_back';
 
     /** A history nobody could compare for this long is shown to staff. */
     public const UNCLEAR_DAYS = 10;
@@ -58,15 +63,21 @@ final class SolanaVoteGate
      */
     public static function pass(int $chainId, array $list, bool $clean, bool $addNew, string $now): self
     {
+        $rows     = SolanaVoteRepository::rowsForChain($chainId);
+        $former   = FormerAddressRepository::onceAt($chainId, self::unstored($list, $rows));
         $decision = new SolanaRowDecision(
             $list,
-            SolanaVoteRepository::rowsForChain($chainId),
+            $rows,
             $clean ? SolanaVoteRepository::protectedIds($chainId) : [],
             $clean,
             $addNew,
-            $now
+            $now,
+            $former
         );
         SolanaVoteRepository::save($decision->states);
+        if ($addNew && !$decision->brake) {
+            self::storeHeldBack($decision->heldBack, $former, $now);
+        }
 
         if ($clean) {
             self::reportBrake($decision->brake, count($list), $now);
@@ -74,6 +85,55 @@ final class SolanaVoteGate
         }
 
         return new self($decision, $chainId, $clean, $now);
+    }
+
+    /**
+     * The listed identities no stored validator has now.
+     *
+     * @param list<array<string, mixed>>             $list
+     * @param list<array{operator_address: string}&array<string, mixed>> $rows
+     * @return list<string>
+     */
+    private static function unstored(array $list, array $rows): array
+    {
+        $listed = array_filter(array_column($list, 'operator_address'), static fn (mixed $address): bool => is_string($address) && $address !== '');
+
+        return array_values(array_diff($listed, array_column($rows, 'operator_address')));
+    }
+
+    /**
+     * @param list<array<string, mixed>>         $entries
+     * @param array<string, array<int, string>> $former
+     */
+    private static function storeHeldBack(array $entries, array $former, string $now): void
+    {
+        $before = array_column(self::heldBack(get_option(self::HELD_BACK_OPTION, [])), null, 'seen_vote');
+        $cases  = [];
+        foreach ($entries as $entry) {
+            $vote    = (string) ($entry['own_vote_account'] ?? '');
+            $node    = (string) ($entry['operator_address'] ?? '');
+            $cases[] = [
+                'validator_id' => 0, 'moniker' => sanitize_text_field((string) ($entry['moniker'] ?? '')) ?: $node, 'operator_address' => '', 'vote_account' => null,
+                'case_kind' => SolanaRowDecision::FORMER_ADDRESS, 'case_state' => SolanaRowDecision::HELD, 'seen_identity' => $node, 'seen_vote' => $vote,
+                'since' => $before[$vote]['since'] ?? $now, 'former_of' => array_values($former[$node] ?? [''])[0],
+            ];
+            if (!isset($before[$vote])) {
+                \BCC\Core\Log\Logger::warning('[Onchain] Solana: a new entry has the identity address another validator had before. It is not added; it is on the staff list.', ['vote_account' => $vote]);
+            }
+        }
+        update_option(self::HELD_BACK_OPTION, $cases, false);
+    }
+
+    /**
+     * The entries held back, as rows of the staff list.
+     *
+     * @param mixed $stored HELD_BACK_OPTION
+     * @return list<SolanaCase>
+     */
+    public static function heldBack(mixed $stored): array
+    {
+        /** @var list<SolanaCase> written by storeHeldBack() only */
+        return is_array($stored) ? array_values(array_filter($stored, 'is_array')) : [];
     }
 
     /** @return list<array<string, mixed>> what may be written, by stored address */
@@ -224,7 +284,7 @@ final class SolanaVoteGate
         try {
             $brake  = get_option(self::BRAKE_OPTION, null);
             $counts = SolanaVoteRepository::counts(self::unclearBefore());
-            $health['solana_vote_accounts'] = $counts + ['unreadable' => (int) get_option(self::UNREADABLE_OPTION, 0), 'brake_since' => is_array($brake) ? (string) ($brake['since'] ?? '') : null];
+            $health['solana_vote_accounts'] = $counts + ['held_back' => count(self::heldBack(get_option(self::HELD_BACK_OPTION, []))), 'unreadable' => (int) get_option(self::UNREADABLE_OPTION, 0), 'brake_since' => is_array($brake) ? (string) ($brake['since'] ?? '') : null];
         } catch (\Throwable) {
             $health['solana_vote_accounts'] = ['error' => 'not readable'];
         }
