@@ -68,7 +68,7 @@ namespace {
     if (!function_exists('wp_set_password')) {
         function wp_set_password(string $password, int $userId): void
         {
-            $GLOBALS['__bcc_ph']['passwords'][$userId] = $password;
+            $GLOBALS['__bcc_ph']['passwords'][$userId] = trim($password); // as wp_hash_password() stores it
         }
     }
     // F-294: a tiny filter registry, so wp_update_user() can ask what core
