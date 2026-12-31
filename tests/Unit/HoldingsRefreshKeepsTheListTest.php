@@ -273,6 +273,17 @@ final class HoldingsRefreshKeepsTheListTest extends TestCase
         $this->assertUnavailable($this->picker());
     }
 
+    /** The wallet read names only wallets whose network exists, so a missing one was not read. */
+    public function testANetworkThatCouldNotBeReadIsAFailedRead(): void
+    {
+        $this->wallet(1, 99);
+        $this->store(1, ['1']);
+
+        $this->assertUnavailable($this->refresh());
+        $this->assertUnavailable($this->picker());
+        self::assertSame(['1'], $this->stored(1));
+    }
+
     // ── opening the window ──────────────────────────────────────────────
 
     /** A wallet linked a moment ago: nothing is stored yet. */

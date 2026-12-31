@@ -462,8 +462,8 @@ final class HoldingsService
      *     label is server-pre-formatted in
      *     `meta.indexer_state_label[chain_slug]`.
      *
-     * `read_failed` is true when the member's wallets, or a list behind one of
-     * them, could not be read: `items` may then be missing something, and an
+     * `read_failed` is true when the member's wallets, or a network or list
+     * behind one of them, could not be read: `items` may then be missing something, and an
      * empty one says nothing. A wallet on a network we switched off or that
      * has stopped does not count; nobody can read it, today or tomorrow.
      *
@@ -498,6 +498,9 @@ final class HoldingsService
         foreach ($wallets as $w) {
             $chain = ChainRepository::getById((int) $w->chain_id);
             if (!$chain) {
+                // The wallet read joins the chains table, so the row is there:
+                // this read of it failed.
+                $readFailed = true;
                 continue;
             }
 

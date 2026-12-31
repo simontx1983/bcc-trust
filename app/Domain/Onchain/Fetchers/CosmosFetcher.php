@@ -2647,14 +2647,24 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
-     * PURE. Did the CONTRACT refuse this smart query, rather than the node
-     * fail to run it? Both ways the classifier knows, and only on its positive
-     * evidence: an empty or unknown message is a failed read.
+     * PURE. Did the CONTRACT refuse this smart query, rather than the node or
+     * a gateway fail to run it? Only on positive evidence: the two statuses the
+     * wasm module answers with, its JSON error envelope, and a message the
+     * classifier knows. Not {@see extractLcdErrorMessage()}: that falls back to
+     * the raw body, and an error page is a failed read whatever words it holds.
      */
     private static function isContractAnswer(string $body, int $code): bool
     {
-        return self::isSmartQueryApplicationError($body, $code)
-            || \BCC\Trust\Onchain\Services\CosmwasmClassifier::isContractRefusal(self::extractLcdErrorMessage($body));
+        $envelope = in_array($code, [400, 500], true) ? json_decode($body, true) : null;
+        $message  = is_array($envelope) ? ($envelope['message'] ?? $envelope['error'] ?? null) : null;
+        if (!is_string($message)) {
+            return false;
+        }
+
+        $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
+
+        return $classifier::errorKindFromMessage($message, $code) === $classifier::KIND_QUERY_UNSUPPORTED
+            || $classifier::isContractRefusal($message);
     }
 
     /**
