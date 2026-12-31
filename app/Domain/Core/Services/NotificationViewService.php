@@ -57,11 +57,16 @@
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
+use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\NotificationType;
+use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -302,7 +307,7 @@ final class NotificationViewService
         $actor   = $asPage
             ? self::resolveActor(0, '', $recipientId)
             : ($actorsById[$fromUserId] ?? self::resolveActor($fromUserId, '', $recipientId));
-        $link    = self::resolveLink($type, $externalId, $actId, $actor['handle']);
+        $link    = self::resolveLink($type, $externalId, $actId, $actor['handle'], $recipientId);
         $message = $asPage
             ? self::pageVoiceReplyMessage($externalId)
             : self::withCurrentActorHandle($message, $actor['handle']);
@@ -437,7 +442,8 @@ final class NotificationViewService
         ];
     }
 
-    private static function resolveLink(string $type, int $externalId, int $actId, string $actorHandle): string
+    /** @param int $readerId Who reads the bell; 0 is nobody, who sees only what is open to everyone. */
+    private static function resolveLink(string $type, int $externalId, int $actId, string $actorHandle, int $readerId = 0): string
     {
         return match ($type) {
             // F-245: reaction, mention and comment rows open the post's own
@@ -445,7 +451,7 @@ final class NotificationViewService
             // to link `/?focus=<act_id>`, which no frontend route reads, so
             // every one of them dead-ended on the Floor.
             NotificationType::REACTION    => $actId > 0 ? '/post/' . $actId : '/',
-            NotificationType::REVIEW      => self::resolvePageLink($externalId),
+            NotificationType::REVIEW      => self::reviewLink($externalId),
             // F-345: a member self-page has no wp_post; the replier IS that
             // member, so the bell opens their profile.
             NotificationType::REVIEW_REPLY => \BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($externalId) && $actorHandle !== ''
@@ -512,6 +518,13 @@ final class NotificationViewService
             NotificationType::GROUP_JOIN_APPROVED,
             NotificationType::GROUP_INVITED,
             NotificationType::COMMUNITY_OWNER_APPOINTED => self::resolveCommunityLink($externalId),
+            // The group's page, or the list when this reader can't open it.
+            NotificationType::HOLDER_COMMUNITY_LIVE => self::resolveCommunityLink(self::mayOpenCommunity($externalId, $readerId) ? $externalId : 0),
+            // The page the contract names for this event. The row's number can
+            // be a member or a page and doesn't say which.
+            NotificationType::DIVERGENCE_STATE_WARNING => '/me/reliability',
+            // The page the badge was on: claiming again starts there.
+            NotificationType::CLAIM_BADGE_REMOVED => self::resolveClaimLink($externalId, $readerId),
             // F-307: a taken-down notice 404s for everyone but its owner's
             // manage view, so neither notice deep-links to it.
             NotificationType::ANNOUNCEMENT_HIDDEN   => '/',
@@ -522,7 +535,8 @@ final class NotificationViewService
             NotificationType::VALIDATOR_OWNER_REVOKED,
             NotificationType::VALIDATOR_OWNER_LINK_CANCELLED => '/admin/validators/' . $externalId,
             NotificationType::VALIDATOR_OWNERSHIP_GRANTED,
-            NotificationType::VALIDATOR_OWNERSHIP_REMOVED => self::resolvePageLink($externalId),
+            NotificationType::VALIDATOR_OWNERSHIP_REMOVED,
+            NotificationType::VALIDATOR_TEAM_ENDED => self::resolvePageLink($externalId),
             // An invitation to a validator team is answered from the member's
             // own validator pages; external_id is the page but the list, not
             // the page, is where the invitation shows.
@@ -569,6 +583,68 @@ final class NotificationViewService
         return $slug !== ''
             ? \BCC\Trust\Core\Support\CardUrlMap::groupUrl(\BCC\Trust\Core\ValueObjects\GroupType::Hall->value, $slug)
             : \BCC\Trust\Core\Support\CardUrlMap::HALLS_LIST_URL;
+    }
+
+    /**
+     * What a new review opens, for the bell and for its push: the reviewed
+     * page. A member's own profile has no wp_post, so there it is the
+     * reviews of that member, who is the reader.
+     */
+    public static function reviewLink(int $pageId): string
+    {
+        return MemberSelfPageService::isSelfPage($pageId)
+            ? self::memberReviewsLink(MemberSelfPageService::ownerOfSelfPage($pageId))
+            : self::resolvePageLink($pageId);
+    }
+
+    /** The reviews of a member, on their profile. */
+    private static function memberReviewsLink(int $userId): string
+    {
+        $handle = self::actorHandle($userId);
+
+        return $handle !== '' ? CardUrlMap::frontendUrl('member', $handle) . '/reviews' : '/';
+    }
+
+    /**
+     * The page of the validator or collection a claim was for. The claim is
+     * read whatever its status: this bell is about one that ended. A page
+     * that is no longer published, or that this reader may not see, gets no
+     * link.
+     */
+    private static function resolveClaimLink(int $claimId, int $readerId): string
+    {
+        try {
+            $claim = ClaimRepository::claimEntityStrict($claimId);
+            $pages = $claim !== null ? ClaimRepository::boundPagesFor($claim['entity_type'], $claim['entity_id']) : [];
+        } catch (RepositoryReadFailure) {
+            // The repository logged it. A bell keeps its text without a link.
+            return '/';
+        }
+
+        foreach (PageAccess::visibleAmong($pages, $readerId) as $pageId) {
+            if (get_post_status($pageId) === 'publish') {
+                return self::resolvePageLink($pageId);
+            }
+        }
+
+        return '/';
+    }
+
+    /**
+     * Would the group's page open for this reader? The rule of
+     * GroupsService::getGroup(): a group that is gone or not published opens
+     * for nobody, a secret one (or one whose privacy can't be read) for its
+     * members and for somebody invited to it.
+     */
+    private static function mayOpenCommunity(int $groupId, int $readerId): bool
+    {
+        $plugin = Plugin::instance();
+        if ($plugin->groupsService()->resolveGroupAccess($readerId, $groupId) !== null) {
+            return true;
+        }
+
+        return $plugin->groupContextResolver()->forGroup($groupId) !== null
+            && PeepSoGroupRepository::getMembershipStatus($readerId, $groupId) === PeepSoGroupRepository::PENDING_INVITE;
     }
 
     private static function resolvePageLink(int $pageId): string

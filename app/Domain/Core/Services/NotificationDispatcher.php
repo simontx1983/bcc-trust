@@ -110,8 +110,8 @@ final class NotificationDispatcher
     /**
      * @param \Closure(int, int): bool $canViewActivity may this member
      *        (2nd argument) open this activity's permalink (1st)? The
-     *        permalink's own gate, FeedRankingService::canView(); a mention
-     *        or primary-Hall bell is owed only on a yes
+     *        permalink's own gate, FeedRankingService::canView(); a mention,
+     *        primary-Hall, comment or reply bell is owed only on a yes
      *        (recipientCanOpen()). May throw when the read did not run.
      */
     public function __construct(
@@ -622,7 +622,7 @@ final class NotificationDispatcher
         }
 
         try {
-            $message = 'Welcome to The Floor. Keep tabs on cards, post reviews, build trust.';
+            $message = 'Welcome to the Floor. Look up a validator, join a Hall, or say hello in a post.';
             $this->dispatch(
                 $userId,
                 $userId,
@@ -732,9 +732,10 @@ final class NotificationDispatcher
     /**
      * May $recipientId open the permalink a bell would link to? The
      * permalink's own gate (GET /feed/{id}), so a bell about a post (a
-     * mention, a post in the member's primary Hall) only goes to someone
-     * the link would show it to. Asked per recipient with an explicit
-     * viewer id, so it holds in the async fan-out (no current user there).
+     * mention, a post in the member's primary Hall, a comment or reply) only
+     * goes to someone the link would show it to. Asked per recipient with an
+     * explicit viewer id, so it holds in the async fan-out (no current user
+     * there).
      *
      * Fails CLOSED: with no act id there is no permalink to show, and a
      * read that did not run is not a yes. A dropped bell is the cheap
@@ -1198,6 +1199,12 @@ final class NotificationDispatcher
      * notifications ride the same COMMENT_RECEIVED type — same pref
      * toggle, same payload shape, same /?focus=<act_id> deep link —
      * only the server-rendered message differs (§I1, contract v1.45).
+     *
+     * Audience: neither the bell nor the push goes to a recipient who could
+     * not open the post they link to (recipientCanOpen(), the permalink's
+     * own gate; fails closed). Asked for BOTH recipients: a post's author
+     * can have left the community it is in. Checked before the bell window
+     * is claimed, so a refusal does not use it up.
      */
     private function notifyCommentRecipient(
         int $commenterId,
@@ -1208,6 +1215,10 @@ final class NotificationDispatcher
         int $parentActId,
         bool $isReply
     ): void {
+        if (!$this->recipientCanOpen($parentActId, $recipientId, 'comment')) {
+            return;
+        }
+
         $transientKey = sprintf(
             'bcc_comment_received_notified_%d_%d',
             $recipientId,
@@ -1913,6 +1924,56 @@ final class NotificationDispatcher
             }
         } catch (\Throwable $e) {
             Logger::warning('[NotificationDispatcher] validator team invite bell failed', ['page_id' => $pageId, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /** How long one end's bell stays claimed (a double-fired hook, a retry). */
+    private const TEAM_END_BELL_WINDOW_SECS = 86400;
+
+    /**
+     * $memberId had accepted a role on a validator page's team and lost it:
+     * somebody removed them, or ($teamEnded) the whole team ended. Bell only.
+     *
+     * The text names the page and says neither who did it nor why. The row
+     * is the member's own (sender = recipient, as "You are no longer the
+     * verified owner"): a bell shows its sender, and any other sender would
+     * read as the person who did it.
+     *
+     * One bell per end, keyed on the end's own log event; without one, on
+     * page, member and minute. The window is released if the write fails, so
+     * a retry can still ring. A bell the member turned off is a quiet no-op
+     * in writeBell(). Never throws.
+     */
+    public function onValidatorTeamPlaceEnded(int $pageId, int $memberId, bool $teamEnded, int $eventId): void
+    {
+        if ($pageId <= 0 || $memberId <= 0) {
+            return;
+        }
+        try {
+            $title = html_entity_decode((string) get_the_title($pageId), ENT_QUOTES, 'UTF-8');
+            $title = $title !== '' ? mb_substr($title, 0, 80) : 'a validator page';
+
+            $key = $eventId > 0
+                ? 'bcc_vte_bell_e' . $eventId
+                : 'bcc_vte_bell_p' . $pageId . '_u' . $memberId . '_' . (int) floor(time() / 60);
+            if (!self::claimBellWindow($key, $eventId > 0 ? self::TEAM_END_BELL_WINDOW_SECS : 60)) {
+                return;
+            }
+            $written = $this->dispatch(
+                $memberId,
+                $memberId,
+                $teamEnded
+                    ? "The team of {$title} has ended. You no longer have a role on that page."
+                    : "You were removed from the team of {$title}.",
+                NotificationType::VALIDATOR_TEAM_ENDED,
+                $pageId,
+                0
+            );
+            if (!$written) {
+                delete_transient($key);
+            }
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] validator team end bell failed', ['page_id' => $pageId, 'error' => $e->getMessage()]);
         }
     }
 

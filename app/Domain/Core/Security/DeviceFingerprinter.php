@@ -91,6 +91,18 @@ class DeviceFingerprinter {
     }
 
     /**
+     * What the device table holds of an address: the first 16 characters of
+     * its hash, the size of the `ip_address` column. Storing and searching
+     * both use this one form. It is not an address and can't become one.
+     *
+     * @return string|null null for an unknown address, or when there is no key
+     */
+    public static function storedIpHash(string $ip): ?string {
+        $hash = self::hashIp($ip);
+        return $hash === null ? null : substr($hash, 0, 16);
+    }
+
+    /**
      * Known bot user agents
      */
     private const BOT_USER_AGENTS = [
@@ -422,7 +434,7 @@ class DeviceFingerprinter {
         $existing = $this->fpRepo->findByUserAndFingerprint($userId, $fingerprint);
 
         $ip = $this->getClientIp();
-        $ipHash = self::hashIp($ip);
+        $ipHash = self::storedIpHash($ip);
 
         // Screen resolution from the client payload (collect.ts sends
         // "WxH", e.g. "1920x1080"); validated to a strict WxH shape.
@@ -604,7 +616,7 @@ class DeviceFingerprinter {
 
         $ip     = $this->getClientIp();
         // Empty string on unknown/zero IP so the upsert stays bound to a non-null column.
-        $ipHash = self::hashIp($ip) ?? '';
+        $ipHash = self::storedIpHash($ip) ?? '';
 
         $this->fpRepo->upsertServerFingerprint(
             $userId,

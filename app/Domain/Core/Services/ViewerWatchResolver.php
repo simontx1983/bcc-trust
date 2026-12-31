@@ -13,13 +13,12 @@
  * reads however long the viewer's watchlist is.
  *
  * The resolution is the SAME one WatchingService::watch() writes with —
- * {@see pageFollowee()} is shared by both, so the flag can never disagree
+ * {@see watchablePage()} is shared by both, so the flag can never disagree
  * with what a click would do:
  *   - member card  → the viewer's active PeepSo follow of that user;
- *   - page card    → a published peepso-page with an author: the viewer's
- *                    follow of the AUTHOR (watching a claimed page IS
- *                    following its owner); with no author (a pre-claim
- *                    placeholder): the viewer's bcc_page_follows row.
+ *   - page card    → a published peepso-page: the viewer's
+ *                    bcc_page_follows row, with or without an owner.
+ *                    Following the person who runs it is something else.
  *
  * The handle is what `DELETE /me/watching/:follow_id[?source=page]` takes,
  * so the client can unwatch any card it can see.
@@ -59,12 +58,10 @@ final class ViewerWatchResolver
     }
 
     /**
-     * Who watching page `$pageId` follows: the author's user id, 0 for a
-     * placeholder page (watched through bcc_page_follows), or null when
-     * the id is not a published peepso-page (nothing to watch).
-     * WatchingService::watch() resolves its followee through this.
+     * The page, or null when the id is not a published peepso-page
+     * (nothing to watch). WatchingService::watch() asks the same.
      */
-    public static function pageFollowee(int $pageId): ?int
+    public static function watchablePage(int $pageId): ?\WP_Post
     {
         if ($pageId <= 0) {
             return null;
@@ -77,7 +74,7 @@ final class ViewerWatchResolver
             return null;
         }
 
-        return (int) $post->post_author;
+        return $post;
     }
 
     /**
@@ -115,52 +112,22 @@ final class ViewerWatchResolver
             return [];
         }
 
-        $authorOf     = [];
-        $placeholders = [];
-        foreach ($pageIds as $pageId) {
-            $pageId   = (int) $pageId;
-            $followee = self::pageFollowee($pageId);
-            if ($followee === null) {
-                continue;
-            }
-            if ($followee > 0) {
-                $authorOf[$pageId] = $followee;
-            } else {
-                $placeholders[] = $pageId;
-            }
+        $watchable = array_values(array_filter(
+            array_map('intval', $pageIds),
+            static fn (int $id): bool => self::watchablePage($id) !== null
+        ));
+
+        try {
+            $followIds = $this->pageFollows->findIdsForUserPages($viewerId, $watchable);
+        } catch (RepositoryReadFailure $e) {
+            self::logUnknown('pages', $viewerId, $e);
+
+            return array_fill_keys($watchable, self::UNKNOWN);
         }
 
         $out = [];
-
-        // Each source fails on its own: a failed follow read makes the
-        // owned pages UNKNOWN, a failed page-follow read the placeholders.
-        if ($authorOf !== []) {
-            try {
-                $byAuthor = $this->watching->findActiveFollowIdsForFollowees($viewerId, array_values(array_unique($authorOf)));
-                foreach ($authorOf as $pageId => $authorId) {
-                    if (isset($byAuthor[$authorId])) {
-                        $out[$pageId] = ['follow_id' => $byAuthor[$authorId], 'source' => 'peepso'];
-                    }
-                }
-            } catch (RepositoryReadFailure $e) {
-                self::logUnknown('owned pages', $viewerId, $e);
-                foreach (array_keys($authorOf) as $pageId) {
-                    $out[$pageId] = self::UNKNOWN;
-                }
-            }
-        }
-
-        if ($placeholders !== []) {
-            try {
-                foreach ($this->pageFollows->findIdsForUserPages($viewerId, $placeholders) as $pageId => $followId) {
-                    $out[$pageId] = ['follow_id' => $followId, 'source' => 'page'];
-                }
-            } catch (RepositoryReadFailure $e) {
-                self::logUnknown('placeholder pages', $viewerId, $e);
-                foreach ($placeholders as $pageId) {
-                    $out[$pageId] = self::UNKNOWN;
-                }
-            }
+        foreach ($followIds as $pageId => $followId) {
+            $out[$pageId] = ['follow_id' => $followId, 'source' => 'page'];
         }
 
         return $out;

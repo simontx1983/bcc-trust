@@ -362,6 +362,13 @@ final class TableRegistry
         return $wpdb->prefix . 'bcc_gone_handles';
     }
 
+    /** Codes of the page "Do not contact me again" (NoMoreMessagesRepository). */
+    public static function noMoreMessages(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_no_more_messages';
+    }
+
     public static function communityOwnershipLog(): string
     {
         global $wpdb;
@@ -455,6 +462,13 @@ final class TableRegistry
     {
         global $wpdb;
         return $wpdb->prefix . 'bcc_content_reports';
+    }
+
+    /** What members tell the team from the feedback form. */
+    public static function feedback(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_feedback';
     }
 
     public static function hiddenActivities(): string
@@ -604,6 +618,7 @@ final class TableRegistry
             'watch_meta'         => self::watchMeta(),
             'watch_batches'      => self::watchBatches(),
             'content_reports'    => self::contentReports(),
+            'feedback'           => self::feedback(),
             'hidden_activities'  => self::hiddenActivities(),
             // V2 Phase 1 push notifications
             'push_subscriptions' => self::pushSubscriptions(),

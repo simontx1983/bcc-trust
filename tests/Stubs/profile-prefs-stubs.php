@@ -50,6 +50,38 @@ namespace {
     // The checked-write signal the endpoint reads (M1).
     $GLOBALS['wpdb'] = new class {
         public string $last_error = '';
+
+        public string $prefix = 'wp_';
+
+        /**
+         * One statement on PeepSo's member row: all of its columns or none.
+         *
+         * @param array<string, mixed>          $data
+         * @param array<string, mixed>          $where
+         * @param list<string>|string|null      $format
+         * @param list<string>|string|null      $whereFormat
+         * @return int|false
+         */
+        public function update(string $table, array $data, array $where, $format = null, $whereFormat = null)
+        {
+            if ($table !== 'wp_peepso_users' || $where !== ['usr_id' => $GLOBALS['__bcc_prefs_user']]) {
+                throw new \LogicException('not the member\'s own row: ' . $table);
+            }
+            $this->last_error = '';
+            if (($GLOBALS['__bcc_prefs_lose_update'] ?? false) === true) {
+                return false; // lost without an error text, as when the connection is gone
+            }
+            \bcc_prefs_write(['peepso', 'usr_profile_acc', $data['usr_profile_acc']]);
+            if ($this->last_error !== '') {
+                return false;
+            }
+            $GLOBALS['__bcc_prefs_profile_acc'] = $data['usr_profile_acc'];
+            if (isset($data['usr_role'])) {
+                $GLOBALS['__bcc_prefs_role'] = $data['usr_role'];
+            }
+
+            return 1;
+        }
     };
 
     if (!class_exists('WP_REST_Request', false)) {

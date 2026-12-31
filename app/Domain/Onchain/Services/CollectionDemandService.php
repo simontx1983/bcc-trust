@@ -74,19 +74,21 @@ final class CollectionDemandService
     /** Indexed chain, but the read failed or was truncated — the answer is unknown. */
     public const STATE_UNAVAILABLE = 'unavailable';
 
-    /** BCC keeps no holdings index for this chain, so it does not count. */
+    /** The stored data cannot count holders of a collection on this chain. */
     public const STATE_NOT_CALCULATED = 'not_calculated';
 
     /**
-     * Chain types whose holdings BCC persists in `wp_bcc_nft_holdings`.
+     * Chain types whose rows in `wp_bcc_nft_holdings` name the COLLECTION,
+     * so they can be counted and listed per collection.
      *
-     * The two writers are NftEthIndexerWorker (EVM) and NftHoldingsIndexer,
-     * fed by the Helius webhook (Solana). Cosmos is deliberately absent:
-     * its ownership is read-time, and nothing persists it.
+     * Solana rows exist (Helius webhook → NftHoldingsIndexer) but carry the
+     * address of the single NFT, so they answer nothing about a collection.
+     * Cosmos is deliberately absent too: its ownership is read-time, and
+     * nothing persists it.
      *
      * @var list<string>
      */
-    public const INDEXED_CHAIN_TYPES = ['evm', 'solana'];
+    public const INDEXED_CHAIN_TYPES = ['evm'];
 
     /**
      * Distinct contracts read from the index. One more is requested than is
@@ -132,14 +134,15 @@ final class CollectionDemandService
         return $chainId . '|' . strtolower($contract);
     }
 
-    /** PURE. Does BCC keep a holdings index for this chain type? */
+    /** PURE. Do this chain type's stored rows name the collection? */
     public static function isIndexedChainType(string $chainType): bool
     {
         return in_array($chainType, self::INDEXED_CHAIN_TYPES, true);
     }
 
     /**
-     * PURE. What one row's Linked holders cell may truthfully say.
+     * PURE. What one row's Linked holders cell may truthfully say, and the
+     * only count the queue may be sorted by.
      *
      * @param array{counts: array<string, int>, available: bool, complete: bool} $demand
      * @return array{state: string, count: int|null} `count` is set only for STATE_COUNTED

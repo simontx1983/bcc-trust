@@ -86,6 +86,7 @@ final class NotificationPrefs
         NotificationType::VALIDATOR_OWNERSHIP_REMOVED,
         NotificationType::COMMUNITY_OWNER_APPOINTED,
         NotificationType::VALIDATOR_TEAM_INVITED,
+        NotificationType::VALIDATOR_TEAM_ENDED,
         NotificationType::REVIEW_REPLY,
         NotificationType::CONTENT_REPORT_FILED,
     ];
@@ -163,6 +164,7 @@ final class NotificationPrefs
         'bell_bcc_validator_ownership_removed'               => true,
         'bell_bcc_community_owner_appointed'                 => true,
         'bell_bcc_validator_team_invited'                    => true,
+        'bell_bcc_validator_team_ended'                      => true,
         'bell_bcc_review_reply'                              => true,
         'bell_bcc_content_report_filed'                      => true,
         'push_master'                                        => false,

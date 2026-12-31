@@ -1,29 +1,16 @@
 <?php
 /**
- * Page-Scoped Follow Table Schema
+ * Page watches: who watches which page.
  *
- * BCC's own follow table — independent of PeepSo's user→user
- * follow graph. Exists specifically so a viewer can "Keep Tabs"
- * on a system-minted placeholder page (validator/project/creator)
- * BEFORE any human has claimed it. PeepSo's follow model is
- * user→user and resolves through `post_author`; that fails on
- * unclaimed placeholders because `post_author = 0` (no human owner
- * yet). This table fills the gap.
+ * One row per member and page, whether or not the page has an owner. A
+ * claim leaves the rows as they are: watching a page never follows the
+ * person who runs it. Following a member is a PeepSo follow
+ * (`peepso_user_followers` + `bcc_watch_meta`), which is user→user and
+ * cannot say "this page".
  *
- * Lifecycle: a row is created when a signed-in viewer pulls an
- * unclaimed page. When the operator claims the page,
- * `PeepSoIntegration::onPageClaimed` walks every row for that page,
- * materializes a real PeepSo follow (user→user, viewer→operator),
- * and deletes the row here. So `bcc_page_follows` is the pre-claim
- * holding pen; the canonical post-claim store is still
- * `peepso_user_followers` + `bcc_watch_meta`.
- *
- * Why a separate table rather than a `placeholder_post_author=1`
- * trick on `wp_posts`: a shared system user as followee would mean
- * every follower of every unclaimed validator would also "follow"
- * every other unclaimed validator (PeepSo follows are followee-keyed,
- * not page-keyed). The system-user trick collapses the whole
- * pre-claim follow set into one followee — broken semantics.
+ * A row goes when its member stops watching, when the member or the page is
+ * deleted, when the member becomes the page's owner, and when a block arises
+ * between the member and the page's owner.
  *
  * UNIQUE KEY (user_id, page_id) — a viewer can only follow a given
  * page once. `INSERT … ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`

@@ -151,7 +151,7 @@ final class AuthSessionEndpointTest extends TestCase
         // A token minted AFTER the suspension (they signed in again).
         $GLOBALS['__bcc_susp'] = [self::USER => true];
 
-        [$status, $body] = self::refresh(JwtToken::encode(self::USER, 'h'));
+        [$status, $body] = self::refresh(JwtToken::encodeNewSession(self::USER, 'h'));
 
         self::assertSame(200, $status, 'read-only sign-in: a suspension no longer refuses the refresh');
         self::assertTrue($body['data']['suspended']);
@@ -160,7 +160,7 @@ final class AuthSessionEndpointTest extends TestCase
 
     public function testARefreshThatIsNotSuspendedSaysSo(): void
     {
-        [$status, $body] = self::refresh(JwtToken::encode(self::USER, 'h'));
+        [$status, $body] = self::refresh(JwtToken::encodeNewSession(self::USER, 'h'));
 
         self::assertSame(200, $status);
         self::assertFalse($body['data']['suspended']);
