@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Services\PageDiscoveryService;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -12,9 +13,10 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * PageDiscoveryService::query() keeps an answer only when every read of the
- * list ran (F-275). After a failed read the next call asks the database
- * again; a list that is really empty is kept like any other.
+ * PageDiscoveryService::query() does not keep an answer when one of these
+ * reads failed (F-275): the total, the rows, the address lookup of a search,
+ * the active chains, whether the read model is filled. The next call asks the
+ * database again; a list that is really empty is kept like any other.
  *
  * REAL: the service and every repository it asks.
  * FAKED: $wpdb, the object cache and the plugin's own container.
@@ -53,6 +55,9 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
             public string $failsOn    = '';
             public int $total         = 0;
 
+            /** @var list<object> what the list's own SELECT finds */
+            public array $rows = [];
+
             /** @var list<object> */
             public array $last_result = [];
 
@@ -75,6 +80,14 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
                 return false;
             }
 
+            /** @return list<object> */
+            public function get_results(string $sql): array
+            {
+                $this->query($sql);
+
+                return $this->last_result;
+            }
+
             /** @return int|false */
             public function query(string $sql)
             {
@@ -86,7 +99,10 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
 
                     return false;
                 }
-                if (str_contains($sql, 'COUNT(')) {
+                // The older list query holds a COUNT( of its own.
+                if (str_contains($sql, 'OFFSET')) {
+                    $this->last_result = $this->rows;
+                } elseif (str_contains($sql, 'COUNT(')) {
                     $this->last_result = [(object) ['n' => $this->total]];
                 }
 
@@ -103,8 +119,66 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
     {
         $service = (new \ReflectionClass(PageDiscoveryService::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty(PageDiscoveryService::class, 'useReadModel'))->setValue($service, $readModel);
+        if (defined('BCC_TRUST_FRAUD_HIGH')) {
+            (new \ReflectionProperty(PageDiscoveryService::class, 'users'))->setValue($service, new UserInfoRepository());
+        }
 
         return $service->query(['types' => ['validator'], 'limit' => 4, 'search' => $search] + $filter);
+    }
+
+    private static function fakeContainer(): void
+    {
+        eval('namespace BCC\Trust\Core; final class Plugin {
+            public static function instance(): self { return new self(); }
+            public function pageReadModelRepository(): Repositories\PageReadModelRepository { return new Repositories\PageReadModelRepository(); }
+            public function pageOwnerResolver(): object { return new class {
+                /** @param list<int> $ids */
+                public function primeOwnerCache(array $ids): void {}
+                public function getPageOwner(int $id): int { return 9; }
+            }; }
+        }');
+    }
+
+    /** @return iterable<string, array{bool, string, array<string, mixed>, string}> */
+    public static function failuresBesideRows(): iterable
+    {
+        yield 'read model, the chains'   => [true, '', ['quiet_last' => true], 'WHERE is_active = 1'];
+        yield 'read model, the address'  => [true, self::ADDRESS, [], 'AS address'];
+        yield 'posts table, the address' => [false, self::ADDRESS, [], 'AS address'];
+    }
+
+    /**
+     * The list has a page on it, and something behind it could not be read.
+     *
+     * @param array<string, mixed> $filter
+     */
+    #[DataProvider('failuresBesideRows')]
+    public function testAListWithRowsIsNotKeptEither(bool $readModel, string $search, array $filter, string $failsOn): void
+    {
+        require_once dirname(__DIR__) . '/Stubs/page-media-stubs.php';
+        eval('function _prime_post_caches(array $ids, bool $terms = true, bool $meta = true): void {} function cache_users(array $ids): void {}');
+        defined('BCC_TRUST_FRAUD_HIGH') || define('BCC_TRUST_FRAUD_HIGH', 60);
+        defined('BCC_TRUST_CACHE_USER') || define('BCC_TRUST_CACHE_USER', 300);
+        self::fakeContainer();
+
+        $db          = $GLOBALS['wpdb'];
+        $db->total   = 1;
+        $db->rows    = [(object) [
+            'ID' => '70', 'post_title' => 'Made-up Node', 'post_author' => '9', 'owner_id' => '9', 'page_type' => 'validator',
+            'trust_score' => '50', 'reputation_tier' => 'neutral', 'endorsement_count' => '0', 'endorsements' => '0',
+            'is_verified' => '0', 'follower_count' => '0',
+        ]];
+        $db->failsOn = $failsOn;
+
+        $answer = self::query($readModel, $search, $filter);
+        self::assertSame([70], array_column($answer['results'], 'page_id'), 'the page is served');
+        self::assertArrayNotHasKey('complete', $answer);
+        self::assertSame([], $GLOBALS['__bcc_cache']['bcc_discovery'] ?? [], 'and not kept');
+
+        $db->failsOn = '';
+        unset($GLOBALS['__bcc_cache']['bcc_chains']);
+        self::assertSame($answer, self::query($readModel, $search, $filter));
+        self::assertCount(1, $GLOBALS['__bcc_cache']['bcc_discovery'] ?? [], 'with everything read it is kept');
     }
 
     /** @return iterable<string, array{bool, string, string, int}> */
@@ -113,7 +187,7 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
         foreach (['read model' => true, 'posts table' => false] as $path => $readModel) {
             yield "{$path}, the total"   => [$readModel, '', 'COUNT(', 0];
             yield "{$path}, the rows"    => [$readModel, '', 'OFFSET', 3];
-            yield "{$path}, the address" => [$readModel, self::ADDRESS, 'operator_address', 0];
+            yield "{$path}, the address" => [$readModel, self::ADDRESS, 'AS address', 0];
         }
     }
 
@@ -173,7 +247,7 @@ final class DiscoveryKeepsOnlyCompleteAnswersTest extends TestCase
      */
     public function testAnAnswerFromAGuessedPathIsNotKept(): void
     {
-        eval('namespace BCC\Trust\Core; final class Plugin { public static function instance(): self { return new self(); } public function pageReadModelRepository(): Repositories\PageReadModelRepository { return new Repositories\PageReadModelRepository(); } }');
+        self::fakeContainer();
         $db      = $GLOBALS['wpdb'];
         $ask     = static function (): array {
             $service = (new \ReflectionClass(PageDiscoveryService::class))->newInstanceWithoutConstructor();
