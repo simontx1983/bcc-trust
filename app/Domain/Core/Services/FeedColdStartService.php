@@ -48,7 +48,6 @@
 
 namespace BCC\Trust\Core\Services;
 
-use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Repositories\UserSyncRepository;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
@@ -259,13 +258,18 @@ final class FeedColdStartService
         // trivial vs. the simpler reasoning.
         $prefetched = self::buildOperatorPrefetch($selected, $viewerId);
 
-        $out = [];
+        $summaries = [];
         foreach ($selected as $userId) {
             $summary = $this->userViewService->getSummary($userId, $viewerId, $prefetched);
-            if ($summary === null) {
-                continue;
+            if ($summary !== null) {
+                $summaries[$userId] = $summary;
             }
-            $out[] = self::projectOperatorRow($summary, self::resolveRecentAction($userId));
+        }
+
+        $recentActions = $this->recentActions(array_keys($summaries), $viewerId);
+        $out           = [];
+        foreach ($summaries as $userId => $summary) {
+            $out[] = self::projectOperatorRow($summary, $recentActions[$userId]);
         }
         return $out;
     }
@@ -334,64 +338,28 @@ final class FeedColdStartService
     }
 
     /**
-     * Resolve the past-tense `recent_action` line for a user from their
-     * single most recent feed-emitting activity row.
+     * The past-tense `recent_action` line of each member, from the newest
+     * post this viewer may see on that member's own Activity tab: the same
+     * rules, asked in one place
+     * ({@see FeedRankingService::newestVisibleModules()}).
      *
-     * Locked vocabulary — see {@see VERB_BY_MODULE}. When the user has
-     * no qualifying recent activity (their last-seen was a non-feed
-     * event — e.g. a profile view), we surface
+     * Locked vocabulary — see {@see VERB_BY_MODULE}. With no visible post
+     * among the last few, or one without a verb, the line is
      * {@see FALLBACK_RECENT_ACTION}. We DO NOT invent a verb.
      *
-     * §11 reuse: PeepSoActivityRepository::getActivities is the
-     * canonical seam for "activities by author" — same one
-     * ActivityFeedService uses for the `following` scope.
+     * F-275: a read that did not run THROWS ActivityReadFailedException, and
+     * FeedColdStartEndpoint turns it into 503 bcc_unavailable, as it does
+     * for the hot-posts block.
+     *
+     * @param list<int> $userIds
+     * @return array<int, string> member id => line
      */
-    private static function resolveRecentAction(int $userId): string
+    private function recentActions(array $userIds, int $viewerId): array
     {
-        if ($userId <= 0) {
-            return self::FALLBACK_RECENT_ACTION;
-        }
-
-        // F-275: a read that did not run THROWS ActivityReadFailedException
-        // rather than answering [], which would put the fallback line on a
-        // member as if they had posted nothing. FeedColdStartEndpoint turns
-        // it into 503 bcc_unavailable, as it does for the hot-posts block.
-        //
-        // ⚠ The flag is the 20th parameter and is passed POSITIONALLY, so
-        // every default before it is spelled out. A bcc-core that predates
-        // the flag ignores an extra positional argument; a named
-        // `throwOnReadFailure:` would be a fatal "unknown named parameter".
-        // Every value below is that parameter's own default.
-        $rows = PeepSoActivityRepository::getActivities(
-            [$userId],
-            null,    // moduleIds: any module
-            null,    // cursorTime
-            null,    // cursorActId
-            1,       // limit: the single most-recent row
-            null,    // excludedAuthorIds
-            null,    // excludedActIds
-            null,    // onlyForGroupId
-            null,    // excludedGroupIds
-            null,    // groupVisibilityIn
-            null,    // hashtag
-            null,    // hallFeed
-            null,    // onlyForPageId
-            null,    // restrictedGroupIds
-            null,    // groupGateMode
-            null,    // viewerMemberGroupIds
-            0,       // viewerId
-            null,    // viewerFriendIds
-            false,   // enforcePostVisibility
-            true     // throwOnReadFailure
+        return array_map(
+            static fn (?int $module): string => self::VERB_BY_MODULE[(string) $module] ?? self::FALLBACK_RECENT_ACTION,
+            $this->feedRankingService->newestVisibleModules($userIds, $viewerId)
         );
-        if ($rows === []) {
-            return self::FALLBACK_RECENT_ACTION;
-        }
-
-        $row    = $rows[0];
-        $module = (string) ($row->act_module_id ?? '');
-
-        return self::VERB_BY_MODULE[$module] ?? self::FALLBACK_RECENT_ACTION;
     }
 
     /**
