@@ -18,9 +18,10 @@ if (!defined('ABSPATH')) {
  *
  * 1. {@see start()}: the staff member re-enters their PASSWORD (an account
  *    without one is refused: an OAuth-only admin cannot step up). For a
- *    link, revoke or cancel, a 6-digit code is emailed to them; a team add
- *    or remove is password-only. The step-up is bound to the action, page,
- *    target and role, lives 10 minutes, and is returned only as an opaque id.
+ *    link, revoke or cancel, and for a claiming hold, a 6-digit code is
+ *    emailed to them; a team add or remove is password-only. The step-up is
+ *    bound to the action, page, target and role (for a hold: a digest of what
+ *    was confirmed), lives 10 minutes, and is returned only as an opaque id.
  * 2. {@see checkCode()}: BEFORE the action's transaction, one attempt is
  *    counted atomically (5 at most) and the code compared with hash_equals.
  *    The count commits on its own, so a wrong code is never rolled back. The
@@ -65,6 +66,8 @@ final class ValidatorStepUpService
         'link_owner'   => 'link a validator owner',
         'revoke_owner' => 'revoke a validator owner',
         'cancel_link'  => 'cancel a validator owner link',
+        ClaimHoldService::HOLD => "put a validator's claiming on hold",
+        ClaimHoldService::END  => 'end a hold on claiming',
     ];
 
     /**

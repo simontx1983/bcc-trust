@@ -1973,6 +1973,7 @@ final class Plugin
         \BCC\Trust\Core\REST\AdminCommunityOwnersEndpoint::register();
         \BCC\Trust\Core\REST\AdminValidatorReadEndpoint::register();
         \BCC\Trust\Core\REST\AdminValidatorWriteEndpoint::register();
+        \BCC\Trust\Core\REST\AdminClaimHoldEndpoint::register();
     }
 
     /** Register post-commit team mail without dropping its optional event identity. */

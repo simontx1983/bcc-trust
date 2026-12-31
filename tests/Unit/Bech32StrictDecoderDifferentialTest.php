@@ -319,7 +319,7 @@ final class Bech32StrictDecoderDifferentialTest extends TestCase
         self::assertNotContains('OLD', $hits, 'nothing references the deleted class');
         ksort($hits);
         self::assertSame(
-            ['ClaimService.php' => 'core', 'CosmosFetcher.php' => 'core', 'CosmosTxInclusionFetcher.php' => 'core', 'NftCollectionIdentifier.php' => 'core'],
+            ['ClaimKey.php' => 'core', 'CosmosFetcher.php' => 'core', 'CosmosTxInclusionFetcher.php' => 'core', 'NftCollectionIdentifier.php' => 'core'],
             $hits,
             'the four callers decode through bcc-core'
         );

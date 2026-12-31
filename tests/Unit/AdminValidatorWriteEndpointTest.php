@@ -198,6 +198,41 @@ final class AdminValidatorWriteEndpointTest extends TestCase
         self::assertSame('31', $response->get_headers()['Retry-After']);
     }
 
+    /** While claiming is on hold, linking may need the owner of BCC's recorded yes. */
+    public function testTheRecordedYesReachesTheServiceTrimmed(): void
+    {
+        $endpoint = new AdminValidatorWriteEndpoint();
+        $endpoint->link($this->request($this->body()));
+        $endpoint->link($this->request($this->body() + ['owner_yes' => '  Yes, 31 Dec, in the call. ']));
+        self::assertSame(['', 'Yes, 31 Dec, in the call.'], array_column($GLOBALS['validator_write']['writes'], 9));
+
+        foreach ([7, [], "\xff", str_repeat('y', 1001)] as $invalid) {
+            $response = $endpoint->link($this->request($this->body() + ['owner_yes' => $invalid]));
+            $this->assertError($response, 422, 'bcc_invalid_request');
+            self::assertSame('owner_yes', $response->get_data()['error']['data']['field']);
+        }
+        self::assertCount(2, $GLOBALS['validator_write']['writes']);
+
+        $GLOBALS['validator_write']['write_result'] = ['ok' => false, 'reason' => 'second_person_needed', 'status' => 409];
+        $this->assertError($endpoint->link($this->request($this->body())), 409, 'bcc_conflict', 'second_person_needed');
+    }
+
+    /** The code for a hold is sent again like every other; its row carries what it is bound to where the others carry the role. */
+    public function testACodeForAHoldCanBeSentAgain(): void
+    {
+        $endpoint = new AdminValidatorWriteEndpoint();
+        foreach (['hold_claiming', 'end_claim_hold'] as $action) {
+            $GLOBALS['validator_write']['step']->action = $action;
+            $GLOBALS['validator_write']['step']->role = '0123456789abcdef0123';
+            self::assertSame(200, $endpoint->resend($this->request())->get_status(), $action);
+        }
+        $GLOBALS['validator_write']['step']->action = 'link_owner';
+        $this->assertError($endpoint->resend($this->request()), 403, 'bcc_step_up_failed', 'mismatch');
+        $GLOBALS['validator_write']['step']->action = 'something_else';
+        $this->assertError($endpoint->resend($this->request()), 403, 'bcc_step_up_failed', 'mismatch');
+        self::assertCount(2, $GLOBALS['validator_write']['resends']);
+    }
+
     public function testRepositoryFailureBeforeWriteReturnsUnavailableWithoutDetail(): void
     {
         $GLOBALS['validator_write']['read_failure'] = true;

@@ -255,7 +255,7 @@ final class ValidatorPageExistenceIndependentOfMembershipTest extends TestCase
         self::assertStringNotContainsString("'inactive'", $claim);
         self::assertStringNotContainsString('BOND_STATUS', $claim);
         self::assertStringContainsString('getByIdWithChain(', $claim, 'the entity still loads by id');
-        self::assertStringContainsString('bech32DecodeToBytes(', $claim, 'matching is by decoded bytes');
+        self::assertStringContainsString("ClaimKey::ofWallet('cosmos', \$operatorRaw)", $claim, 'matching is by the decoded key');
     }
 
     /** The entity loader must not filter on status or chain activity either. */

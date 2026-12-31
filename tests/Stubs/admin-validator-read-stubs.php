@@ -47,7 +47,11 @@ namespace BCC\Trust\Onchain\Repositories {
 }
 
 namespace BCC\Trust\Onchain\Services {
-    final class ValidatorClaimSupport { public static function assess(string ...$args): array { return ['claimable' => true]; } }
+    final class ValidatorClaimSupport
+    {
+        public static function assess(string ...$args): array { return ['claimable' => true]; }
+        public static function provable(string ...$args): array { return ['claimable' => true]; }
+    }
     final class ValidatorRelationshipService {
         public const STAFF_REVOKE_REASONS = ['linked_in_error', 'evidence_withdrawn', 'owner_requested', 'ownership_disputed'];
         /** A failure reason to throw from inside the directory's ownership check only (null: none). */

@@ -38,7 +38,7 @@ final class ValidatorStepUpRepository
     use GuardsReadFailures;
 
     /** Actions that need the password AND an emailed code (owner-level changes). */
-    public const CODE_REQUIRED_ACTIONS = ['link_owner', 'revoke_owner', 'cancel_link'];
+    public const CODE_REQUIRED_ACTIONS = ['link_owner', 'revoke_owner', 'cancel_link', 'hold_claiming', 'end_claim_hold'];
 
     /** Wrong codes (or code checks) a step-up survives. */
     public const MAX_ATTEMPTS = 5;
@@ -167,13 +167,14 @@ final class ValidatorStepUpRepository
     public static function consume(array $binding, string $nowUtc): bool
     {
         global $wpdb;
-        $table = self::table();
+        $table  = self::table();
+        $needed = implode(', ', array_fill(0, count(self::CODE_REQUIRED_ACTIONS), '%s'));
 
         return self::changedOne($wpdb->prepare(
             "UPDATE {$table} SET used_at = %s
               WHERE id = %s AND user_id = %d AND action = %s AND page_id = %d AND target_user_id = %d AND role = %s
                 AND credential_verified = 1 AND (code_hash IS NULL OR code_verified_at IS NOT NULL)
-                AND (code_hash IS NOT NULL OR action NOT IN (%s, %s, %s))
+                AND (code_hash IS NOT NULL OR action NOT IN ({$needed}))
                 AND used_at IS NULL AND expires_at > %s AND attempts <= %d",
             $nowUtc,
             $binding['id'],
