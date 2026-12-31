@@ -28,6 +28,45 @@ if (!defined('ABSPATH')) {
 class TrustDebugService
 {
     /**
+     * The stored score with a check that its total matches its parts.
+     *
+     * @return array<string, mixed>
+     */
+    public static function getScoreData(int $pageId): array
+    {
+        // The stored row itself, not a PageScore: that refuses a row whose
+        // total doesn't match its parts, which is what the check must show.
+        $row = Plugin::instance()->scoreRepository()->getRawRow($pageId);
+
+        $scoreData = [
+            'total_score'           => (float) ($row->total_score ?? BCC_TRUST_NEUTRAL_SCORE),
+            'positive_score'        => (float) ($row->positive_score ?? 0),
+            'negative_score'        => (float) ($row->negative_score ?? 0),
+            'onchain_bonus'         => (float) ($row->onchain_bonus ?? 0),
+            'confidence_percentage' => (int) round((float) ($row->confidence_score ?? 0) * 100),
+            'reputation_tier'       => (string) ($row->reputation_tier ?? 'neutral'),
+            'vote_count'            => (int) ($row->vote_count ?? 0),
+            'unique_voters'         => (int) ($row->unique_voters ?? 0),
+            'endorsement_count'     => (int) ($row->endorsement_count ?? 0),
+        ];
+
+        // Formula check — the canonical formula over all six stored parts, so
+        // debug output cannot drift from production validation.
+        $expectedTotal = PageScore::computeExpectedTotal(
+            $scoreData['positive_score'],
+            $scoreData['negative_score'],
+            $scoreData['onchain_bonus'],
+            (float) ($row->contribution_bonus ?? 0),
+            (float) ($row->penalty_adjustment ?? 0),
+            (float) ($row->attestation_bonus ?? 0)
+        );
+        $scoreData['formula_check']    = abs($scoreData['total_score'] - $expectedTotal) <= PageScore::SCORE_TOLERANCE;
+        $scoreData['formula_expected'] = round($expectedTotal, 1);
+
+        return $scoreData;
+    }
+
+    /**
      * Get full debug data for a page. ~8 queries, no fraud analysis.
      *
      * @return array<string, mixed>|null
@@ -46,24 +85,7 @@ class TrustDebugService
         $ownerUser = $ownerId ? get_userdata($ownerId) : null;
 
         // ── Score ───────────────────────────────────────────────────────
-        $score = $p->scoreRepository()->getByPageId($pageId);
-
-        $scoreData = $score ? $score->toApiResponse() : [
-            'total_score' => BCC_TRUST_NEUTRAL_SCORE, 'positive_score' => 0, 'negative_score' => 0,
-            'onchain_bonus' => 0, 'confidence_score' => 0,
-            'reputation_tier' => 'neutral', 'vote_count' => 0, 'unique_voters' => 0,
-            'endorsement_count' => 0,
-        ];
-
-        // Formula check — delegated to the canonical PageScore formula so
-        // debug output cannot drift from production validation.
-        $expectedTotal = PageScore::computeExpectedTotal(
-            (float) $scoreData['positive_score'],
-            (float) $scoreData['negative_score'],
-            (float) $scoreData['onchain_bonus']
-        );
-        $scoreData['formula_check']    = abs($scoreData['total_score'] - round($expectedTotal, 1)) <= PageScore::SCORE_TOLERANCE;
-        $scoreData['formula_expected'] = round($expectedTotal, 1);
+        $scoreData = self::getScoreData($pageId);
 
         // ── Fraud (stored only — no live analysis) ──────────────────────
         $userInfo = $ownerId ? $p->userInfoRepository()->getByUserId($ownerId) : null;
