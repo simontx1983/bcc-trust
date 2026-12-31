@@ -37,8 +37,8 @@ final class ListTabsReadFailureRenderTest extends TestCase
 {
     protected function setUp(): void
     {
-        // Here and not in setUpBeforeClass(): PHPUnit runs that one in the shared
-        // process too, and these stand-ins would stay there for every later test.
+        // Not in setUpBeforeClass(): PHPUnit runs that in the parent process too,
+        // and the stand-in Plugin then stays there for every later test.
         require_once __DIR__ . '/../Stubs/list-tabs-render-stubs.php';
         $tabs = __DIR__ . '/../../includes/admin/tabs/';
         require_once $tabs . 'tab-pages.php';
