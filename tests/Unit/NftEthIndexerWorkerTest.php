@@ -130,6 +130,34 @@ final class NftEthIndexerWorkerTest extends TestCase
         self::assertSame([], \BCC\Core\Observability\DegradationMetrics::$records);
     }
 
+    /**
+     * "Nobody has a wallet here" moves the checkpoint to the head, so only a
+     * read that ran may say it. A read that did not run ends the tick: the
+     * checkpoint stays, and the chain is shown as degraded.
+     */
+    public function testAnUnansweredWalletReadHoldsTheCheckpoint(): void
+    {
+        \BCC\Trust\Onchain\Repositories\WalletRepository::$hasLinksFailure =
+            new \RuntimeException('wallet read did not run');
+        $this->queueHeadBlock();
+
+        NftEthIndexerWorker::runAllChains();
+
+        self::assertSame([self::CHAIN_ID], \BCC\Trust\Onchain\Repositories\WalletRepository::$checkedChains);
+        self::assertSame([], \BCC\Trust\Onchain\Repositories\ChainCheckpointRepository::$successes);
+
+        $failures = \BCC\Trust\Onchain\Repositories\ChainCheckpointRepository::$failures;
+        self::assertCount(1, $failures);
+        self::assertSame(self::CHAIN_ID, $failures[0]['chain_id']);
+        self::assertSame(
+            \BCC\Trust\Onchain\Repositories\ChainCheckpointRepository::STATE_DEGRADED,
+            $failures[0]['state']
+        );
+
+        // The head poll only: no transfer was asked for.
+        self::assertCount(1, \BCC\Trust\Onchain\Support\ApiRetry::$calls);
+    }
+
     public function testFetchErrorHoldsCheckpointAndRecordsDegraded(): void
     {
         $this->queueHeadBlock();

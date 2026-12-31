@@ -724,6 +724,12 @@ final class WalletRepository
      * Cache is positive-and-negative but request-scoped only — a wallet
      * linked mid-request is picked up on the next cron tick, which is
      * exactly the freshness the indexer needs.
+     *
+     * "No" makes the worker move its checkpoint to the head, so only a read
+     * that ran may answer it. A read that did not run throws and is not
+     * cached; the worker then keeps its checkpoint and tries again.
+     *
+     * @throws RepositoryReadFailure when the read did not run
      */
     public static function hasAnyLinksForChain(int $chainId): bool
     {
@@ -740,10 +746,10 @@ final class WalletRepository
         global $wpdb;
         $table = self::table();
 
-        $exists = $wpdb->get_var($wpdb->prepare(
+        $exists = self::runReadVar($wpdb->prepare(
             "SELECT 1 FROM {$table} WHERE chain_id = %d LIMIT 1",
             $chainId
-        ));
+        ), __FUNCTION__, true);
 
         $cache[$chainId] = ($exists !== null);
         return $cache[$chainId];
