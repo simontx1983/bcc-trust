@@ -50,7 +50,7 @@ final class ClaimHoldMailer
         $yes  = $yes === '' ? 'not needed, another administrator set the hold' : $yes;
 
         return self::send($pageId, [$staffId, $ownerId], static fn (string $page, array $who): array => [
-            'Owner linked while on hold: ',
+            $here ? 'Owner linked while on hold: ' : "Owner linked, another validator's key on hold: ",
             "{$who[0]} linked {$who[1]} as the owner of {$page} by hand. {$hold}\n\nPhillip's yes: {$yes}",
         ]);
     }

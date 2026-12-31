@@ -597,6 +597,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         self::assertSame([true, true], [$linked['ok'], $linked['mail_sent'] ?? null]);
         $payload = self::log('owner_linked')[0]['payload'];
         self::assertSame([[$holdId], 'Yes, in the call.'], [$payload['claim_hold_ids'], $payload['owner_yes']]);
+        self::assertSame("[BCC] Owner linked, another validator's key on hold: Sol Two", $GLOBALS['__mails'][0][1]);
         self::assertStringContainsString('Another validator&#039;s owner key is on hold', $GLOBALS['__mails'][0][2]);
         self::assertStringNotContainsString('Claiming is on hold there', $GLOBALS['__mails'][0][2]);
     }
