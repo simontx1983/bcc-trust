@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Services\CommentService;
+use BCC\Trust\Core\Support\FeedItemGate;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -84,6 +86,93 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         }
     }
 
+    /**
+     * A comment hidden by moderation is gone from the thread and from both
+     * counts, for its writer and an administrator too; its reply stays. It is
+     * still a comment to the gates that ask. Restored, everything is back.
+     */
+    public function testACommentHiddenByModerationIsGoneForEverybodyUntilItIsRestored(): void
+    {
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::OTHER, 0);
+        $this->comment(2, self::POSTER, 0);
+        $this->comment(3, self::POSTER, 1);
+        $GLOBALS['__bcc_site_admins'] = [self::VIEWER];
+        $before = ['comment_979610' => 2, 'comment_979611' => 1, 'comment_979612' => 0, 'comment_979613' => 0];
+        $during = ['comment_979610' => 1, 'comment_979612' => 0, 'comment_979613' => 0];
+        $hidden = Plugin::instance()->hiddenActivityRepository();
+        $repo   = Plugin::instance()->commentRepository();
+        $check  = function (array $expected, string $when) use ($repo): void {
+            foreach ([self::OTHER => 'its writer', self::VIEWER => 'an administrator', self::POSTER => 'the post\'s author', 0 => 'signed out'] as $viewer => $who) {
+                foreach (['new', 'top', 'relevant'] as $sort) {
+                    self::assertSame($expected, $this->replyCounts($viewer, $sort), "{$when}, {$who}, {$sort}");
+                }
+                $post = Plugin::instance()->feedRankingService()->getActivityById(self::POST, $viewer);
+                self::assertSame(count($expected), $post['comment_count'] ?? null, "{$when}, the post, {$who}");
+            }
+            self::assertSame([self::POST => count($expected)], $repo->countsByParentPostIds([self::POST]), "{$when}, the count for nobody");
+        };
+
+        $check($before, 'before');
+        self::assertTrue($hidden->add(self::FIRST + 1, self::VIEWER, 'admin_action'));
+        try {
+            $check($during, 'hidden');
+            self::assertNotNull($repo->getCommentMeta(self::FIRST + 1));
+            self::assertTrue(FeedItemGate::isCommentAct(self::FIRST + 1), 'never taken for a post');
+            self::assertSame(
+                (string) (self::FIRST + 1),
+                (string) get_post_meta(self::FIRST + 3, CommentRepository::PARENT_META_KEY, true),
+                'the reply keeps its link, so it goes back to its place'
+            );
+        } finally {
+            self::assertTrue($hidden->remove(self::FIRST + 1));
+        }
+        $check($before, 'restored');
+    }
+
+    /** Not knowing whether the table is there is no reason to show a hidden comment. */
+    public function testAnUnreadableTableProbeKeepsAHiddenCommentOut(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::OTHER);
+        $this->comment(1, self::OTHER, 0);
+        $hidden = Plugin::instance()->hiddenActivityRepository();
+        $repo   = Plugin::instance()->commentRepository();
+        self::assertTrue($hidden->add(self::FIRST + 1, 0, 'autohide_threshold'));
+        try {
+            TableRegistry::flushExistenceCache();
+            $wpdb->failQueriesMatching = "/^SHOW TABLES LIKE '[^']*bcc_hidden_activities'$/";
+            $rows    = $repo->listByParentPostId(self::POST, 'new', null, null, 50, 0);
+            $count   = $repo->countsByParentPostIds([self::POST]);
+            $replies = $repo->replyCountsByParentActIds(self::POST, [self::FIRST], 0);
+            self::assertSame(3, $wpdb->injectedFailures, 'the fault must actually have fired, once per read');
+        } finally {
+            $wpdb->clearFaultInjection();
+            self::assertTrue($hidden->remove(self::FIRST + 1));
+        }
+        self::assertSame([self::FIRST], array_map(static fn (object $row): int => (int) $row->act_id, $rows));
+        self::assertSame([self::POST => 1], $count);
+        self::assertSame([], $replies);
+    }
+
+    /** A page stays full: a hidden comment is left out before the page is cut. */
+    public function testAHiddenCommentLeavesNoGapInAPage(): void
+    {
+        for ($n = 0; $n < 4; $n++) {
+            $this->comment($n, self::OTHER);
+        }
+        $hidden = Plugin::instance()->hiddenActivityRepository();
+        self::assertTrue($hidden->add(self::FIRST + 2, 0, 'autohide_threshold'));
+        try {
+            $first = Plugin::instance()->commentService()->listByFeedId('feed_' . self::POST, 0, 'new', null, 2);
+            self::assertSame(['comment_979613', 'comment_979611'], array_column($first['items'], 'id'));
+            $second = Plugin::instance()->commentService()->listByFeedId('feed_' . self::POST, 0, 'new', $first['next_cursor'], 2);
+            self::assertSame(['comment_979610'], array_column($second['items'], 'id'));
+        } finally {
+            self::assertTrue($hidden->remove(self::FIRST + 2));
+        }
+    }
+
     /** It is built signed out, whoever asks first. */
     public function testTheSharedHotPageHoldsTheSignedOutCount(): void
     {
@@ -154,19 +243,19 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
     // ── fixture ──────────────────────────────────────────────────────
 
     /** @return array<string, int> comment id => reply count, by id */
-    private function replyCounts(int $viewer): array
+    private function replyCounts(int $viewer, string $sort = 'new'): array
     {
-        $counts = array_column($this->thread($viewer), 'reply_count', 'id');
+        $counts = array_column($this->thread($viewer, $sort), 'reply_count', 'id');
         ksort($counts);
 
         return $counts;
     }
 
     /** @return list<array<string, mixed>> */
-    private function thread(int $viewer): array
+    private function thread(int $viewer, string $sort = 'new'): array
     {
         $GLOBALS['__bcc_current_user'] = $viewer;
-        $result = Plugin::instance()->commentService()->listByFeedId('feed_' . self::POST, $viewer, 'new', null, 50);
+        $result = Plugin::instance()->commentService()->listByFeedId('feed_' . self::POST, $viewer, $sort, null, 50);
         self::assertArrayNotHasKey('error', $result, (string) ($result['message'] ?? ''));
 
         return $result['items'];
