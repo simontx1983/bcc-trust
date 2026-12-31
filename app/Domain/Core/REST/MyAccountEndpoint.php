@@ -2,8 +2,10 @@
 /**
  * MyAccountEndpoint — handles /bcc/v1/me/account.
  *
- * Three routes for the Account sub-tab on /settings/profile (V2 Phase 2.5):
+ * The routes for the Account sub-tab on /settings/profile (V2 Phase 2.5):
  *
+ *   GET    /me/account/email     — the member's own address and whether it is
+ *                                   confirmed; a read, so nothing to confirm
  *   PATCH  /me/account/email     — request an email change (requires current
  *                                   password); the new address is held PENDING
  *                                   and an OTP is mailed to it
@@ -13,7 +15,7 @@
  *   PATCH  /me/account/password  — change password (requires current password)
  *   DELETE /me/account           — delete account (requires current password)
  *
- * Every route requires the user's current password as a write-amplification
+ * Every change requires the user's current password as a write-amplification
  * gate, or (F-253) a fresh signature from one of their verified wallets over
  * a purpose-bound challenge (AccountCredentialCheck) - wallet-only members
  * never had a password. We do NOT rely on a session-elevation flag — every sensitive
@@ -86,6 +88,16 @@ final class MyAccountEndpoint
             self::ROUTE_NAMESPACE,
             '/me/account/email',
             [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [$instance, 'getEmail'],
+                'permission_callback' => '__return_true',
+            ]
+        );
+
+        register_rest_route(
+            self::ROUTE_NAMESPACE,
+            '/me/account/email',
+            [
                 'methods'             => WP_REST_Server::EDITABLE,
                 'callback'            => [$instance, 'patchEmail'],
                 'permission_callback' => '__return_true',
@@ -126,6 +138,40 @@ final class MyAccountEndpoint
     // ──────────────────────────────────────────────────────────────────
     // Email
     // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * The signed-in member's own address and whether it is confirmed. The
+     * request picks nobody: there is no parameter. What can't be read is a
+     * 503, never "no email".
+     *
+     * @param WP_REST_Request<array<string, mixed>> $request
+     */
+    public function getEmail(WP_REST_Request $request): WP_REST_Response
+    {
+        unset($request);
+
+        $userId = get_current_user_id();
+        if ($userId <= 0) {
+            return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
+        }
+        // A suspended administrator is refused like every other member.
+        $suspended = \BCC\Core\Permissions\Permissions::suspensionState($userId, false);
+        if ($suspended === true) {
+            return ApiResponse::error('bcc_forbidden', 'Your account is suspended.', 403, ['reason_code' => 'account_suspended']);
+        }
+        if (!\BCC\Core\Security\Throttle::allow('account_email_read:' . $userId, 30, 60)) {
+            return ApiResponse::error('bcc_rate_limited', 'Too many requests.', 429);
+        }
+
+        $own = $suspended === null ? null : AccountRecoveryService::ownEmail($userId);
+        if ($own === null) {
+            return ApiResponse::error('bcc_unavailable', 'We couldn\'t read your email address just now. Please try again.', 503);
+        }
+
+        $resp = ApiResponse::ok($own);
+        $resp->header('Cache-Control', 'no-store');
+        return $resp;
+    }
 
     /**
      * @param WP_REST_Request<array<string, mixed>> $request
@@ -268,10 +314,10 @@ final class MyAccountEndpoint
         // ERR_REVOKED. (Same order and reason as patchPassword.) The fresh
         // token CONTINUES this session (F-253): read when it began before
         // the revoke invalidates the presented token.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         \BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId);
         $handle     = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         // Account-state mutation — log after the write commits.
         AuditLogger::log('account_email_changed', $userId, [], 'user', $userId);
@@ -289,8 +335,8 @@ final class MyAccountEndpoint
         $resp = ApiResponse::ok([
             'ok'         => true,
             'email'      => $newEmail,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');
@@ -379,7 +425,7 @@ final class MyAccountEndpoint
         // The new token is returned below so the caller's own session stays
         // alive. [audit H-2] It CONTINUES this session (F-253): read when it
         // began before the revoke.
-        $sessionStart = \BCC\Trust\Core\Support\JwtToken::presentedSessionStartedAt($userId);
+        $session = \BCC\Trust\Core\Support\JwtToken::presentedSession($userId);
         if (\BCC\Trust\Core\Support\JwtToken::revokeAllForUser($userId) === null) {
             return \BCC\Trust\Core\Support\BearerAuth::unavailableResponse(self::PASSWORD_UNAVAILABLE_MESSAGE);
         }
@@ -391,7 +437,7 @@ final class MyAccountEndpoint
         wp_set_password($newPassword, $userId);
 
         $handle    = (string) get_user_meta($userId, \BCC\Trust\Core\Services\HandleService::META_HANDLE, true);
-        $freshToken = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $sessionStart);
+        $fresh = \BCC\Trust\Core\Support\JwtToken::encodeContinuation($userId, $handle, $session);
 
         // A rotation cuts off every other token, so it must also cut off
         // every device's push subscription — including the caller's own,
@@ -407,8 +453,8 @@ final class MyAccountEndpoint
 
         $resp = ApiResponse::ok([
             'ok'         => true,
-            'token'      => $freshToken,
-            'expires_in' => \BCC\Trust\Core\Support\JwtToken::TTL_SECONDS,
+            'token'      => $fresh['token'],
+            'expires_in' => $fresh['expires_in'],
             'token_type' => 'Bearer',
         ]);
         $resp->header('Cache-Control', 'no-store');

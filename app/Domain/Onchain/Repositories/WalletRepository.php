@@ -546,6 +546,36 @@ final class WalletRepository
     }
 
     /**
+     * getById() for a caller that must tell "no such wallet" (null) from "could
+     * not read".
+     *
+     * @return WalletWithChain|null
+     * @throws RepositoryReadFailure
+     */
+    public static function getByIdOrThrow(int $walletLinkId): ?object
+    {
+        global $wpdb;
+        $table  = self::table();
+        $chains = ChainRepository::table();
+
+        /** @var WalletWithChain|null */
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT w.id, w.user_id, w.post_id, w.wallet_address, w.chain_id, w.wallet_type,
+                        w.label, w.verified_at, w.is_primary, w.created_at,
+                        c.slug AS chain_slug, c.name AS chain_name, c.chain_type, c.explorer_url
+                 FROM {$table} w
+                 JOIN {$chains} c ON c.id = w.chain_id
+                 WHERE w.id = %d
+                 LIMIT 1",
+                $walletLinkId
+            ),
+            __FUNCTION__,
+            true
+        );
+    }
+
+    /**
      * Find wallet link ID by user, chain, and address. Used by unlink flows.
      */
     public static function findIdByUserChainAddress(int $userId, int $chainId, string $walletAddress): int
@@ -557,6 +587,47 @@ final class WalletRepository
             "SELECT id FROM {$table} WHERE user_id = %d AND chain_id = %d AND wallet_address = %s LIMIT 1",
             $userId, $chainId, $walletAddress
         ));
+    }
+
+    /**
+     * Is this wallet still linked to the member, and verified? Asked inside
+     * the transaction that is about to write a claim on it.
+     *
+     * The read LOCKS the link row until that transaction ends, so a removal
+     * of the wallet waits for the claim. The removal's clean-up runs after
+     * it and then finds the claim. A removal that came first is seen here.
+     *
+     * Ask this BEFORE locking any claim row: link row first, claim rows
+     * second, on every path.
+     *
+     * LOCK IN SHARE MODE, not FOR SHARE: production runs MariaDB, which does
+     * not know the latter.
+     *
+     * @throws RepositoryReadFailure
+     * @throws \LogicException when called outside a TransactionManager run
+     */
+    public static function lockVerifiedLinkOrThrow(int $userId, int $chainId, string $walletAddress): bool
+    {
+        if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
+            throw new \LogicException('WalletRepository::lockVerifiedLinkOrThrow() must run inside a TransactionManager transaction');
+        }
+
+        global $wpdb;
+        $table = self::table();
+
+        return self::runReadRow(
+            (string) $wpdb->prepare(
+                "SELECT id FROM {$table}
+                  WHERE user_id = %d AND chain_id = %d AND wallet_address = %s AND verified_at IS NOT NULL
+                  LIMIT 1
+                  LOCK IN SHARE MODE",
+                $userId,
+                $chainId,
+                $walletAddress
+            ),
+            __FUNCTION__,
+            true
+        ) !== null;
     }
 
     /**

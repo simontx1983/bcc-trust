@@ -207,8 +207,8 @@ final class UserFollowsService
      * and only the aggregate the member hid is withheld. `has_more` is
      * computed from the real total by the caller and is unaffected.
      *
-     * The one rule for every list of a member's followers: a page's watchers
-     * ({@see CardWatchersService}) are its owner's followers and ask here too.
+     * The one rule for both numbers an owner can hide with this setting: their
+     * followers, and the watchers of a page they run ({@see CardWatchersService}).
      *
      * @param self::RELATION_* $relation
      */

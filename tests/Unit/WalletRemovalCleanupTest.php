@@ -25,6 +25,10 @@ final class WalletRemovalCleanupTest extends TestCase
     private const LINK   = 501;
     private const POINTS = [77];
 
+    /** The clock around the last attempt. */
+    private static int $before = 0;
+    private static int $after  = 0;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -38,19 +42,34 @@ final class WalletRemovalCleanupTest extends TestCase
     private static function attempt(int $attempt = 0): void
     {
         \CleanupWorld::$steps = [];
+        self::$before = time();
         WalletRemovalCleanup::run(self::MEMBER, self::LINK, self::POINTS, $attempt);
+        self::$after = time();
     }
 
-    /** The waiting attempts, and how many seconds from now. @return array<int, int> */
+    /** The waiting attempts, and the moment each is stored for. @return array<int, int> */
     private static function waiting(): array
     {
         $out = [];
         foreach (\CleanupWorld::$jobs as $key => $at) {
             self::assertStringStartsWith('bcc_wallet_removal_cleanup [7,501,[77],', $key);
-            $out[(int) rtrim(substr($key, strrpos($key, ',') + 1), ']')] = $at - time();
+            $out[(int) rtrim(substr($key, strrpos($key, ',') + 1), ']')] = $at;
         }
 
         return $out;
+    }
+
+    /**
+     * Only this attempt waits, $seconds after the job ran. The job reads the
+     * clock itself, so its moment lies between the two readings around it:
+     * exact within one second, and still right when a second passes there.
+     */
+    private static function assertWaits(int $attempt, int $seconds): void
+    {
+        $waiting = self::waiting();
+        self::assertSame([$attempt], array_keys($waiting));
+        self::assertGreaterThanOrEqual(self::$before + $seconds, $waiting[$attempt], 'too early');
+        self::assertLessThanOrEqual(self::$after + $seconds, $waiting[$attempt], 'too late');
     }
 
     // ── storing it ──────────────────────────────────────────────────────
@@ -105,7 +124,7 @@ final class WalletRemovalCleanupTest extends TestCase
         \CleanupWorld::$$how = [$step];
         self::attempt();
 
-        self::assertSame([1 => 60], self::waiting());
+        self::assertWaits(1, 60);
         self::assertContains('link', \CleanupWorld::$steps);
         self::assertContains('points:77:7', \CleanupWorld::$steps, 'the other steps still ran');
         self::assertContains('account', \CleanupWorld::$steps);
@@ -122,12 +141,31 @@ final class WalletRemovalCleanupTest extends TestCase
     {
         \CleanupWorld::$bonus = 'failed';
         self::attempt();
-        self::assertSame([1 => 60], self::waiting());
+        self::assertWaits(1, 60);
 
         \CleanupWorld::$jobs  = [];
         \CleanupWorld::$bonus = 'queued';
         self::attempt();
         self::assertSame([], self::waiting(), 'the retry queue has it');
+    }
+
+    /** Nothing comes back for it then, so it has to be in the log. */
+    public function testANextAttemptThatWasNotStoredIsReported(): void
+    {
+        \CleanupWorld::$left = ['data-read-back'];
+        self::attempt();
+        self::assertSame([], \CleanupWorld::$errors, 'control: stored, so it is not the end');
+
+        \CleanupWorld::$jobs       = [];
+        \CleanupWorld::$refuseJobs = true;
+        self::attempt();
+        self::assertCount(1, \CleanupWorld::$errors);
+
+        // All gone in this round: nothing had to come back.
+        \CleanupWorld::$left   = [];
+        \CleanupWorld::$errors = [];
+        self::attempt();
+        self::assertSame([], \CleanupWorld::$errors);
     }
 
     // ── when it stops ───────────────────────────────────────────────────
@@ -138,14 +176,14 @@ final class WalletRemovalCleanupTest extends TestCase
         foreach ([60, 300, 1800, 21600, 86400] as $attempt => $seconds) {
             \CleanupWorld::$jobs = [];
             self::attempt($attempt);
-            self::assertSame([$attempt + 1 => $seconds], self::waiting());
+            self::assertWaits($attempt + 1, $seconds);
             self::assertSame([], \CleanupWorld::$errors);
         }
 
         \CleanupWorld::$jobs = [];
         self::attempt(5);
         self::assertSame([], self::waiting());
-        self::assertSame(['[bcc-onchain] wallet removal clean-up gave up, something is left'], \CleanupWorld::$errors);
+        self::assertSame(['[bcc-onchain] wallet removal clean-up ends here, something is left'], \CleanupWorld::$errors);
     }
 
     /** The job can run before the wallet is gone, or the removal was refused after it was stored. */
@@ -172,7 +210,7 @@ final class WalletRemovalCleanupTest extends TestCase
         self::attempt();
 
         self::assertSame(['stored', 'link'], \CleanupWorld::$steps);
-        self::assertSame([1 => 60], self::waiting());
+        self::assertWaits(1, 60);
     }
 
     // ── the member ──────────────────────────────────────────────────────

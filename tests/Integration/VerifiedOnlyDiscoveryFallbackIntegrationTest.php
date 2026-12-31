@@ -152,7 +152,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
 
     /**
      * The row shape callers read is intact — including `follower_count`,
-     * whose subqueries over the follow rows only run in the main
+     * whose subqueries over the watch rows only run in the main
      * statement. A fix that repaired the COUNT alone would pass every case
      * above and still fail here.
      */
@@ -177,7 +177,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
         self::assertSame(self::PAGE_OWNED, (int) $row->ID);
         self::assertSame('Owned By Verified', $row->post_title);
         self::assertSame(self::PLAIN, (int) $row->post_author);
-        self::assertSame(2, (int) $row->follower_count, 'the live follows of the page\'s author');
+        self::assertSame(2, (int) $row->follower_count, 'the page\'s own watchers');
         foreach (['trust_score', 'reputation_tier', 'endorsements', 'unique_voters'] as $field) {
             self::assertObjectHasProperty($field, $row);
         }
@@ -556,17 +556,22 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
             'owner meta fixture: ' . $wpdb->last_error
         );
 
-        // Feeds follower_count in the main statement: two follow the author, one stopped.
-        foreach ([[901, 1], [902, 1], [903, 0]] as [$by, $follow]) {
+        // Feeds follower_count in the main statement: two watch the page. A
+        // follow of its author is not a watch of it.
+        foreach ([901, 902] as $by) {
             self::assertNotFalse(
-                $wpdb->insert($wpdb->prefix . 'peepso_user_followers', [
-                    'uf_passive_user_id' => self::PLAIN,
-                    'uf_active_user_id'  => $by,
-                    'uf_follow'          => $follow,
-                ]),
-                'follow fixture: ' . $wpdb->last_error
+                $wpdb->insert(TableRegistry::pageFollows(), ['user_id' => $by, 'page_id' => self::PAGE_OWNED, 'card_kind' => 'validator']),
+                'watch fixture: ' . $wpdb->last_error
             );
         }
+        self::assertNotFalse(
+            $wpdb->insert($wpdb->prefix . 'peepso_user_followers', [
+                'uf_passive_user_id' => self::PLAIN,
+                'uf_active_user_id'  => 903,
+                'uf_follow'          => 1,
+            ]),
+            'follow fixture: ' . $wpdb->last_error
+        );
 
         self::assertSame(
             3,
@@ -591,6 +596,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
         $wpdb->query('DELETE FROM `' . TableRegistry::userInfo() . '` WHERE user_id IN (' . self::VERIFIED . ', ' . self::PLAIN . ')');
         $wpdb->query("DELETE FROM {$wpdb->usermeta} WHERE user_id IN (" . self::VERIFIED . ', ' . self::PLAIN . ')');
         $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_user_followers WHERE uf_passive_user_id IN (" . self::VERIFIED . ', ' . self::PLAIN . ')');
+        $wpdb->query('DELETE FROM `' . TableRegistry::pageFollows() . '` WHERE page_id = ' . self::PAGE_OWNED);
     }
 
     /**
