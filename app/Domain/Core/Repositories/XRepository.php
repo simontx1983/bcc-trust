@@ -162,7 +162,8 @@ class XRepository {
      * Persist a refreshed OAuth token set (from XOAuthService::refreshAccessToken).
      * UPDATE-only — the connection row already exists. refresh_token is
      * rewritten only when X returns a rotated one; token_expires_at only when
-     * an `expires_in` is present.
+     * an `expires_in` is present. Only an active connection takes tokens: the
+     * member may have disconnected while X was being asked.
      */
     public function updateTokens(int $userId, string $accessToken, ?string $refreshToken, ?int $expiresIn): void {
 
@@ -180,7 +181,13 @@ class XRepository {
             $formats[]                = '%s';
         }
 
-        $wpdb->update($this->table, $data, ['user_id' => $userId, 'type' => 'x'], $formats, ['%d', '%s']);
+        $wpdb->update(
+            $this->table,
+            $data,
+            ['user_id' => $userId, 'type' => 'x', 'status' => 'active'],
+            $formats,
+            ['%d', '%s', '%s']
+        );
     }
 
     /*
@@ -338,6 +345,10 @@ class XRepository {
     */
 
     /**
+     * The row stays, as 'revoked' and with the account's id only: the id is
+     * what tells who had this account before (see OAuthIdentity::bindLink()).
+     * The tokens and everything X told us about the person go.
+     *
      * @throws RepositoryException on database failure
      */
     public function disconnect(int $userId): void {
@@ -347,13 +358,18 @@ class XRepository {
         $result = $wpdb->update(
             $this->table,
             [
-                'status'          => 'revoked',
-                'access_token'    => null,
-                'trust_boost'     => 0,
-                'fraud_reduction' => 0,
+                'status'            => 'revoked',
+                'access_token'      => null,
+                'refresh_token'     => null,
+                'token_expires_at'  => null,
+                'provider_username' => null,
+                'provider_avatar'   => null,
+                'meta'              => null,
+                'trust_boost'       => 0,
+                'fraud_reduction'   => 0,
             ],
             ['user_id' => $userId, 'type' => 'x'],
-            ['%s', '%s', '%f', '%d'],
+            ['%s', '%s', '%s', '%s', '%s', '%s', '%s', '%f', '%d'],
             ['%d', '%s']
         );
 
