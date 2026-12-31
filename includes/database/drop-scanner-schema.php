@@ -7,10 +7,10 @@
  * (S1–S8, S9a) was a pure code revert.
  *
  * ── A FRESH, VERIFIED BACKUP IS REQUIRED IMMEDIATELY BEFORE EXECUTION ───
- * `docs/scanner-schema-drop-runbook.md` is the procedure. The rehearsal
- * recorded there PROVES the restore path works; it is NOT a backup of the
- * data this migration will destroy, and it does not substitute for one. Take
- * a new artefact, verify its digests against live, then deploy.
+ * Take it with `scripts/scanner-schema-backup.php`, restore it into a
+ * throwaway database, compare its digests with the live tables, then set the
+ * option `bcc_trust_allow_drop_scanner_schema`. Without it nothing is dropped.
+ * `docs/scanner-schema-drop-runbook.md` says how to restore it.
  *
  * ── WHAT IT DROPS, EXPLICITLY AND NOTHING ELSE ──────────────────────────
  * Tables: wp_bcc_cosmwasm_code_families, wp_bcc_cosmwasm_contracts,
