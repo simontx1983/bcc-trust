@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
  * Written only inside ValidatorRelationshipLocks, under the lock every
  * owner change takes, so a claim is wholly before or wholly after a hold.
  *
- * @phpstan-type ClaimHold array{id: int, page_id: int, validator_id: int, claim_key: string, owner_key: string|null, source: string, named_address: string, note: string, set_by: int, set_at: string, last_try_at: string|null, last_try_by: int|null}
+ * @phpstan-type ClaimHold array{id: int, page_id: int, validator_id: int, claim_key: string, owner_key: string|null, source: string, named_address: string, note: string, owner_yes: string, set_by: int, set_at: string, last_try_at: string|null, last_try_by: int|null}
  */
 final class ClaimHoldRepository
 {
@@ -28,7 +28,7 @@ final class ClaimHoldRepository
     /** More than this at once is refused as unreadable, never cut off. */
     public const MAX_ACTIVE = 500;
 
-    private const COLUMNS = 'id, page_id, validator_id, claim_key, owner_key, source, named_address, note,
+    private const COLUMNS = 'id, page_id, validator_id, claim_key, owner_key, source, named_address, note, owner_yes,
                              set_by, set_at, last_try_at, last_try_by';
 
     /** @var list<ClaimHold>|null this request's holds, for a list of cards */
@@ -158,6 +158,7 @@ final class ClaimHoldRepository
             'source'        => $text('source'),
             'named_address' => $text('named_address'),
             'note'          => $text('note'),
+            'owner_yes'     => $text('owner_yes'),
             'set_by'        => (int) $text('set_by'),
             'set_at'        => $text('set_at'),
             'last_try_at'   => $maybe('last_try_at'),

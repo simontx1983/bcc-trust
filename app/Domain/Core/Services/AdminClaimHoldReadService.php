@@ -10,7 +10,6 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ClaimHolds;
 use BCC\Trust\Onchain\Services\ClaimHoldService;
-use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
 use BCC\Trust\Onchain\Services\ValidatorRelationshipService;
 
 if (!defined('ABSPATH')) {
@@ -38,10 +37,10 @@ final class AdminClaimHoldReadService
         if ($validator === null) {
             return null;
         }
-        $key    = ClaimHoldService::keyOf($validator);
-        $holds  = Holds::readActive();
-        $onPage = ClaimHoldService::onPage($holds, $pageId, $key);
-        $hold   = ClaimHolds::covering($holds, $key);
+        $key     = ClaimHoldService::keyOf($validator);
+        $holds   = Holds::readActive();
+        $forLink = ClaimHoldService::forLink($holds, $key, $validator->chain_type);
+        $hold    = ClaimHolds::covering($holds, $key);
 
         $bindings = AdminValidatorRepository::bindings();
         $pages    = $key === null ? [] : ClaimHoldService::pagesWithKey($key, $bindings);
@@ -49,12 +48,8 @@ final class AdminClaimHoldReadService
             [$pageId, ...array_map(static fn (array $page): int => (int) $page['page_id'], $pages)]
         )));
 
-        $ownerKeyChain = in_array(strtolower(trim($validator->chain_type)), ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, true);
-        $elsewhere     = array_diff(
-            array_column(array_filter($holds, static fn (array $one): bool => $one['owner_key'] !== null), 'id'),
-            array_column($onPage, 'id')
-        );
-        $sameKey = [];
+        $ownerKeyChain = ClaimHoldService::hasOwnerKeys($validator->chain_type);
+        $sameKey       = [];
         foreach ($pages as $page) {
             if ((int) $page['page_id'] !== $pageId) {
                 $sameKey[] = self::page($page) + [
@@ -73,9 +68,11 @@ final class AdminClaimHoldReadService
             'claimed_with_wallet'      => self::ownerKind($owners[$pageId] ?? []) === 'wallet',
             'hold'                     => $hold === null ? null : self::items([$hold], $bindings)[0],
             'same_key'                 => $sameKey,
-            'hold_needs_yes'           => ClaimHoldService::holdNeedsYes($pages, $owners, $staffId),
-            'link_needs_yes'           => ClaimHoldService::linkNeedsYes($onPage, $staffId),
-            'owner_key_hold_elsewhere' => $ownerKeyChain && $elsewhere !== [],
+            'hold_needs_yes'           => ClaimHoldService::holdNeedsYes($pages, $staffId),
+            'owner_key_needs_yes'      => $ownerKeyChain && $key !== null
+                && ClaimHoldService::holdNeedsYes(ClaimHoldService::pagesForHold($key, true, $bindings), $staffId),
+            'link_needs_yes'           => ClaimHoldService::linkNeedsYes($forLink, $staffId),
+            'owner_key_hold_elsewhere' => $forLink['elsewhere'] !== [],
         ];
     }
 
@@ -119,6 +116,7 @@ final class AdminClaimHoldReadService
             'source_host'   => (string) parse_url($hold['source'], PHP_URL_HOST),
             'named_address' => $hold['named_address'],
             'note'          => $hold['note'],
+            'owner_yes'     => $hold['owner_yes'],
             'last_try'      => $hold['last_try_at'] === null ? null : [
                 'at'   => AdminValidatorReadService::iso($hold['last_try_at']),
                 'user' => $users[(int) $hold['last_try_by']] ?? null,

@@ -22,7 +22,7 @@ if (!defined('ABSPATH')) {
  */
 final class ClaimHolds
 {
-    /** One log row per member, page and day, and at most this many a day on one page. */
+    /** One log row per member, hold, page and day, and at most this many a day on one page. */
     private const TRIES_PER_DAY = 10;
 
     /**
@@ -98,7 +98,7 @@ final class ClaimHolds
     {
         try {
             $today = Log::claimHoldTries($pageId, gmdate('Y-m-d H:i:s', time() - 86400), self::TRIES_PER_DAY);
-            if (count($today) >= self::TRIES_PER_DAY || in_array($userId, array_column($today, 'user_id'), true)) {
+            if (count($today) >= self::TRIES_PER_DAY || in_array(['user_id' => $userId, 'hold_id' => $hold['id']], $today, true)) {
                 return;
             }
             $written = RelationshipLogWriter::appendStandalone([

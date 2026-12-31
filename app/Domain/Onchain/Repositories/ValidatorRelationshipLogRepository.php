@@ -275,19 +275,19 @@ final class ValidatorRelationshipLogRepository
 
     /**
      * The members refused on this page because of a claiming hold, newest
-     * first: since $sinceUtc, or ever.
+     * first, since $sinceUtc.
      *
      * @return list<array{user_id: int, hold_id: int}>
      * @throws RepositoryReadFailure
      */
-    public static function claimHoldTries(int $pageId, ?string $sinceUtc, int $limit): array
+    public static function claimHoldTries(int $pageId, string $sinceUtc, int $limit): array
     {
         global $wpdb;
-        $since = $sinceUtc === null ? '' : $wpdb->prepare(' AND created_at >= %s', $sinceUtc);
         $rows  = self::runRead($wpdb->prepare(
-            'SELECT subject_user_id, payload FROM ' . self::table() . " WHERE page_id = %d AND action = %s {$since} ORDER BY seq DESC LIMIT %d",
+            'SELECT subject_user_id, payload FROM ' . self::table() . " WHERE page_id = %d AND action = %s AND created_at >= %s ORDER BY seq DESC LIMIT %d",
             $pageId,
             self::CLAIM_HOLD_TRY,
+            $sinceUtc,
             self::bounded($limit)
         ), __FUNCTION__, true);
         $tries = [];

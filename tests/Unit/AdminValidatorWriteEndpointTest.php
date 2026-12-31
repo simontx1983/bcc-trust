@@ -128,6 +128,17 @@ final class AdminValidatorWriteEndpointTest extends TestCase
         self::assertCount(1, $GLOBALS['validator_write']['writes']);
     }
 
+    /** Only while a claiming hold matters is an email due, and then the answer says whether it went out. */
+    public function testLinkSaysWhetherTheHoldMailWentOut(): void
+    {
+        $data = fn (): array => (new AdminValidatorWriteEndpoint())->link($this->request($this->body()))->get_data()['data'];
+        self::assertArrayNotHasKey('mail_sent', $data());
+        foreach ([true, false] as $sent) {
+            $GLOBALS['validator_write']['write_result'] = ['ok' => true, 'link_id' => 88, 'mail_sent' => $sent];
+            self::assertSame($sent, $data()['mail_sent']);
+        }
+    }
+
     public function testRevokeAndCancelBindToCurrentOwnerAndClaim(): void
     {
         $endpoint = new AdminValidatorWriteEndpoint();

@@ -222,10 +222,12 @@ final class AdminValidatorWriteEndpoint
                 return $bindingError;
             }
             $savedLinkId = null;
+            $mail = [];
             if ($action === 'link_owner' && is_string($type) && is_string($ref) && is_string($note) && is_string($yes)) {
                 $result = ValidatorRelationshipService::linkOwnerByStaff(get_current_user_id(), $pageId, $target, $type, $note, $ref, $stepId, $code, trim($yes));
                 if ($result['ok']) {
                     $savedLinkId = $result['link_id'];
+                    $mail = array_intersect_key($result, ['mail_sent' => true]);
                 }
             } elseif ($action === 'revoke_owner' && $linkId !== null && is_string($reason) && is_string($note)) {
                 $result = ValidatorRelationshipService::revokeOwnerByStaff(get_current_user_id(), $pageId, $linkId, $reason, $note, $stepId, $code);
@@ -244,7 +246,7 @@ final class AdminValidatorWriteEndpoint
                     if ($updated === null || $updatedOwner === null || $updatedOwner['link_id'] !== $savedLinkId || $updatedOwner['user_id'] !== $target) {
                         return self::savedResultUnavailable();
                     }
-                    return self::ok(['link_id' => $savedLinkId, 'owner' => $updated['owner']], 201);
+                    return self::ok(['link_id' => $savedLinkId, 'owner' => $updated['owner']] + $mail, 201);
                 } catch (\Throwable) {
                     return self::savedResultUnavailable();
                 }

@@ -290,7 +290,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         $sentence = ValidatorClaimSupport::onHold()['hint'];
         self::assertSame(['bcc_forbidden', $sentence, 'not_claimable', 'operator_unprovable'], [$error['code'], $error['message'], $error['data']['reason'], $error['data']['unclaimable_reason_code']]);
         $tries = self::log(Log::CLAIM_HOLD_TRY);
-        self::assertSame([['action' => 'claim_hold_try', 'page' => self::HUB, 'subject' => self::MEMBER, 'actor' => self::MEMBER, 'payload' => ['hold_id' => $holdId, 'validator_id' => $this->validators[self::HUB]]]], $tries, 'once a day per member and page');
+        self::assertSame([['action' => 'claim_hold_try', 'page' => self::HUB, 'subject' => self::MEMBER, 'actor' => self::MEMBER, 'payload' => ['hold_id' => $holdId, 'validator_id' => $this->validators[self::HUB]]]], $tries, 'once a day per member, page and hold');
         self::assertStringNotContainsString($address, (string) json_encode(Log::rowsAfter(0, 50)));
         self::assertSame(self::MEMBER, Holds::readActive()[0]['last_try_by']);
     }
@@ -579,23 +579,113 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         }
     }
 
-    /**
-     * On another Solana page the second person is asked for only once a claim
-     * there was refused for the held owner key; until then staff read a note.
-     */
-    public function testAnOwnerKeyHoldAsksForASecondPersonOnlyWhereTheKeyWasSeen(): void
+    /** Whose owner key it is, is not known: whoever holds one links nobody on that chain alone. */
+    public function testWhoeverHeldAnOwnerKeyNeedsAYesOnEveryPageOfThatChain(): void
+    {
+        $holdId = $this->hold(self::SOL, ['named_address' => self::OWNERKEY])['hold_id'];
+        $GLOBALS['__mails'] = [];
+
+        $state = Reads::state(self::SOL2, self::STAFF);
+        self::assertSame([null, true, true], [$state['hold'], $state['link_needs_yes'], $state['owner_key_hold_elsewhere']]);
+        self::assertSame([false, true], [Reads::state(self::SOL2, self::STAFF2)['link_needs_yes'], Reads::state(self::SOL2, self::STAFF2)['owner_key_hold_elsewhere']]);
+        self::assertSame([true, false], [Reads::state(self::SOL, self::STAFF)['link_needs_yes'], Reads::state(self::SOL, self::STAFF)['owner_key_hold_elsewhere']], 'on its own page it is the hold itself');
+        self::assertSame([false, false], [Reads::state(self::ELSE, self::STAFF)['link_needs_yes'], Reads::state(self::ELSE, self::STAFF)['owner_key_hold_elsewhere']], 'another chain has no owner keys');
+
+        self::assertSame('second_person_needed', $this->link(self::STAFF, self::SOL2, self::OTHER)['reason']);
+        self::assertSame([], $GLOBALS['__mails']);
+        $linked = $this->link(self::STAFF, self::SOL2, self::OTHER, 'Yes, in the call.');
+        self::assertSame([true, true], [$linked['ok'], $linked['mail_sent'] ?? null]);
+        $payload = self::log('owner_linked')[0]['payload'];
+        self::assertSame([[$holdId], 'Yes, in the call.'], [$payload['claim_hold_ids'], $payload['owner_yes']]);
+        self::assertStringContainsString('Another validator&#039;s owner key is on hold', $GLOBALS['__mails'][0][2]);
+        self::assertStringNotContainsString('Claiming is on hold there', $GLOBALS['__mails'][0][2]);
+    }
+
+    public function testAnotherAdministratorLinksOnThatChainWithoutAYes(): void
     {
         $this->hold(self::SOL, ['named_address' => self::OWNERKEY]);
-        $before = Reads::state(self::SOL2, self::STAFF);
-        self::assertSame([null, false, true], [$before['hold'], $before['link_needs_yes'], $before['owner_key_hold_elsewhere']]);
 
-        $this->wallet(self::MEMBER, 'ch-sol', self::OWNERKEY);
-        ValidatorRelationshipService::claimByWallet(self::MEMBER, $this->validators[self::SOL2], self::OWNERKEY, $this->chains['ch-sol'], self::SOL2, true);
-
-        $after = Reads::state(self::SOL2, self::STAFF);
-        self::assertSame([true, false], [$after['link_needs_yes'], $after['owner_key_hold_elsewhere']]);
-        self::assertSame('second_person_needed', $this->link(self::STAFF, self::SOL2, self::OTHER)['reason']);
         self::assertTrue($this->link(self::STAFF2, self::SOL2, self::OTHER)['ok']);
+    }
+
+    /** A hold without an owner key says nothing about other validators. */
+    public function testAHoldWithoutAnOwnerKeyAsksNothingElsewhere(): void
+    {
+        $this->hold(self::SOL);
+
+        self::assertFalse(Reads::state(self::SOL2, self::STAFF)['owner_key_hold_elsewhere']);
+        self::assertSame(['ok', 'link_id'], array_keys($this->link(self::STAFF, self::SOL2, self::OTHER)), 'no mail is due, so none is spoken of');
+    }
+
+    /** The other way round: linked first, then the owner key held from another page. */
+    public function testWhoeverLinkedAnOwnerOnThatChainNeedsAYesToHoldAnOwnerKey(): void
+    {
+        self::assertTrue($this->link(self::STAFF, self::SOL2, self::OTHER)['ok']);
+        $ownerKey = ['named_address' => self::OWNERKEY];
+
+        $state = Reads::state(self::SOL, self::STAFF);
+        self::assertSame([false, true], [$state['hold_needs_yes'], $state['owner_key_needs_yes']]);
+        self::assertFalse(Reads::state(self::SOL, self::STAFF2)['owner_key_needs_yes']);
+        self::assertFalse(Reads::state(self::HUB, self::STAFF)['owner_key_needs_yes'], 'another chain has no owner keys');
+
+        self::assertSame(['ok' => false, 'reason' => 'second_person_needed', 'status' => 409], $this->hold(self::SOL, $ownerKey));
+        self::assertTrue(Service::prepare(self::STAFF, self::SOL, self::fields())['ok'], 'this validator alone');
+        self::assertTrue(Service::prepare(self::STAFF2, self::SOL, self::fields($ownerKey))['ok'], 'another administrator');
+        self::assertTrue($this->hold(self::SOL, $ownerKey + ['owner_yes' => 'Yes, by message.'])['ok']);
+    }
+
+    /** An owner linked on another chain has nothing to do with an owner key. */
+    public function testAnOwnerLinkedOnAnotherChainDoesNotCount(): void
+    {
+        self::assertTrue($this->link(self::STAFF, self::HUB, self::OTHER)['ok']);
+
+        self::assertTrue($this->hold(self::SOL, ['named_address' => self::OWNERKEY])['ok']);
+    }
+
+    /** End a hold and set it again: the rule, the old record and new records all go on. */
+    public function testARefusedClaimIsNotForgottenWhenAHoldIsSetAgain(): void
+    {
+        $this->wallet(self::MEMBER, 'ch-sol', self::OWNERKEY);
+        $try   = fn () => ValidatorRelationshipService::claimByWallet(self::MEMBER, $this->validators[self::SOL2], self::OWNERKEY, $this->chains['ch-sol'], self::SOL2, true);
+        $first = $this->hold(self::SOL)['hold_id'];
+        self::assertTrue($this->end(self::SOL, $first)['ok']);
+        $second = $this->hold(self::SOL, ['named_address' => self::OWNERKEY])['hold_id'];
+        $try();
+        self::assertTrue($this->end(self::SOL, $second)['ok']);
+        $third = $this->hold(self::SOL, ['named_address' => self::OWNERKEY])['hold_id'];
+
+        self::assertSame('second_person_needed', $this->link(self::STAFF, self::SOL2, self::OTHER)['reason']);
+        $try();
+        $try();
+
+        self::assertSame([$second, $third], array_map(static fn (array $row): int => $row['payload']['hold_id'], self::log(Log::CLAIM_HOLD_TRY)), 'once for each hold');
+        self::assertSame([$third, self::MEMBER], [Holds::readActive()[0]['id'], Holds::readActive()[0]['last_try_by']]);
+    }
+
+    /** The other administrators read which owner key is held, and the yes. */
+    public function testTheMailNamesTheHeldOwnerKeyAndTheYes(): void
+    {
+        $this->hold(self::SOL, ['named_address' => self::OWNERKEY, 'owner_yes' => 'Yes, on the phone.']);
+        self::assertStringContainsString('This owner key is on hold too, for every page it could prove: ' . self::OWNERKEY, $GLOBALS['__mails'][0][2]);
+        self::assertStringContainsString('Phillip&#039;s yes: Yes, on the phone.', $GLOBALS['__mails'][0][2]);
+        self::assertSame('Yes, on the phone.', Reads::state(self::SOL, self::STAFF2)['hold']['owner_yes'] ?? null);
+
+        $GLOBALS['__mails'] = [];
+        $this->hold(self::SOL2, ['named_address' => self::NODE2]);
+        self::assertStringNotContainsString('owner key', $GLOBALS['__mails'][0][2], 'the identity is no owner key');
+        self::assertStringContainsString('Phillip&#039;s yes: not needed', $GLOBALS['__mails'][0][2]);
+    }
+
+    /** Linked while on hold and no email went out: the answer says so, and the link stands. */
+    public function testALinkWithoutAMailSaysSo(): void
+    {
+        $this->hold(self::HUB);
+        $GLOBALS['__mail_ok'] = false;
+
+        $linked = $this->link(self::STAFF2, self::HUB, self::OTHER);
+
+        self::assertSame([true, false], [$linked['ok'], $linked['mail_sent'] ?? null]);
+        self::assertSame(self::OTHER, $this->owner(self::HUB));
     }
 
     // ── what staff read ─────────────────────────────────────────────────
@@ -610,7 +700,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
             'page_id' => self::HUB, 'chain' => ['slug' => 'ch-hub', 'name' => 'Cosmos Hub'], 'operator_address' => self::address('cosmosvaloper'),
             'can_hold' => true, 'owner_key_chain' => false, 'claimed_with_wallet' => false, 'hold' => null,
             'same_key' => [['page_id' => self::OSMO, 'title' => 'Northgate on Osmosis', 'chain' => ['slug' => 'ch-osmo', 'name' => 'Osmosis'], 'operator_address' => self::address('osmovaloper'), 'owner' => 'staff']],
-            'hold_needs_yes' => false, 'link_needs_yes' => false, 'owner_key_hold_elsewhere' => false,
+            'hold_needs_yes' => false, 'owner_key_needs_yes' => false, 'link_needs_yes' => false, 'owner_key_hold_elsewhere' => false,
         ], $open);
         self::assertFalse(Reads::state(self::OSMO, self::STAFF)['claimed_with_wallet'] ?? true, 'its owner was linked by staff');
 

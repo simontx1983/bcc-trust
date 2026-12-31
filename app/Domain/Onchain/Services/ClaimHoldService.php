@@ -28,7 +28,8 @@ if (!defined('ABSPATH')) {
  *  - a hold changes no owner. An owner proven by a wallet stays;
  *  - one person can't both hold a key and link the owner by hand
  *    ({@see linkNeedsYes()}, {@see holdNeedsYes()}): another administrator,
- *    or the owner of BCC's recorded yes;
+ *    or the owner of BCC's recorded yes. A held owner key counts for every
+ *    page of its chain, because which validators it runs is not known;
  *  - every change runs under ValidatorRelationshipLocks, spends a step-up
  *    bound to exactly what was confirmed, and is written to the log.
  *
@@ -45,9 +46,6 @@ final class ClaimHoldService
     public const MAX_SOURCE  = 500;
     public const MAX_ADDRESS = 128;
     public const MAX_NOTE    = 1000;
-
-    /** Tries read to see whether a held owner key was ever used on a page. */
-    private const TRIES_READ = 100;
 
     /**
      * The key a wallet could claim this page's validator with; null when there
@@ -86,69 +84,100 @@ final class ClaimHoldService
         return array_values($pages);
     }
 
-    /**
-     * The holds that matter when an owner is linked by hand on this page: on
-     * its key, or on an owner key a claim on this very page was refused for.
-     * (Solana's owner keys of other validators are not known, so for those
-     * staff only read a note.)
-     *
-     * @param list<ClaimHold> $holds
-     * @return list<ClaimHold>
-     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
-     */
-    public static function onPage(array $holds, int $pageId, ?string $key): array
+    /** Is a validator of this chain type proven by a separate owner key (Solana)? */
+    public static function hasOwnerKeys(string $chainType): bool
     {
-        if ($holds === []) {
-            return [];
-        }
-        $tried = array_column(Log::claimHoldTries($pageId, null, self::TRIES_READ), 'hold_id');
-
-        return array_values(array_filter(
-            $holds,
-            static fn (array $hold): bool => ($key !== null && $hold['claim_key'] === $key)
-                || ($hold['owner_key'] !== null && in_array($hold['id'], $tried, true))
-        ));
+        return in_array(strtolower(trim($chainType)), ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, true);
     }
 
     /**
-     * {@see onPage()}, read afresh inside the link's own run.
+     * The holds that matter when an owner is linked by hand on a page with
+     * this key: `here` on that key, `elsewhere` with an owner key that could
+     * be this validator's too (Solana; whose key it is, is not known).
      *
-     * @return list<ClaimHold>
-     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     * @param list<ClaimHold> $holds
+     * @return array{here: list<ClaimHold>, elsewhere: list<ClaimHold>}
      */
-    public static function onPageNow(int $pageId): array
+    public static function forLink(array $holds, ?string $key, string $chainType): array
+    {
+        $found = ['here' => [], 'elsewhere' => []];
+        foreach ($holds as $hold) {
+            if ($key !== null && $hold['claim_key'] === $key) {
+                $found['here'][] = $hold;
+            } elseif ($hold['owner_key'] !== null && self::hasOwnerKeys($chainType)) {
+                $found['elsewhere'][] = $hold;
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * {@see forLink()}, read afresh inside the link's own run.
+     *
+     * @return array{here: list<ClaimHold>, elsewhere: list<ClaimHold>}
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     * @throws RelationshipRefusal when the validator can't be read
+     */
+    public static function forLinkNow(int $pageId): array
     {
         $holds = Holds::readActive();
         if ($holds === []) {
-            return [];
+            return ['here' => [], 'elsewhere' => []];
         }
-        $validator = ValidatorRepository::findFirstByPageIdStrict($pageId);
+        $validator = ValidatorRepository::findFirstByPageIdStrict($pageId)
+            ?? throw new RelationshipRefusal('transient', 503);
 
-        return self::onPage($holds, $pageId, $validator === null ? null : self::keyOf($validator));
+        return self::forLink($holds, self::keyOf($validator), $validator->chain_type);
     }
 
     /**
      * Must a second person be involved before $staffId links an owner here?
      * Yes when they set one of these holds themselves.
      *
-     * @param list<ClaimHold> $onPage {@see onPage()}
+     * @param array{here: list<ClaimHold>, elsewhere: list<ClaimHold>} $holds {@see forLink()}
      */
-    public static function linkNeedsYes(array $onPage, int $staffId): bool
+    public static function linkNeedsYes(array $holds, int $staffId): bool
     {
-        return in_array($staffId, array_column($onPage, 'set_by'), true);
+        return in_array($staffId, array_column([...$holds['here'], ...$holds['elsewhere']], 'set_by'), true);
+    }
+
+    /**
+     * The pages whose hand-linked owners matter when $key is held: every page
+     * with it, and with an owner key every page of the chains that have them.
+     *
+     * @param list<array<string, mixed>>|null $bindings the staff directory's read, when the caller has it
+     * @return list<array<string, mixed>>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public static function pagesForHold(string $key, bool $withOwnerKey, ?array $bindings = null): array
+    {
+        $bindings ??= AdminValidatorRepository::bindings();
+
+        if (!$withOwnerKey) {
+            return self::pagesWithKey($key, $bindings);
+        }
+        $pages = [];
+        foreach ($bindings as $row) {
+            if (self::hasOwnerKeys((string) $row['chain_type'])) {
+                $pages[(int) $row['page_id']] ??= $row;
+            }
+        }
+
+        return array_values($pages);
     }
 
     /**
      * Must a second person be involved before $staffId holds this key? Yes
-     * when they linked the owner of a page with it by hand, or when it is not
-     * known who did.
+     * when they linked the owner of one of these pages by hand, or when it is
+     * not known who did.
      *
-     * @param list<array<string, mixed>> $pages {@see pagesWithKey()}
-     * @param array<int, list<array{claim_id: int, user_id: int, verification_method: string}>> $owners by page
+     * @param list<array<string, mixed>> $pages {@see pagesForHold()}
      * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      */
-    public static function holdNeedsYes(array $pages, array $owners, int $staffId): bool
+    public static function holdNeedsYes(array $pages, int $staffId): bool
     {
+        $owners = ClaimRepository::ownerClaimsForPagesStrict(array_map(static fn (array $page): int => (int) $page['page_id'], $pages));
         foreach ($pages as $page) {
             foreach ($owners[(int) $page['page_id']] ?? [] as $claim) {
                 if (ValidatorRelationshipService::lockedForStaff($claim['verification_method'])) {
@@ -202,10 +231,7 @@ final class ClaimHoldService
             return $ownerKey;
         }
 
-        $pages = self::pagesWithKey($key);
-        if ($fields['owner_yes'] === ''
-            && self::holdNeedsYes($pages, ClaimRepository::ownerClaimsForPagesStrict(array_map(static fn (array $page): int => (int) $page['page_id'], $pages)), $staffId)
-        ) {
+        if ($fields['owner_yes'] === '' && self::holdNeedsYes(self::pagesForHold($key, $ownerKey !== null), $staffId)) {
             return self::refused('second_person_needed', 409);
         }
 
@@ -280,7 +306,13 @@ final class ClaimHoldService
                 'evidence_ref'    => $plan['fields']['source'],
             ])];
         }, static fn (array $done): array => self::after($done, 'admin_claim_hold_set', $pageId, $staffId)
-            + ['mail_sent' => ClaimHoldMailer::set($pageId, $staffId, $first['plan']['fields']['source'])]);
+            + ['mail_sent' => ClaimHoldMailer::set(
+                $pageId,
+                $staffId,
+                $first['plan']['fields']['source'],
+                $first['plan']['owner_key'] === null ? '' : $first['plan']['fields']['named_address'],
+                $first['plan']['fields']['owner_yes']
+            )]);
 
         if (($result['ok'] ?? false) !== true) {
             return $refusal ?? self::refused((string) ($result['reason'] ?? 'unavailable'), (int) ($result['status'] ?? 503));
@@ -401,7 +433,7 @@ final class ClaimHoldService
         if ($walletKey === null) {
             return self::refused('unreadable', 422, 'named_address');
         }
-        if (!in_array(strtolower(trim($validator->chain_type)), ValidatorClaimSupport::OWNER_KEY_CHAIN_TYPES, true)) {
+        if (!self::hasOwnerKeys($validator->chain_type)) {
             return $walletKey === $key ? null : self::refused('not_this_validator', 422, 'named_address');
         }
         if ($named === trim($validator->operator_address) || $named === trim((string) $validator->vote_account)) {

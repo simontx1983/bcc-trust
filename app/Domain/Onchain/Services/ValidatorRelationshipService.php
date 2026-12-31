@@ -87,9 +87,10 @@ final class ValidatorRelationshipService
      *
      * While a claiming hold matters here, whoever set it needs $ownerYes, the
      * recorded yes of BCC's owner ({@see ClaimHoldService::linkNeedsYes()}),
-     * and every administrator is emailed.
+     * and every administrator is emailed; mail_sent then says whether an email
+     * went out.
      *
-     * @return array{ok: true, link_id: int}|array{ok: false, reason: string, status: int}
+     * @return array{ok: true, link_id: int, mail_sent?: bool}|array{ok: false, reason: string, status: int}
      */
     public static function linkOwnerByStaff(
         int $staffId,
@@ -143,10 +144,12 @@ final class ValidatorRelationshipService
             if ($owners !== []) {
                 throw new RelationshipRefusal('owner_exists', 409);
             }
-            $holds = ClaimHoldService::onPageNow($pageId);
+            $holds = ClaimHoldService::forLinkNow($pageId);
             if ($ownerYes === '' && ClaimHoldService::linkNeedsYes($holds, $staffId)) {
                 throw new RelationshipRefusal('second_person_needed', 409);
             }
+
+            $holdIds = array_column([...$holds['here'], ...$holds['elsewhere']], 'id');
 
             // Mirrors only on pages still bound now AND locked by this run.
             $write = ClaimRepository::writeRelationshipClaim(
@@ -174,7 +177,7 @@ final class ValidatorRelationshipService
                     'validator_id'  => $validatorId,
                     'evidence_type' => $evidenceType,
                     'step_up'       => 'password+code',
-                ] + ($holds === [] ? [] : ['claim_hold_ids' => array_column($holds, 'id'), 'owner_yes' => $ownerYes]),
+                ] + ($holdIds === [] ? [] : ['claim_hold_ids' => $holdIds, 'owner_yes' => $ownerYes]),
                 'evidence_note'   => $evidenceNote,
                 'evidence_ref'    => $evidenceRef,
             ]);
@@ -185,25 +188,26 @@ final class ValidatorRelationshipService
                 'appended' => $appended,
                 'pages'    => $write['mirror_page_ids'],
                 'cleared_team' => $clearedTeams,
-                'on_hold'  => $holds !== [],
+                'on_hold'  => $holdIds === [] ? null : ($holds['here'] === [] ? 'elsewhere' : 'here'),
             ];
         }, static function (array $done) use ($staffId, $pageId, $userId, $ownerYes): array {
             self::safely('audit', static fn () => AuditLogger::log('validator_owner_linked', $pageId, ['user_id' => $userId, 'link_id' => $done['link_id']], 'page', $staffId));
             self::afterOwnerGained($userId, $done['pages']);
             self::announceTeamEnds($done['cleared_team'], 'owner_changed');
             self::changed('owner_linked', $pageId, $userId, $staffId, (int) $done['link_id']);
-            if ($done['on_hold'] === true) {
-                \BCC\Trust\Core\Services\ClaimHoldMailer::linked($pageId, $staffId, $userId, $ownerYes);
-            }
+            $mail = $done['on_hold'] === null ? [] : [
+                'mail_sent' => \BCC\Trust\Core\Services\ClaimHoldMailer::linked($pageId, $staffId, $userId, $ownerYes, $done['on_hold'] === 'here'),
+            ];
 
-            return ['ok' => true, 'link_id' => (int) $done['link_id']];
+            return ['ok' => true, 'link_id' => (int) $done['link_id']] + $mail;
         }, $lockedPages);
 
         if (($result['ok'] ?? false) !== true) {
             return self::refused((string) ($result['reason'] ?? 'unavailable'), (int) ($result['status'] ?? 503));
         }
 
-        return ['ok' => true, 'link_id' => (int) ($result['link_id'] ?? 0)];
+        return ['ok' => true, 'link_id' => (int) ($result['link_id'] ?? 0)]
+            + (isset($result['mail_sent']) ? ['mail_sent' => $result['mail_sent'] === true] : []);
     }
 
     /**
