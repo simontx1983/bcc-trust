@@ -102,6 +102,13 @@ if (!class_exists('WP_REST_Response', false)) {
     }
 }
 
+if (!function_exists('current_action')) {
+    function current_action(): string|false
+    {
+        return false; // called directly, not by a hook
+    }
+}
+
 if (!function_exists('add_filter')) {
     function add_filter(string $hook, callable $callback): void
     {
