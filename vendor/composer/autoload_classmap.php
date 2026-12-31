@@ -574,6 +574,7 @@ return array(
     'BCC\\Trust\\Onchain\\Repositories\\CollectionRepository' => $baseDir . '/app/Domain/Onchain/Repositories/CollectionRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\CollectionSignalRepository' => $baseDir . '/app/Domain/Onchain/Repositories/CollectionSignalRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\DelegationRepository' => $baseDir . '/app/Domain/Onchain/Repositories/DelegationRepository.php',
+    'BCC\\Trust\\Onchain\\Repositories\\FormerAddressRepository' => $baseDir . '/app/Domain/Onchain/Repositories/FormerAddressRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\GateIdentityRepairRepository' => $baseDir . '/app/Domain/Onchain/Repositories/GateIdentityRepairRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\GatedGroupRepository' => $baseDir . '/app/Domain/Onchain/Repositories/GatedGroupRepository.php',
     'BCC\\Trust\\Onchain\\Repositories\\GuardsReadFailures' => $baseDir . '/app/Domain/Onchain/Repositories/GuardsReadFailures.php',

@@ -187,6 +187,38 @@ final class SolanaVoteRepository
     }
 
     /**
+     * Validators with a new identity address and a stored history, whose case
+     * the run of $runAt saw and an earlier one opened. Pages with an owner
+     * first; then the newest case, so that one which never comes through (it
+     * leads the staff list) doesn't hold up the others.
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public static function seenAgain(int $chainId, string $runAt, int $limit): array
+    {
+        global $wpdb;
+
+        return array_map(static fn (object $row): int => (int) ($row->id ?? 0), self::runRead((string) $wpdb->prepare(
+            'SELECT v.id
+               FROM ' . self::table() . ' s
+               JOIN ' . ValidatorRepository::table() . ' v ON v.id = s.validator_id
+              WHERE v.chain_id = %d AND s.case_kind = %s AND s.case_state = %s
+                AND s.checked_at = %s AND s.case_since < %s AND s.epoch IS NOT NULL
+              ORDER BY EXISTS (SELECT 1 FROM ' . ClaimRepository::table() . " c
+                                WHERE c.entity_type = 'validator' AND c.entity_id = v.id AND c.status = 'verified') DESC,
+                       s.case_since DESC, v.id
+              LIMIT %d",
+            $chainId,
+            SolanaRowDecision::NEW_IDENTITY,
+            SolanaRowDecision::WAITING,
+            $runAt,
+            $runAt,
+            $limit
+        ), __FUNCTION__, true));
+    }
+
+    /**
      * How many validators are in each state, and how many could not be
      * compared since before $unclearBefore.
      *

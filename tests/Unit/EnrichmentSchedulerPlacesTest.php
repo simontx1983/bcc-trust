@@ -249,5 +249,10 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         self::assertSame([9001], array_column(\EnrichmentRun::$failures, 0));
         self::assertSame([3, 1], [$result['processed'], $result['failed']]);
         self::assertSame(1, \EnrichmentRun::$heldReads);
+
+        \EnrichmentRun::$held = [];
+        \EnrichmentRun::$read = [];
+        EnrichmentScheduler::run();
+        self::assertContains('9-1', \EnrichmentRun::$read, 'the next run asks again');
     }
 }

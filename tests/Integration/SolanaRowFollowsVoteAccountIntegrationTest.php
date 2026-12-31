@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\DB\AdvisoryLock;
+use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\FormerAddressRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
@@ -37,6 +40,7 @@ use PHPUnit\Framework\TestCase;
 #[CoversClass(SolanaVoteGate::class)]
 #[CoversClass(SolanaVoteRepository::class)]
 #[CoversClass(SolanaIdentityChange::class)]
+#[CoversClass(FormerAddressRepository::class)]
 #[CoversClass(ValidatorRepository::class)]
 final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
 {
@@ -92,11 +96,13 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $validators = ValidatorRepository::table();
         $chains     = ChainRepository::table();
         $wpdb->query('DELETE FROM `' . SolanaVoteRepository::table() . '`');
+        $wpdb->query('DELETE FROM `' . FormerAddressRepository::table() . '`');
         $wpdb->query("DELETE FROM `{$validators}` WHERE chain_id IN (SELECT id FROM `{$chains}` WHERE slug = 'vote-solana')");
         $wpdb->query("DELETE FROM `{$chains}` WHERE slug = 'vote-solana'");
         $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d", self::PAGE));
         $wpdb->query('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id = 976001');
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_trust_activity` WHERE action = '" . SolanaIdentityChange::AUDIT_ACTION . "'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_trust_activity_archive` WHERE action = '" . SolanaIdentityChange::AUDIT_ACTION . "'");
         delete_option(SolanaVoteGate::BRAKE_OPTION);
         delete_option(SolanaVoteGate::UNREADABLE_OPTION);
         delete_option(ValidatorIndexCleanRuns::OPTION);
@@ -187,8 +193,9 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
      * What the index run does with a list.
      *
      * @param list<array<string, mixed>> $list
+     * @return bool did the gate brake?
      */
-    private function run_(array $list, bool $clean = true, bool $addNew = true): void
+    private function run_(array $list, bool $clean = true, bool $addNew = true): bool
     {
         $gate = SolanaVoteGate::pass($this->chainId, $list, $clean, $addNew, $this->now);
         ValidatorRepository::bulkUpsert($gate->validators(), 3600);
@@ -196,6 +203,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
             ValidatorIndexCleanRuns::record($this->chainId, $this->now);
         }
         $gate->settle();
+
+        return $gate->braked();
     }
 
     /** @return array{0: string, 1: string|null, 2: string, 3: float} identity, vote account, name, stake; addresses by letter */
@@ -410,7 +419,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         }
         $GLOBALS['wpdb']->query('UPDATE `' . ValidatorRepository::table() . '` SET wallet_link_id = id WHERE chain_id = ' . $this->chainId);
 
-        $this->run_($list);
+        self::assertTrue($this->run_($list));
 
         self::assertSame($this->now, get_option(SolanaVoteGate::BRAKE_OPTION)['since'] ?? null);
         self::assertSame([], $GLOBALS['__vote_reads']);
@@ -418,7 +427,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $health = SolanaVoteGate::contributeHealth([])['solana_vote_accounts'];
         self::assertSame([0, 10, 0, 0, $this->now], [$health['waiting'], $health['suspected'], $health['held'], $health['unclear'], $health['brake_since']]);
 
-        $this->run_(array_map(static fn (array $e): array => ['epoch_credits' => self::HISTORY] + $e, $list));
+        self::assertFalse($this->run_(array_map(static fn (array $e): array => ['epoch_credits' => self::HISTORY] + $e, $list)));
         self::assertNull(get_option(SolanaVoteGate::BRAKE_OPTION, null));
         foreach ($ids as $id) {
             self::assertSame([[null, null], 200.0], [self::case_($id), $this->row($id)[3]], 'nobody is left behind');
@@ -520,6 +529,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
             ['previous_identity' => self::a('J'), 'new_identity' => self::a('N'), 'vote_account' => self::a('V')],
             array_intersect_key(json_decode((string) $log[0]->meta, true), ['previous_identity' => 1, 'new_identity' => 1, 'vote_account' => 1])
         );
+        self::assertSame([[$id, 'J', 'staff']], self::former());
         self::assertSame('not_open', SolanaIdentityChange::confirm($id, self::a('N')), 'a second click finds no case');
 
         $unnamed = ['name_published' => false, 'moniker' => 'NNNNNN...NNNN'] + $this->entry('N', 'V');
@@ -705,5 +715,231 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertCount(3, $ids(true));
         self::assertNotContains($short, $ids(true));
         self::assertSame(1, SolanaVoteRepository::counts(SolanaVoteGate::unclearBefore())['unclear']);
+    }
+
+    // ── the run follows by itself ──────────────────────────────────────
+
+    /** The next run, four hours later. @param list<array<string, mixed>> $list */
+    private function laterRun(array $list, bool $clean = true): void
+    {
+        $this->now = gmdate('Y-m-d H:i:s', (int) strtotime($this->now . ' UTC') + 4 * 3600);
+        $this->run_($list, $clean);
+    }
+
+    /** @return list<array{0: int, 1: string, 2: string}> validator, former address by letter, who changed it */
+    private static function former(): array
+    {
+        return array_map(
+            static fn (object $r): array => [(int) $r->validator_id, $r->address[0], (string) $r->changed_by],
+            $GLOBALS['wpdb']->get_results('SELECT validator_id, address, changed_by FROM `' . FormerAddressRepository::table() . '` ORDER BY changed_at, validator_id')
+        );
+    }
+
+    /** ⭐ Seen in two clean runs and confirmed by both services: the address changes, the rest stays, the former one is kept. */
+    public function testTheSecondRunFollowsTheNewIdentity(): void
+    {
+        $id = $this->waiting();
+        self::assertSame('J', $this->row($id)[0], 'the first run only opens the case');
+        self::assertSame([], self::former());
+
+        $this->laterRun([$this->entry('N', 'V')]);
+
+        self::assertSame(['N', 'V', 'Stored name', 200.0], $this->row($id));
+        self::assertSame([null, null], self::case_($id));
+        self::assertSame([[$id, 'J', 'run']], self::former());
+        self::assertSame([], self::log(), 'the staff log is for what staff did');
+        self::assertSame([$id], FormerAddressRepository::validatorsOnceAt($this->chainId, self::a('J')));
+        self::assertSame([], FormerAddressRepository::validatorsOnceAt($this->chainId + 1, self::a('J')));
+
+        // And back again: its own former address is no obstacle.
+        self::services('V', 'J', self::HISTORY, self::HISTORY);
+        $this->laterRun([$this->entry('J', 'V')]);
+        $this->laterRun([$this->entry('J', 'V')]);
+        self::assertSame('J', $this->row($id)[0]);
+        self::assertSame([$id], FormerAddressRepository::validatorsOnceAt($this->chainId, self::a('N')));
+    }
+
+    /** @return array<string, array{0: string}> what is different => the open case afterwards */
+    public static function notByItself(): array
+    {
+        return [
+            'the second list is not clean'          => ['new_identity'],
+            'the brake is on'                       => ['new_identity'],
+            'no history was stored'                 => ['new_identity'],
+            'one service shows another history'     => ['new_identity'],
+            'one service names the old address'     => ['new_identity'],
+            'one service does not answer'           => ['new_identity'],
+            'another address than the first time'   => ['new_identity'],
+            'another validator once had it'         => ['new_identity'],
+            'another validator has it now'          => ['identity_taken'],
+        ];
+    }
+
+    #[DataProvider('notByItself')]
+    public function testItStaysForStaffWhen(string $case): void
+    {
+        $id    = $this->waiting($this->dataName() === 'no history was stored' ? ['none' => true] : []);
+        $list  = [$this->entry('N', 'V')];
+        $clean = true;
+        $wire  = &$GLOBALS['__vote_wire'][self::a('V')];
+        switch ($this->dataName()) {
+            case 'the second list is not clean':
+                $clean = false;
+                break;
+            case 'the brake is on':
+                foreach (str_split('ABCDEFGHKL') as $letter) {
+                    $this->stored($letter, strtolower($letter));
+                    $list[] = $this->entry($letter, strtolower($letter), self::OTHER_HISTORY);
+                }
+                break;
+            case 'no history was stored':
+                $list = [$this->entry('N', 'V', [[1129, 750, 700]])]; // nothing finished in it: still nothing to compare with
+                break;
+            case 'one service shows another history':
+                $wire[1][1] = self::OTHER_HISTORY;
+                break;
+            case 'one service names the old address':
+                $wire[1][0] = self::a('J');
+                break;
+            case 'one service does not answer':
+                $wire[0] = null;
+                break;
+            case 'another address than the first time':
+                self::services('V', 'P', self::HISTORY, self::HISTORY);
+                $list = [$this->entry('P', 'V')];
+                break;
+            case 'another validator once had it':
+                $other = $this->stored('K', 'X', page: false);
+                FormerAddressRepository::add($other, $this->chainId, self::a('N'), 'staff');
+                break;
+            case 'another validator has it now':
+                $this->stored('N', 'X', page: false);
+                break;
+        }
+
+        $this->laterRun($list, $clean);
+
+        self::assertSame(['J', 'V'], array_slice($this->row($id), 0, 2));
+        self::assertSame([$case, 'waiting'], self::case_($id));
+        self::assertNotContains([$id, 'J', 'run'], self::former());
+    }
+
+    /** Only what this run saw and an earlier one opened, with a stored history. The change asks again for itself. */
+    public function testWhoTheRunTries(): void
+    {
+        $before = gmdate('Y-m-d H:i:s', time() - 4 * 3600);
+        $case   = ['case_kind' => 'new_identity', 'case_state' => 'waiting', 'case_since' => $before, 'checked_at' => $this->now];
+        $rows   = [
+            'yes'                 => [],
+            'opened by this run'  => ['case_since' => $this->now],
+            'not seen this time'  => ['checked_at' => $before],
+            'nothing stored'      => ['vote_account' => null, 'epoch' => null, 'credits' => null],
+            'the address is taken' => ['case_kind' => 'identity_taken'],
+            'held'                => ['case_state' => 'held'],
+        ];
+        $ids = [];
+        foreach (array_keys($rows) as $i => $name) {
+            $vote = chr(ord('a') + $i);
+            $to   = chr(ord('P') + $i);
+            $ids[$name] = $this->stored(chr(ord('A') + $i), $vote, $rows[$name] + $case + ['seen_identity' => self::a($to), 'seen_vote' => self::a($vote)], false);
+            self::services($vote, $to, self::HISTORY, self::HISTORY);
+        }
+
+        self::assertSame([$ids['yes']], SolanaVoteRepository::seenAgain($this->chainId, $this->now, 50));
+        self::assertSame([], SolanaVoteRepository::seenAgain($this->chainId + 1, $this->now, 50));
+        foreach ($ids as $name => $id) {
+            self::assertSame($name === 'yes', SolanaIdentityChange::byRun($id, $this->now), $name);
+        }
+        self::assertFalse(SolanaIdentityChange::byRun($id + 1000, $this->now), 'no such validator');
+    }
+
+    /** Five in a run: a page with an owner first, then the newest case. The rest follow in the next one. */
+    public function testFiveInOneRunAndPagesWithAnOwnerFirst(): void
+    {
+        $since = static fn (int $days): string => gmdate('Y-m-d H:i:s', time() - $days * 86400);
+        $ids   = $list = [];
+        foreach (['A', 'B', 'C', 'D', 'E', 'F', 'G'] as $i => $letter) {
+            $to  = chr(ord('P') + $i);
+            $ids[$letter] = $this->stored($letter, strtolower($letter), [
+                'case_kind' => 'new_identity', 'case_state' => 'waiting', 'seen_identity' => self::a($to), 'seen_vote' => self::a(strtolower($letter)),
+                'case_since' => $since($i + 1),
+            ], false);
+            $list[] = $this->entry($to, strtolower($letter));
+            self::services(strtolower($letter), $to, self::HISTORY, self::HISTORY);
+        }
+        foreach (['G' => 'verified', 'F' => 'revoked'] as $letter => $status) {
+            $GLOBALS['wpdb']->insert(ClaimRepository::table(), ['user_id' => 976001, 'entity_type' => 'validator', 'entity_id' => $ids[$letter], 'wallet_address' => self::a('W'), 'chain_id' => $this->chainId, 'claim_role' => 'operator', 'status' => $status]);
+            self::assertSame('', $GLOBALS['wpdb']->last_error);
+        }
+
+        $this->run_($list);
+        self::assertSame(['A', 'B', 'C', 'D', 'G'], array_column(self::former(), 1));
+
+        $this->laterRun($list);
+        self::assertSame([], array_diff(['E', 'F'], array_column(self::former(), 1)));
+        self::assertCount(7, self::former());
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function ways(): array
+    {
+        return ['the staff button' => [true], 'the run' => [false]];
+    }
+
+    /** ⭐ Without its former address written down no validator gets a new one. */
+    #[DataProvider('ways')]
+    public function testWithoutTheFormerAddressNothingChanges(bool $staff): void
+    {
+        $id = $this->waiting();
+        $GLOBALS['wpdb']->failQueriesMatching = '/INSERT INTO .*onchain_former_addresses/s';
+
+        try {
+            $staff ? SolanaIdentityChange::confirm($id, self::a('N')) : $this->laterRun([$this->entry('N', 'V')]);
+            self::assertFalse($staff, 'the button says that it failed; the run goes on without it');
+        } catch (\RuntimeException) {
+            self::assertTrue($staff);
+        }
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures);
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        self::assertSame('J', $this->row($id)[0]);
+        self::assertSame(['new_identity', 'waiting'], self::case_($id));
+        self::assertSame([[], []], [self::former(), self::log()]);
+    }
+
+    /** "Nobody had this address" is only believed when the question was answered. */
+    public function testAFailedLookUpOfFormerAddressesIsNoAnswer(): void
+    {
+        $GLOBALS['wpdb']->failQueriesMatching = '/SELECT DISTINCT validator_id FROM .*onchain_former_addresses/s';
+
+        $this->expectException(RepositoryReadFailure::class);
+        FormerAddressRepository::validatorsOnceAt($this->chainId, self::a('J'));
+    }
+
+    /** What staff confirmed before the table existed is copied from the staff log, the archive included, and only once. */
+    public function testEarlierChangesAreCopiedFromTheStaffLog(): void
+    {
+        global $wpdb;
+        require_once dirname(__DIR__, 2) . '/includes/database/migration-runner.php';
+        require_once dirname(__DIR__, 2) . '/includes/database/copy-former-addresses.php';
+        $id  = $this->stored('N', 'V');
+        $new = $this->stored('M', 'X', page: false);
+        self::assertNotNull(AuditLogger::logChecked(SolanaIdentityChange::AUDIT_ACTION, $id, ['previous_identity' => self::a('J'), 'new_identity' => self::a('N'), 'vote_account' => self::a('V')], 'validator'));
+        $wpdb->query('INSERT INTO `' . TableRegistry::activityArchive() . '` (id, user_id, action, target_type, target_id, created_at, meta) VALUES (97620199, 1, \'' . SolanaIdentityChange::AUDIT_ACTION . "', 'validator', {$new}, '2026-08-01 10:00:00', '{\"previous_identity\":\"" . self::a('K') . "\"}')");
+        self::assertSame('', $wpdb->last_error);
+
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_onchain_copy_former_addresses());
+        self::assertSame(BCC_TRUST_MIGRATION_COMPLETE, bcc_onchain_copy_former_addresses());
+
+        self::assertSame([[$new, 'K', 'staff'], [$id, 'J', 'staff']], self::former());
+        self::assertSame('2026-08-01 10:00:00', $wpdb->get_var('SELECT changed_at FROM `' . FormerAddressRepository::table() . "` WHERE validator_id = {$new}"));
+        self::assertSame($this->chainId, (int) $wpdb->get_var('SELECT chain_id FROM `' . FormerAddressRepository::table() . "` WHERE validator_id = {$new}"));
+
+        foreach (['/bcc_trust_activity_archive/', '/INSERT IGNORE INTO .*onchain_former_addresses/s'] as $fails) {
+            $wpdb->failQueriesMatching = $fails;
+            self::assertSame(BCC_TRUST_MIGRATION_INCOMPLETE, bcc_onchain_copy_former_addresses(), $fails);
+            $wpdb->clearFaultInjection();
+        }
+        self::assertContains('bcc_onchain_copy_former_addresses', array_column(bcc_trust_pending_migrations(), 'callback'));
     }
 }

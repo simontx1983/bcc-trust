@@ -83,7 +83,7 @@ final class SolanaIdentityPanel
     public static function explain(?string $kind, ?string $state): string
     {
         return match ($kind) {
-            SolanaRowDecision::NEW_IDENTITY   => 'It has a new identity address. The vote account is the same.',
+            SolanaRowDecision::NEW_IDENTITY   => 'It has a new identity address. The vote account is the same. If two services confirm it, it changes by itself, usually within a day. If it is still here tomorrow, please use the button.',
             SolanaRowDecision::IDENTITY_TAKEN => 'It has a new identity address, but another validator uses that address too. ' . self::NO_BUTTON,
             SolanaRowDecision::OTHER_VOTE     => 'Its identity address now belongs to another vote account. ' . self::NO_BUTTON,
             SolanaRowDecision::NAMES_MANY     => 'Its identity address now belongs to more than one vote account. ' . self::NO_BUTTON,

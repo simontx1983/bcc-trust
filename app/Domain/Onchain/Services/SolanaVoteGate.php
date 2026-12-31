@@ -36,8 +36,15 @@ final class SolanaVoteGate
     private const ASK_PER_RUN = 10;
     private const ASK_SECONDS = 45;
 
-    private function __construct(private readonly SolanaRowDecision $decision, private readonly string $now)
-    {
+    /** Validators given their new identity address in one run, in the same seconds. */
+    private const FOLLOW_PER_RUN = 5;
+
+    private function __construct(
+        private readonly SolanaRowDecision $decision,
+        private readonly int $chainId,
+        private readonly bool $clean,
+        private readonly string $now
+    ) {
     }
 
     /**
@@ -66,7 +73,7 @@ final class SolanaVoteGate
             update_option(self::UNREADABLE_OPTION, $decision->unreadable, false);
         }
 
-        return new self($decision, $now);
+        return new self($decision, $chainId, $clean, $now);
     }
 
     /** @return list<array<string, mixed>> what may be written, by stored address */
@@ -82,8 +89,9 @@ final class SolanaVoteGate
     }
 
     /**
-     * Ask the two services about the histories this run could not settle.
-     * Only when both say the same is anything decided.
+     * Ask the two services about the histories this run could not settle, then
+     * about new identity addresses. Only when both say the same is anything
+     * decided.
      */
     public function settle(): void
     {
@@ -104,9 +112,31 @@ final class SolanaVoteGate
                 }
                 SolanaVoteRepository::save([$validatorId => $next]);
             }
+            $this->followIdentities($until);
         } catch (\Throwable $e) {
             // The list itself is written; these are asked again next run.
             \BCC\Core\Log\Logger::warning('[Onchain] Solana: open vote-account questions could not be settled this run.', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Give validators their new identity address, where nothing is left for
+     * staff to decide ({@see SolanaIdentityChange::byRun()}). Only what a clean
+     * run without the brake has just seen.
+     */
+    private function followIdentities(float $until): void
+    {
+        if (!$this->clean || $this->decision->brake) {
+            return;
+        }
+        foreach (SolanaVoteRepository::seenAgain($this->chainId, $this->now, self::FOLLOW_PER_RUN) as $validatorId) {
+            if (microtime(true) >= $until) {
+                return;
+            }
+            if (SolanaIdentityChange::byRun($validatorId, $this->now)) {
+                ValidatorPageFacts::bumpGeneration();
+                \BCC\Core\Log\Logger::info('[Onchain] Solana: a validator has its new identity address.', ['validator_id' => $validatorId]);
+            }
         }
     }
 

@@ -22,7 +22,8 @@ if (!defined('ABSPATH')) {
  *
  * ── WHICH TITLES ARE OURS TO CHANGE ─────────────────────────────────────
  * Never a claimed page's. On an unclaimed page, a title that is one of:
- *   - the operator address, in full or in a fetcher's shortened form;
+ *   - the operator address, the present or a former one, in full or in a
+ *     fetcher's shortened form;
  *   - the last title this class wrote;
  *   - the title of a page nobody has saved since it was created. The name a
  *     validator had before an earlier rename is stored nowhere, so "never
@@ -189,7 +190,7 @@ final class ValidatorPageTitleSync
     }
 
     /**
-     * @param array{page_id: int, title: string, untouched: bool, claimed: bool, moniker: string, operator_address: string, saved: string|null} $row
+     * @param array{page_id: int, title: string, untouched: bool, claimed: bool, moniker: string, operator_address: string, former_addresses: list<string>, saved: string|null} $row
      * @param SyncResult $result
      */
     private static function follow(array $row, bool $dryRun, array &$result): void
@@ -204,7 +205,10 @@ final class ValidatorPageTitleSync
         }
 
         $saved       = $row['saved'] === null ? null : self::decodeSaved($row['saved']);
-        $fromAddress = self::isAddressForm($row['title'], $row['operator_address']);
+        $fromAddress = false;
+        foreach ([$row['operator_address'], ...$row['former_addresses']] as $address) {
+            $fromAddress = $fromAddress || self::isAddressForm($row['title'], $address);
+        }
         if (!$fromAddress && !$row['untouched'] && ($saved['last'] ?? null) !== $row['title']) {
             $result['edited']++;
             return;
