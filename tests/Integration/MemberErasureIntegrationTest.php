@@ -18,6 +18,7 @@ use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -40,6 +41,8 @@ final class MemberErasureIntegrationTest extends TestCase
     /** The other side of a row about two members. No account. */
     private const OTHER = 986799;
 
+    private const WATCHED_PAGE = 100000000;
+
     private static int $counter = 5000;
 
     protected function setUp(): void
@@ -61,10 +64,8 @@ final class MemberErasureIntegrationTest extends TestCase
             'page_id' => MemberSelfPageService::selfPageId(self::OTHER), 'category_id' => 0, 'page_owner_id' => self::OTHER, 'reputation_tier' => 'neutral',
         ]);
 
-        // Only the two events of a deletion: the rest of register() is not this test's.
-        $service = (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor();
-        \add_action('delete_user', [$service, 'onUserDelete']);
-        \add_action('deleted_user', [$service, 'onUserDeleted']);
+        // The hooks as they are registered, so that one that is missing shows.
+        (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor()->register();
     }
 
     // ── one deletion, all tables ────────────────────────────────────────
@@ -84,13 +85,13 @@ final class MemberErasureIntegrationTest extends TestCase
         }
         $before = self::rowsPerTable();
         $bob    = self::rowsOf(self::BOB);
-        foreach (MemberErasureSteps::places() as [$table, $column]) {
+        foreach (self::places() as [$table, $column]) {
             self::assertGreaterThan(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column} was not filled");
         }
 
         self::assertTrue($ourCode ? MemberErasure::deleteAccount(self::ALICE) : \wp_delete_user(self::ALICE));
 
-        foreach (MemberErasureSteps::places() as [$table, $column]) {
+        foreach (self::places() as [$table, $column]) {
             self::assertSame(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column}");
         }
         self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
@@ -110,12 +111,31 @@ final class MemberErasureIntegrationTest extends TestCase
             NftHoldingsRepository::table()      => 1,
             TableRegistry::scores()         => 1, // their self-page
         ];
-        foreach (MemberErasureSteps::places() as [$table]) {
+        foreach (self::places() as [$table]) {
             $expected[$table] = ($expected[$table] ?? 0) + 1;
         }
+        $expected[TableRegistry::watchMeta()] = 2; // the details of a watch they made and of one they got
         $expected[TableRegistry::trustAttestations()]++; // cast against their profile
         ksort($expected);
         self::assertSame($expected, $lost);
+        self::assertNotNull($GLOBALS['wpdb']->get_var($GLOBALS['wpdb']->prepare(
+            'SELECT page_id FROM ' . TableRegistry::dirtyQueue() . ' WHERE page_id = %d',
+            self::WATCHED_PAGE + self::ALICE
+        )), 'the page they watched is counted again');
+    }
+
+    /**
+     * Every place a deletion empties: the steps', and the two with a hook of
+     * their own.
+     *
+     * @return list<array{0: string, 1: string}> table and column
+     */
+    private static function places(): array
+    {
+        return array_merge(MemberErasureSteps::places(), [
+            [TableRegistry::pageFollows(), 'user_id'],
+            [TableRegistry::feedback(), 'user_id'],
+        ]);
     }
 
     public function testTheirVotesStopCountingAndTheirOpenDisputesAreClosed(): void
@@ -157,6 +177,53 @@ final class MemberErasureIntegrationTest extends TestCase
 
         self::assertSame(0, self::rowCount($patterns, 'user_id', self::ALICE));
         self::assertNull((new MemberErasureRepository())->find(self::ALICE)['next_run_at'] ?? null);
+    }
+
+    /** The links refuse once: no sign-in lands in the missing account for good, and no address stays behind. */
+    public function testWalletLinksThatRefuseAreRemovedByTheJobAndTheWalletIsFree(): void
+    {
+        global $wpdb;
+        $this->fillEverything(self::ALICE);
+        $links = WalletRepository::table();
+        $link  = $wpdb->get_row($wpdb->prepare("SELECT chain_id, wallet_address FROM {$links} WHERE user_id = %d", self::ALICE));
+        self::assertIsObject($link);
+        [$chain, $address]         = [(int) $link->chain_id, (string) $link->wallet_address];
+        $wpdb->failQueriesMatching = '/^DELETE FROM `' . $links . '`/';
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertGreaterThan(0, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame('failed', (new MemberErasureRepository())->find(self::ALICE)['open_steps']['wallets'] ?? null);
+        self::assertTrue(WalletRepository::existsForOtherUser(0, $chain, $address), 'until then a sign-up is refused');
+
+        $wpdb->update(TableRegistry::memberErasures(), ['next_run_at' => gmdate('Y-m-d H:i:s', time() - 1)], ['user_id' => self::ALICE]);
+        MemberErasureJob::run();
+
+        self::assertSame(0, WalletRepository::findUserIdByAddress($chain, $address));
+        self::assertFalse(WalletRepository::existsForOtherUser(0, $chain, $address), 'the wallet can sign up again');
+        self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
+    }
+
+    /** WordPress can't remove the account: the wallet stays, and the next try finishes everything. */
+    public function testAnAccountThatStaysKeepsItsWalletAndTheNextTryDeletesIt(): void
+    {
+        global $wpdb;
+        $this->fillEverything(self::ALICE);
+        $wpdb->failQueriesMatching = '/^DELETE FROM `' . $wpdb->users . '`/';
+
+        self::assertFalse(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertSame(1, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame(1, self::rowCount(WalletRepository::table(), 'user_id', self::ALICE));
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        foreach (self::places() as [$table, $column]) {
+            self::assertSame(0, self::rowCount($table, $column, self::ALICE), "{$table}.{$column}");
+        }
+        self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
     }
 
     /** An update that fails used to be committed with the others; now nothing is, and it runs again. */
@@ -282,17 +349,24 @@ final class MemberErasureIntegrationTest extends TestCase
     /** One row of the member in every place a step empties, and what the special steps look for. */
     private function fillEverything(int $userId): void
     {
-        foreach (MemberErasureSteps::places() as [$table, $column]) {
+        foreach (self::places() as [$table, $column]) {
             $row = [$column => $userId];
             foreach ([['source_user_id', 'target_user_id'], ['reporter_id', 'reported_id']] as $pair) {
                 if (in_array($column, $pair, true)) {
                     $row[$pair[0] === $column ? $pair[1] : $pair[0]] = self::OTHER;
                 }
             }
+            if ($table === TableRegistry::pageFollows()) {
+                $row['page_id'] = self::WATCHED_PAGE + $userId;
+            }
             self::insert($table, $row);
         }
 
         global $wpdb;
+        foreach ([[$userId, self::OTHER], [self::OTHER, $userId]] as [$by, $whom]) {
+            self::insert($wpdb->prefix . 'peepso_user_followers', ['uf_active_user_id' => $by, 'uf_passive_user_id' => $whom]);
+            self::insert(TableRegistry::watchMeta(), ['follow_id' => (int) $wpdb->insert_id]);
+        }
         self::insert(NftHoldingsRepository::table(), [
             'wallet_link_id' => (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM ' . WalletRepository::table() . ' WHERE user_id = %d', $userId)),
         ]);
@@ -364,7 +438,7 @@ final class MemberErasureIntegrationTest extends TestCase
     {
         global $wpdb;
         $rows = [];
-        foreach (MemberErasureSteps::places() as [$table, $column]) {
+        foreach (self::places() as [$table, $column]) {
             $rows["{$table}.{$column}"] = json_encode($wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE `{$column}` = %d", $userId)));
         }
 
@@ -374,6 +448,7 @@ final class MemberErasureIntegrationTest extends TestCase
     private static function installMissingTables(): void
     {
         global $wpdb;
+        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
         if (!defined('DB_NAME')) {
             define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
         }
@@ -382,6 +457,9 @@ final class MemberErasureIntegrationTest extends TestCase
             $function();
         };
         foreach ([
+            [TableRegistry::pageFollows(), static fn () => WatcherTables::ensure()],
+            [$wpdb->prefix . 'peepso_user_followers', static fn () => WatcherTables::ensure()],
+            [TableRegistry::watchMeta(), static fn () => $schema('watch-meta', 'bcc_trust_create_watch_meta_table')],
             [TableRegistry::memberErasures(), static fn () => $schema('member-erasures', 'bcc_trust_create_member_erasures_table')],
             [TableRegistry::userVerifications(), static fn () => $schema('user-verifications', 'bcc_trust_create_user_verifications_table')],
             [TableRegistry::trustAttestations(), static fn () => $schema('trust-attestations', 'bcc_trust_create_trust_attestations_table')],
@@ -398,8 +476,8 @@ final class MemberErasureIntegrationTest extends TestCase
             self::assertSame($table, $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)), "{$table} must exist");
         }
         foreach (array_unique(array_merge(
-            array_column(MemberErasureSteps::places(), 0),
-            [TableRegistry::memberErasures(), TableRegistry::goneHandles(), NftHoldingsRepository::table(), TableRegistry::scores(), TableRegistry::votes(), DisputeRepository::disputes_table()]
+            array_column(self::places(), 0),
+            [$wpdb->prefix . 'peepso_user_followers', TableRegistry::watchMeta(), TableRegistry::dirtyQueue(), TableRegistry::memberErasures(), TableRegistry::goneHandles(), NftHoldingsRepository::table(), TableRegistry::scores(), TableRegistry::votes(), DisputeRepository::disputes_table()]
         )) as $table) {
             $wpdb->query("DELETE FROM `{$table}`");
         }

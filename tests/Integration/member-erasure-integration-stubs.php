@@ -9,6 +9,11 @@
 declare(strict_types=1);
 
 namespace {
+    // bcc-core's MemberFolders asks the database only through a real wpdb.
+    if (!class_exists('wpdb', false)) {
+        class_alias(\BCC\Trust\Tests\Integration\MysqliWpdb::class, 'wpdb');
+    }
+
     if (!class_exists('WP_User')) {
         final class WP_User
         {
@@ -57,14 +62,16 @@ namespace {
 
     function add_action(string $hook, callable $callback, int $priority = 10, int $args = 1): bool
     {
-        $GLOBALS['__erasure_hooks'][$hook][] = $callback;
+        $GLOBALS['__erasure_hooks'][$hook][$priority][] = $callback;
 
         return true;
     }
 
     function do_action(string $hook, mixed ...$args): void
     {
-        foreach ($GLOBALS['__erasure_hooks'][$hook] ?? [] as $callback) {
+        $byPriority = $GLOBALS['__erasure_hooks'][$hook] ?? [];
+        ksort($byPriority);
+        foreach (array_merge([], ...$byPriority) as $callback) {
             $callback(...$args);
         }
     }
