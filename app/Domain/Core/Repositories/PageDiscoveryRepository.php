@@ -629,14 +629,14 @@ final class PageDiscoveryRepository
         // no chain join is, so `$params` holds no chain-join value that would precede it.
         $all_params = array_merge($active_join_params, $params, $active_key_params, $quiet_params, $order_params, [$limit, $offset]);
 
-        // The row shape is restated here because trustedRows() takes an
+        // The row shape is restated here because QuietReads::rows() takes an
         // arbitrary SQL string and can only promise list<object>; this
         // method's @phpstan-return promises what THIS SELECT produces. Same
         // pattern as the two finders below. (The shape was equally
         // unverified before: get_results()'s stub return was just loose
         // enough that PHPStan did not object.)
         /** @var list<object{ID: int|numeric-string, post_title: string, post_date: string, post_name: string, owner_id: int|numeric-string, trust_score: float|numeric-string, reputation_tier: string, confidence_score: float|numeric-string, onchain_bonus: float|numeric-string, endorsement_count: int|numeric-string, unique_voters: int|numeric-string, follower_count: int|numeric-string, page_type: string, is_verified: int|numeric-string, last_vote_at?: string|null, ranking_score?: float|numeric-string}>|null $rows */
-        $rows = self::trustedRows($wpdb->prepare($main_sql, ...$all_params));
+        $rows = QuietReads::rows($wpdb->prepare($main_sql, ...$all_params));
 
         // ⚠ The COUNT can succeed while this fails — they are two
         // statements, and only this one carries the ORDER BY, the LIMIT and
@@ -861,14 +861,14 @@ final class PageDiscoveryRepository
 
         $all_params = array_merge($params, [$limit, $offset]);
 
-        // The row shape is restated here because trustedRows() takes an
+        // The row shape is restated here because QuietReads::rows() takes an
         // arbitrary SQL string and can only promise list<object>; this
         // method's @phpstan-return promises what THIS SELECT produces. Same
         // pattern as the two finders below. (The shape was equally
         // unverified before: get_results()'s stub return was just loose
         // enough that PHPStan did not object.)
         /** @var list<object{ID: int|numeric-string, post_title: string, post_author: int|numeric-string, post_date: string, post_name: string, trust_score: float|numeric-string, reputation_tier: string, endorsements: int|numeric-string, unique_voters: int|numeric-string, follower_count: int|numeric-string|null, is_unnamed: int|numeric-string}>|null $rows */
-        $rows = self::trustedRows($wpdb->prepare($main_sql, ...$all_params));
+        $rows = QuietReads::rows($wpdb->prepare($main_sql, ...$all_params));
 
         // ⚠ Same reasoning as the COUNT above. `get_results()` answers null
         // on failure in some wpdb paths and `[]` in others, and neither is
@@ -888,44 +888,6 @@ final class PageDiscoveryRepository
     }
 
     /**
-     * Run a SELECT and return its rows ONLY when they are this query's.
-     *
-     * ⚠⚠ `last_error` ALONE IS NOT AN EXHAUSTIVE FAILURE SIGNAL, which is
-     * the gap this closes (#590 review, Info). `get_results()` and
-     * `get_var()` call `query()` and DISCARD its return value, and
-     * `wpdb::query()` has failure paths that return **false without setting
-     * `last_error`**: the `! $this->ready` guard after a failed reconnect,
-     * and an empty result from the `query` filter. Both return BEFORE
-     * `flush()`, so `last_result` still holds the PREVIOUS query's rows —
-     * meaning the old check could not merely miss the failure, it could hand
-     * a caller an unrelated query's rows as an answer.
-     *
-     * So `query()` is called explicitly and BOTH signals are read. Adopted
-     * from bcc-core's `PeepSoHashtagRepository::trustedRows()` (#96), which
-     * is the canonical shape for this; `PeepSoBlockRepository::runProbe()`
-     * and `HiddenActivityRepository::runRead()` are the same idea.
-     *
-     * ⚠ The comparison is `=== false`, never falsy: for a SELECT `query()`
-     * returns the ROW COUNT, so a legitimate empty result returns 0.
-     *
-     * @return list<object>|null null = the read did not run
-     */
-    private static function trustedRows(string $sql): ?array
-    {
-        global $wpdb;
-
-        self::clearLastError();
-        $ok = $wpdb->query($sql);
-        if ($ok === false || self::readFailed()) {
-            return null;
-        }
-
-        $rows = $wpdb->last_result;
-
-        return is_array($rows) ? array_values($rows) : [];
-    }
-
-    /**
      * The integer a `COUNT(...) AS n` answered, or null when the read failed.
      *
      * ⚠ THE `AS n` ALIAS IS LOAD-BEARING. The count is now read out of
@@ -939,44 +901,12 @@ final class PageDiscoveryRepository
      */
     private static function trustedCount(string $sql): ?int
     {
-        $rows = self::trustedRows($sql);
+        $rows = QuietReads::rows($sql);
         if ($rows === null) {
             return null;
         }
 
         return isset($rows[0]) ? (int) ($rows[0]->n ?? 0) : 0;
-    }
-
-    /**
-     * Clear `wpdb::$last_error` so the next read's own failure is what is
-     * observed.
-     *
-     * ⚠ A STALE ERROR FROM AN EARLIER QUERY WOULD OTHERWISE READ AS THIS
-     * ONE'S. `last_error` persists until something overwrites it, so a check
-     * without a preceding clear reports whatever failed most recently
-     * anywhere in the request.
-     */
-    private static function clearLastError(): void
-    {
-        global $wpdb;
-
-        $wpdb->last_error = '';
-    }
-
-    /**
-     * Did the read just performed fail?
-     *
-     * ⚠ FACTORED OUT RATHER THAN INLINED. Written inline as
-     * `$wpdb->last_error = ''; ... if ($wpdb->last_error !== '')`, PHPStan
-     * narrows the property to the empty string at the assignment and reports
-     * the comparison as always-false — so the check reads as dead code and
-     * invites deletion. Through a method call the narrowing does not carry.
-     */
-    private static function readFailed(): bool
-    {
-        global $wpdb;
-
-        return (string) $wpdb->last_error !== '';
     }
 
     /**
@@ -1077,7 +1007,7 @@ final class PageDiscoveryRepository
         $placeholders = implode(',', array_fill(0, count($pageIds), '%d'));
 
         /** @var list<object{ID: int|numeric-string, post_title: string, post_name: string}>|null $rows */
-        $rows = self::trustedRows($wpdb->prepare(
+        $rows = QuietReads::rows($wpdb->prepare(
             "SELECT ID, post_title, post_name
                FROM {$wpdb->posts}
               WHERE ID IN ({$placeholders})
@@ -1148,7 +1078,7 @@ final class PageDiscoveryRepository
         $notSecret    = PeepSoPagePrivacy::notSecretSql('p.ID');
 
         /** @var list<object{ID: int|numeric-string}>|null $rows */
-        $rows = self::trustedRows($wpdb->prepare(
+        $rows = QuietReads::rows($wpdb->prepare(
             "SELECT p.ID
                FROM {$wpdb->posts} p
               WHERE p.ID IN ({$placeholders})
@@ -1199,7 +1129,7 @@ final class PageDiscoveryRepository
         $params[] = $chainId;
 
         /** @var list<object{post_id: numeric-string}>|null $rows */
-        $rows = self::trustedRows($wpdb->prepare(
+        $rows = QuietReads::rows($wpdb->prepare(
             "SELECT post_id
                FROM {$wpdb->postmeta}
               WHERE meta_key IN ('_bcc_gate_chain_id', '_bcc_chain_tag')

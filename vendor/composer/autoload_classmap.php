@@ -202,6 +202,7 @@ return array(
     'BCC\\Trust\\Core\\Repositories\\PublicIndexRepository' => $baseDir . '/app/Domain/Core/Repositories/PublicIndexRepository.php',
     'BCC\\Trust\\Core\\Repositories\\PushSubscriptionRepository' => $baseDir . '/app/Domain/Core/Repositories/PushSubscriptionRepository.php',
     'BCC\\Trust\\Core\\Repositories\\QuestProgressRepository' => $baseDir . '/app/Domain/Core/Repositories/QuestProgressRepository.php',
+    'BCC\\Trust\\Core\\Repositories\\QuietReads' => $baseDir . '/app/Domain/Core/Repositories/QuietReads.php',
     'BCC\\Trust\\Core\\Repositories\\RateLimitRepository' => $baseDir . '/app/Domain/Core/Repositories/RateLimitRepository.php',
     'BCC\\Trust\\Core\\Repositories\\ReadModelHealthRepository' => $baseDir . '/app/Domain/Core/Repositories/ReadModelHealthRepository.php',
     'BCC\\Trust\\Core\\Repositories\\ReputationRepository' => $baseDir . '/app/Domain/Core/Repositories/ReputationRepository.php',
