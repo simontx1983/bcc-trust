@@ -248,12 +248,12 @@ class ScoreRepository {
     }
 
     /**
-     * Atomically bump the cache generation for a page score.
+     * Bump the cache generation for a page score.
      *
-     * With persistent object cache: CacheGeneration::bump() (atomic incr,
-     * re-seeded from the clock when the key was evicted).
+     * With persistent object cache: CacheGeneration::bump() (a new number
+     * from the clock).
      * Without: INSERT ... ON DUPLICATE KEY UPDATE gen = gen + 1 in wp_options.
-     * Both paths are atomic under concurrency.
+     * Neither loses a change when two requests bump at the same moment.
      */
     private function bumpCacheGeneration(int $pageId): void
     {
@@ -336,18 +336,27 @@ class ScoreRepository {
     }
 
     /**
-     * The owner's BONUS page: their oldest owned entity page, else their
+     * The owner's FIRST page: their oldest owned entity page, else their
      * member self-page; 0 when they have no score row at all.
      *
      * The person-level on-chain bonus (signals + claims, contract §J.12) is
-     * written to this page, and the self-page carries it only while there is
-     * no entity page (BonusService::carriesOnchainBonus). It used to be
+     * on every entity page they own, and on the self-page only while there is
+     * none (BonusService::carriesOnchainBonus). This read used to be
      * `LIMIT 1` with no ORDER, which in practice returned the owner's
-     * LOWEST-SCORING row (idx_owner_scores), so a bonus write could flip the
-     * target and leave the full bonus on two pages.
+     * LOWEST-SCORING row (idx_owner_scores), so the page it named could flip.
      */
     public function getPageIdForOwner(int $userId): int {
         return $this->getOwnedPageIds($userId, 1)[0] ?? 0;
+    }
+
+    /**
+     * {@see getPageIdForOwner()} for a caller that must know the difference
+     * between "no page" (0) and "could not read".
+     *
+     * @throws RepositoryReadFailure
+     */
+    public function getPageIdForOwnerOrThrow(int $userId): int {
+        return $this->getOwnedPageIdsOrThrow($userId, 1)[0] ?? 0;
     }
 
     /**
@@ -358,6 +367,21 @@ class ScoreRepository {
      * @return list<int>
      */
     public function getOwnedPageIds(int $ownerId, int $limit): array {
+        try {
+            return $this->getOwnedPageIdsOrThrow($ownerId, $limit);
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+    }
+
+    /**
+     * {@see getOwnedPageIds()} for a caller that must know the difference
+     * between "no pages" and "could not read".
+     *
+     * @return list<int>
+     * @throws RepositoryReadFailure
+     */
+    public function getOwnedPageIdsOrThrow(int $ownerId, int $limit): array {
         if ($ownerId <= 0) {
             return [];
         }
@@ -368,17 +392,18 @@ class ScoreRepository {
         // is MemberSelfPageService::ID_BASE + user id, above every real post
         // id, so entity pages (oldest first) always come before it. DISTINCT:
         // a legacy page can hold several category rows.
-        $ids = $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT page_id
-               FROM {$this->table}
-              WHERE page_owner_id = %d
-           ORDER BY page_id ASC
-              LIMIT %d",
-            $ownerId,
-            $limit
-        ));
-
-        return array_values(array_map('intval', $ids));
+        return array_map(
+            static fn (object $row): int => (int) ($row->page_id ?? 0),
+            self::runRead((string) $wpdb->prepare(
+                "SELECT DISTINCT page_id
+                   FROM {$this->table}
+                  WHERE page_owner_id = %d
+               ORDER BY page_id ASC
+                  LIMIT %d",
+                $ownerId,
+                $limit
+            ), __FUNCTION__, true)
+        );
     }
 
     /**
@@ -981,7 +1006,7 @@ class ScoreRepository {
         $neutralScore = (float) BCC_TRUST_NEUTRAL_SCORE;
 
         // INSERT IGNORE: no-op if the row already exists (duplicate key).
-        $wpdb->query($wpdb->prepare(
+        $created = $wpdb->query($wpdb->prepare(
             "INSERT IGNORE INTO {$this->table}
                 (page_id, category_id, page_owner_id, total_score,
                  positive_score, negative_score, vote_count, unique_voters,
@@ -997,13 +1022,38 @@ class ScoreRepository {
             $now
         ));
 
-        // Row now definitely exists — fetch and return it.
-        $existing = $this->getByPageId($pageId);
-        if (!$existing) {
+        // The row exists now, so it is read from the table and never from the
+        // cache: "no row" may be stored there for up to CACHE_TTL. In share
+        // mode, so a row another request has just committed is seen as well.
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT " . self::columns() . " FROM {$this->table} WHERE page_id = %d LIMIT 1 LOCK IN SHARE MODE",
+            $pageId
+        ), __FUNCTION__, true);
+        /** @var ScoreRow|null $row */
+        $row = $rows[0] ?? null;
+        if (!$row) {
             throw new Exception('Failed to create or retrieve score for page ' . $pageId);
         }
+        if ($created) {
+            $this->invalidateCache($pageId); // no later read answers "no row"
+        }
 
-        return $existing;
+        return PageScore::fromDatabaseRow($row);
+    }
+
+    /**
+     * A page somebody owns has a score row afterwards. A page nobody owns
+     * gets none, and that is no failure.
+     */
+    public function ensureRowForOwnedPage(int $pageId): void
+    {
+        if ($this->existsForPage($pageId)) {
+            return;
+        }
+        $ownerId = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
+        if ($ownerId > 0) {
+            $this->createIfNotExists($pageId, $ownerId);
+        }
     }
 
     /**
@@ -2147,6 +2197,51 @@ class ScoreRepository {
         }
 
         return (int) $moved;
+    }
+
+    /**
+     * Do a page's score rows name somebody else than its author? A page
+     * without score rows, and one that is gone, has nothing to differ.
+     *
+     * @throws RepositoryReadFailure when it can't be read
+     */
+    public function namesAnotherThanTheAuthor(int $pageId): bool
+    {
+        global $wpdb;
+
+        return self::runReadVar((string) $wpdb->prepare(
+            "SELECT s.page_id
+               FROM {$this->table} s
+               JOIN {$wpdb->posts} p ON p.ID = s.page_id AND p.post_type = 'peepso-page'
+              WHERE s.page_id = %d AND s.page_owner_id <> p.post_author
+              LIMIT 1",
+            $pageId
+        ), __FUNCTION__, true) !== null;
+    }
+
+    /**
+     * Bring a page's score rows to whoever is its author now (0 = nobody).
+     *
+     * One statement reads the author and writes the rows, so an author who
+     * arrives meanwhile is never overwritten by an older answer.
+     *
+     * @throws RepositoryException when the UPDATE did not run
+     */
+    public function followTheAuthor(int $pageId): void
+    {
+        global $wpdb;
+
+        $moved = $wpdb->query($wpdb->prepare(
+            "UPDATE {$this->table} s
+               JOIN {$wpdb->posts} p ON p.ID = s.page_id AND p.post_type = 'peepso-page'
+                SET s.page_owner_id = p.post_author
+              WHERE s.page_id = %d AND s.page_owner_id <> p.post_author",
+            $pageId
+        ));
+        if ($moved === false) {
+            throw new RepositoryException('Score rows of page ' . $pageId . ' could not follow its author: ' . $wpdb->last_error);
+        }
+        $this->invalidateCache($pageId);
     }
 
     /**

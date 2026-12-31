@@ -16,10 +16,9 @@ declare(strict_types=1);
  *   1. PeepSo gates that helper behind tags_enable=1; BCC's mention
  *      pipeline must work regardless of PeepSo's UI toggle.
  *   2. PeepSo's filter `peepso_tags_parser` could theoretically rewrite
- *      the regex; BCC owns its parsing surface, so we pin to the
- *      known-good shape PeepSo's after_save_post handler also pins to
- *      (its own filter call lives behind `apply_filters` but the BCC
- *      validator runs upstream of that — same regex, no double-shift).
+ *      the regex; BCC owns its parsing surface.
+ *   3. It differs from PeepSo's on purpose: a name with its own brackets
+ *      is taken whole ({@see self::TOKEN_REGEX}).
  *
  * @package BCC\Trust\Core\Services\Mentions
  * @since v1.5 (Phase 1d — @-mention autocomplete)
@@ -33,7 +32,14 @@ if (!defined('ABSPATH')) {
 
 final class MentionExtractor
 {
-    public const TOKEN_REGEX = '/@peepso_user_([a-z]*\d+)(?:\(([^)]+)\))?/i';
+    /**
+     * PeepSo ends the name at the first ")". A stored name can hold a pair of
+     * brackets itself, "(Jane (CEO) Doe)", so a name whose brackets close on
+     * the same line is taken whole; any other ends as PeepSo ends it. One
+     * level of brackets: "(A ((B)) C)" is such an other name. At most 20
+     * parts, so that no text can make the match run away.
+     */
+    public const TOKEN_REGEX = '/@peepso_user_([a-z]*\d+)(?:\((?:[^()\r\n]++|\([^()\r\n]*+\)){1,20}+\)|\([^)]+\))?/i';
 
     /**
      * Extract every well-formed mention token from $content.
@@ -41,18 +47,25 @@ final class MentionExtractor
      * Range offsets are BYTE offsets into the input string — the
      * MentionOverlayService converts to UTF-16 code units before
      * emitting on the wire (frontends overlay via JS substring,
-     * which is UTF-16 code unit indexed).
+     * which is UTF-16 code unit indexed). `name_start` is where the
+     * member's number ends and the bracket with the name begins (it equals
+     * `range_end` for a token without a name).
      *
-     * @return list<array{user_id: int, range_start: int, range_end: int}>
+     * null when the text could not be searched: it may hold tokens.
+     *
+     * @return list<array{user_id: int, range_start: int, name_start: int, range_end: int}>|null
      */
-    public static function extract(string $content): array
+    public static function extract(string $content): ?array
     {
         if ($content === '') {
             return [];
         }
 
         $count = preg_match_all(self::TOKEN_REGEX, $content, $matches, PREG_OFFSET_CAPTURE);
-        if ($count === false || $count === 0) {
+        if ($count === false) {
+            return null;
+        }
+        if ($count === 0) {
             return [];
         }
 
@@ -82,6 +95,7 @@ final class MentionExtractor
             $out[] = [
                 'user_id'     => $userId,
                 'range_start' => $tokenStart,
+                'name_start'  => $idCap[$i][1] + strlen($rawId),
                 'range_end'   => $tokenStart + strlen($tokenText),
             ];
         }
@@ -99,7 +113,7 @@ final class MentionExtractor
     {
         $out  = [];
         $seen = [];
-        foreach (self::extract($content) as $m) {
+        foreach (self::extract($content) ?? [] as $m) {
             $uid = $m['user_id'];
             if (!isset($seen[$uid])) {
                 $seen[$uid] = true;

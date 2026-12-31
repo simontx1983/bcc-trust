@@ -24,6 +24,9 @@
  * downtime, because the two need opposite operator responses: one clears
  * itself, the other needs a repair run.
  *
+ * A collection row that could not be READ is refused just as firmly, but as
+ * {@see GateIdentity::unreadable()}: that one does clear itself.
+ *
  * The public reason is single and coarse (see {@see GateIdentity}); the
  * specific cause is logged for an operator, never returned to a caller.
  *
@@ -35,6 +38,7 @@ namespace BCC\Trust\Onchain\Services;
 
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Support\NftCollectionIdentifier;
 use BCC\Trust\Onchain\ValueObjects\GatedGroupConfig;
 use BCC\Trust\Onchain\ValueObjects\GateIdentity;
@@ -65,8 +69,13 @@ final class GateIdentityResolver
         //    the row, its chain id, and the chain's slug + family — all
         //    from canonical repository data. The join is INNER, so a row
         //    whose chain has vanished is absent rather than half-resolved.
-        $rows = CollectionRepository::findManyByIds([$collectionId]);
-        $row  = $rows[$collectionId] ?? null;
+        //    A read that did not run says nothing about the community, so it
+        //    is not refused as "missing" (the repository has logged it).
+        try {
+            $row = CollectionRepository::findByIdOrThrow($collectionId);
+        } catch (RepositoryReadFailure) {
+            return GateIdentity::unreadable();
+        }
         if ($row === null) {
             return self::refuse($config->groupId, 'collection_or_chain_row_missing');
         }

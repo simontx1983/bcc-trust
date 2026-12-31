@@ -59,6 +59,13 @@ namespace {
         }
     }
 
+    if (!function_exists('cache_users')) {
+        /** @param list<int> $userIds */
+        function cache_users(array $userIds): void
+        {
+        }
+    }
+
     if (!function_exists('get_current_user_id')) {
         function get_current_user_id(): int
         {
@@ -204,7 +211,10 @@ namespace BCC\Core\Feed {
              */
             public function getActivityForAuthor(int $authorId, int $viewerId, ?string $cursor, int $limit, ...$rest): array
             {
-                return self::page('getActivityForAuthor', $cursor);
+                $page          = self::page('getActivityForAuthor', $cursor);
+                $page['items'] = array_slice($page['items'], 0, $limit);
+
+                return $page;
             }
 
             /**
@@ -379,6 +389,15 @@ namespace BCC\Trust\Core\Services\Feed {
              * @param list<array<string, mixed>> $items
              * @return list<array<string, mixed>>
              */
+            public function shown(array $items, int $viewerId): array
+            {
+                return $items;
+            }
+
+            /**
+             * @param list<array<string, mixed>> $items
+             * @return list<array<string, mixed>>
+             */
             public function hydrate(array $items, int $viewerId): array
             {
                 return $items;
@@ -404,6 +423,11 @@ namespace BCC\Trust\Core\Support {
         {
             public const SECTION_BLOGS   = 'blogs';
             public const SECTION_REVIEWS = 'reviews';
+
+            /** @param list<int> $ownerIds */
+            public static function prime(array $ownerIds): void
+            {
+            }
 
             public static function hides(string $section, int $ownerId, int $viewerId): bool
             {

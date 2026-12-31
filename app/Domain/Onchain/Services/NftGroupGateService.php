@@ -114,6 +114,10 @@ final class NftGroupGateService {
         // `$config->contractAddress` is deliberately NOT used: on the eight
         // production Solana gates it holds a Magic Eden symbol.
         $identity = GateIdentityResolver::resolve($config);
+        if ($identity->isUnreadable()) {
+            // The same answer as the other failed reads above: try again.
+            return JoinResult::verifyUnavailable($config->minBalance);
+        }
         if (!$identity->isResolved()) {
             return JoinResult::identityUnresolved($config->minBalance);
         }

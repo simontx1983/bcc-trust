@@ -253,6 +253,13 @@ final class SecretPagesOnMemberListsIntegrationTest extends TestCase
 
         self::assertSame($expected, $shown);
         self::assertSame(count($pages), $data['total']);
+
+        // A page shows its own picture; a member theirs (none in this fixture).
+        $pictures = array_column($data['items'], 'avatar_url', 'page_id');
+        foreach ($expected as $pageId) {
+            $picture = MemberSelfPageService::isSelfPage($pageId) ? '' : "https://example.test/pictures/{$pageId}.jpg";
+            self::assertSame($picture, $pictures[$pageId]);
+        }
     }
 
     /**

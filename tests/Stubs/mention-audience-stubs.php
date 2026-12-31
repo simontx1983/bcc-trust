@@ -102,6 +102,13 @@ namespace {
             return false;
         }
     }
+    if (!function_exists('wp_cache_get')) {
+        /** Nothing is ever cached here. */
+        function wp_cache_get(string $key, string $group = '', bool $force = false): false
+        {
+            return false;
+        }
+    }
     if (!function_exists('wp_cache_set')) {
         /**
          * @param int|string $key

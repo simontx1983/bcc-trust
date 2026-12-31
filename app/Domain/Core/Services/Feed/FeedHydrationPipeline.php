@@ -47,15 +47,19 @@ use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\GroupAttribution;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\NoReactionsGate;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\PostReachDisclosure;
+use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReactionGrammarRegistry;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -80,6 +84,47 @@ final class FeedHydrationPipeline
         private readonly PageClaimBodyHydrator $pageClaimBodyHydrator,
         private readonly PostShortcodeRepository $postShortcodeRepo
     ) {
+    }
+
+    /**
+     * The first two stages of {@see hydrate()}, the only ones that drop a
+     * post: what is left is what a list shows, without the stages that only
+     * decorate it. For a caller that needs to know which posts are shown,
+     * not how ({@see FeedRankingService::newestVisibleModules()}).
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    public function shown(array $items, int $viewerId): array
+    {
+        // ⭐ VISIBILITY FIRST, BEFORE ANY HYDRATION STAGE.
+        //
+        // A `page_claim` post is a DATED record of a page being claimed —
+        // the activity row is written when `bcc_page_claimed` fires, so its
+        // own timestamp IS the claim time — and the 2026-11-24 rule keeps
+        // claim dates off every surface but the claimant's own.
+        // {@see PageClaimVisibility} for the rule, and for why the predicate
+        // is SHARED with the permalink's gate rather than copied.
+        //
+        // ⚠ HERE AND NOT IN hydrateBodies(), where F-89's and F-88's drops
+        // live. Two reasons, and the first is decisive: hydrateBodies() has
+        // no `$viewerId` — it takes only `$items` — so the rule simply
+        // cannot be expressed there. And it should not be: those two drops
+        // are BODY outcomes ("the row behind this post is no longer active"),
+        // while this one is a question about the READER. Keeping it at the
+        // top also means a withheld post costs none of the ten stages below.
+        //
+        // ⚠ The SHARED /feed/hot payload is hydrated at viewer 0, so no
+        // claim post enters it — and a signed-in claimant does not see their
+        // own there either. That is the cache's already-documented cost
+        // ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}'s
+        // buildHotFeed(): "a signed-in reader's own non-public posts are
+        // ABSENT from /feed/hot, because the shared payload knows no
+        // viewer"), not a new rule. Their own /feed and their own activity
+        // tab are read for them and still show it.
+        $items = self::withholdClaimPosts($items, $viewerId);
+
+        return $this->hydrateBodies($items);
     }
 
     /**
@@ -136,34 +181,7 @@ final class FeedHydrationPipeline
      */
     public function hydrate(array $items, int $viewerId): array
     {
-        // ⭐ VISIBILITY FIRST, BEFORE ANY HYDRATION STAGE.
-        //
-        // A `page_claim` post is a DATED record of a page being claimed —
-        // the activity row is written when `bcc_page_claimed` fires, so its
-        // own timestamp IS the claim time — and the 2026-11-24 rule keeps
-        // claim dates off every surface but the claimant's own.
-        // {@see PageClaimVisibility} for the rule, and for why the predicate
-        // is SHARED with the permalink's gate rather than copied.
-        //
-        // ⚠ HERE AND NOT IN hydrateBodies(), where F-89's and F-88's drops
-        // live. Two reasons, and the first is decisive: hydrateBodies() has
-        // no `$viewerId` — it takes only `$items` — so the rule simply
-        // cannot be expressed there. And it should not be: those two drops
-        // are BODY outcomes ("the row behind this post is no longer active"),
-        // while this one is a question about the READER. Keeping it at the
-        // top also means a withheld post costs none of the ten stages below.
-        //
-        // ⚠ The SHARED /feed/hot payload is hydrated at viewer 0, so no
-        // claim post enters it — and a signed-in claimant does not see their
-        // own there either. That is the cache's already-documented cost
-        // ({@see \BCC\Trust\Core\Services\Feed\FeedRankingService}'s
-        // buildHotFeed(): "a signed-in reader's own non-public posts are
-        // ABSENT from /feed/hot, because the shared payload knows no
-        // viewer"), not a new rule. Their own /feed and their own activity
-        // tab are read for them and still show it.
-        $items = self::withholdClaimPosts($items, $viewerId);
-
-        $items = $this->hydrateBodies($items);
+        $items = $this->shown($items, $viewerId);
         $items = $this->hydrateReactions($items, $viewerId);
         $items = $this->hydrateAuthorBadges($items);
         $items = $this->hydrateAuthorRanks($items);
@@ -277,9 +295,11 @@ final class FeedHydrationPipeline
      *
      *   page_context: { id, name, handle, url, label } | null
      *
-     * The key is always present, unlike `group`. The label describes the post,
-     * not the author's standing today, so it does not consult the operator
-     * authority and survives the author losing that status.
+     * The key is always present, unlike `group`. The label says who the author
+     * is, so it is there only while that is true: the author is the page's one
+     * verified operator today, and shows the pages they run (the mark that
+     * hydrateAuthorBadges() set). Otherwise null, also when that can't be
+     * read; the post itself stays.
      *
      * `name` follows the card's rule: the live moniker over the frozen post
      * title, so the label reads the same as the page it links to.
@@ -290,8 +310,9 @@ final class FeedHydrationPipeline
      * is its author's post, and its own visibility is decided upstream.
      *
      * Batched: one meta prime for the items, then one page read, one
-     * page-privacy read and one moniker read for the distinct pages. A page
-     * of unmarked posts stops after the meta prime.
+     * page-privacy read, one operator read and one moniker read for the
+     * distinct pages. A page of unmarked posts, or of authors without the
+     * mark, stops after the meta prime.
      *
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
@@ -321,7 +342,7 @@ final class FeedHydrationPipeline
         $pageIdsByItem = [];
         foreach ($postIdsByItem as $i => $postId) {
             $pageId = (int) get_post_meta($postId, PeepSoActivityRepository::PAGE_TARGET_META, true);
-            if ($pageId > 0) {
+            if ($pageId > 0 && ($items[$i]['author']['is_operator'] ?? false) === true) {
                 $pageIdsByItem[$i] = $pageId;
             }
         }
@@ -340,23 +361,51 @@ final class FeedHydrationPipeline
         if ($pages === []) {
             return $items;
         }
+        $operators     = self::operatorOfEachPage(array_keys($pages));
         $validatorRows = ValidatorRepository::findCardRowsByPageIds(array_keys($pages));
 
         foreach ($pageIdsByItem as $i => $pageId) {
             $page = $pages[$pageId] ?? null;
-            if ($page === null) {
+            if ($page === null || ($operators[$pageId] ?? 0) !== ($items[$i]['author']['id'] ?? null)) {
                 continue;
             }
             $firstRow = $validatorRows[$pageId][0] ?? null;
 
             $items[$i]['page_context'] = self::pageContext(
                 $pageId,
-                CardViewService::preferMoniker($firstRow?->moniker, (string) $page->post_title),
+                ValidatorDisplayName::shown($firstRow?->moniker, (string) $firstRow?->operator_address, (string) $page->post_title),
                 (string) $page->post_name
             );
         }
 
         return $items;
+    }
+
+    /**
+     * The one verified operator of each page. A page without one, or with
+     * more than one, is not in the answer; nor is any page when the claims
+     * can't be read.
+     *
+     * @param list<int> $pageIds
+     * @return array<int, int> page id => user id
+     */
+    private static function operatorOfEachPage(array $pageIds): array
+    {
+        try {
+            $claims = ClaimRepository::ownerClaimsForPagesStrict($pageIds);
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+
+        $operators = [];
+        foreach ($claims as $pageId => $rows) {
+            $userIds = array_unique(array_column($rows, 'user_id'));
+            if (count($userIds) === 1) {
+                $operators[$pageId] = $userIds[0];
+            }
+        }
+
+        return $operators;
     }
 
     /**
@@ -750,9 +799,9 @@ final class FeedHydrationPipeline
         // overlay across the whole page primes the user-meta cache
         // once; per-row resolution is then in-memory.
         //
-        // Range offsets reference the raw stored body text per the
-        // §3.3.12 invariant — the overlay never modifies the text
-        // itself, only emits ranges *into* it.
+        // Range offsets reference the text as sent (§3.3.12 invariant).
+        // It is the stored text, except that a mention of a member whose
+        // account is gone reads "Deleted member".
         return $this->applyMentionOverlay($hydrated);
     }
 
@@ -792,14 +841,17 @@ final class FeedHydrationPipeline
             }
         }
 
-        $overlayByKey = $this->mentionOverlay->buildOverlayBatch($contentByKey);
+        $shownByKey = $this->mentionOverlay->forTexts($contentByKey);
 
         $out = [];
         foreach ($items as $i => $item) {
             $kind = is_string($item['post_kind'] ?? null) ? $item['post_kind'] : '';
             if ($kind === 'status' || $kind === 'photo' || $kind === 'gif') {
                 $body = is_array($item['body'] ?? null) ? $item['body'] : [];
-                $body['mentions'] = $overlayByKey[$i] ?? [];
+                if (isset($shownByKey[$i])) {
+                    $body[$kind === 'status' ? 'text' : 'caption'] = $shownByKey[$i]['text'];
+                }
+                $body['mentions'] = $shownByKey[$i]['mentions'] ?? [];
                 $item['body'] = $body;
             }
             $out[] = $item;
@@ -896,6 +948,12 @@ final class FeedHydrationPipeline
      * per-post variant ("posted as the entity, not as the human")
      * needs the §D3 identity-toggle work first.
      *
+     * An author who switched "Pages you run" off gets no mark, and so no
+     * page label either (hydratePageContexts()). The same for every reader,
+     * the author included, because the hot list is stored once for all. A
+     * switch that can't be read counts as off. One more read, only when
+     * somebody on the page is an operator.
+     *
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
      */
@@ -922,6 +980,14 @@ final class FeedHydrationPipeline
         if ($operatorSet === []) {
             return $items;
         }
+        $off = ProfileSectionVisibility::switchedOffAmongOrUnknown(
+            ProfileSectionVisibility::SECTION_OPERATOR,
+            array_keys($operatorSet)
+        );
+        if ($off === null) {
+            return $items;
+        }
+        $operatorSet = array_diff_key($operatorSet, array_flip($off));
 
         $hydrated = [];
         foreach ($items as $item) {
@@ -1868,6 +1934,10 @@ final class FeedHydrationPipeline
      * source of truth for "can this viewer read this group's
      * content."
      *
+     * A signed-in reader's count leaves out the comments their thread leaves
+     * out (blocks, GroupInteractionGate::hideBlockedFor()). ⚠ The shared hot
+     * page is hydrated for viewer 0, so no reader's count can enter it.
+     *
      * Other defensive posture: if the repo returns no counts
      * (peepso deactivated, or genuinely zero comments page-wide),
      * every item just gets `comment_count: 0`. The frontend's count
@@ -1894,7 +1964,7 @@ final class FeedHydrationPipeline
         }
         $countsByParent = $extIds === []
             ? []
-            : $this->commentRepo->countsByParentPostIds($extIds);
+            : $this->commentRepo->countsByParentPostIds($extIds, GroupInteractionGate::hideBlockedFor($viewerId));
 
         $hydrated = [];
         foreach ($items as $item) {

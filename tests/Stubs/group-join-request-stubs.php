@@ -95,6 +95,11 @@ namespace BCC\Core\Permissions {
     if (!class_exists(Permissions::class, false)) {
         class Permissions
         {
+            public static function is_admin(): bool
+            {
+                return in_array($GLOBALS['__bcc_fv_viewer'] ?? 0, $GLOBALS['__bcc_gjr']['site_admins'] ?? [], true);
+            }
+
             public static function is_not_suspended(?int $user_id = null, bool $allowAdminBypass = true): bool
             {
                 $GLOBALS['__bcc_gjr']['bypass_args'][] = $allowAdminBypass;

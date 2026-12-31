@@ -245,7 +245,7 @@ final class FeedItemGateTest extends TestCase
             // file => number of FeedItemGate::isFeedModule( call sites
             'CommentService.php'           => 2, // list + create
             'PostsService.php'             => 1, // DELETE /feed/{feed_id}
-            'PostViewRecorder.php'         => 2, // record + recordProfileVisit
+            'PostViewRecorder.php'         => 1, // postSeenBy(), for record + recordProfileVisit
             'PostAnalyticsService.php'     => 1, // GET /me/posts/{id}/analytics
             'FeedItemReportVisibility.php' => 1, // the report check: one rule, not a copy
         ];

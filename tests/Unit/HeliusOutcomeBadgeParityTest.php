@@ -52,4 +52,16 @@ final class HeliusOutcomeBadgeParityTest extends TestCase
             $badge
         );
     }
+
+    public function testAFailedIngestIsShownAsAFailureThatIsResent(): void
+    {
+        $badge = GateOrder::body(
+            GateOrder::code('app/Domain/Onchain/Admin/WebhooksPage.php'),
+            'outcomeBadge'
+        );
+        self::assertMatchesRegularExpression(
+            "/HeliusDeliveryLog::OUTCOME_INGEST_FAILED\s*=>\s*AdminUi::badge\('failed, resend requested',\s*AdminUi::BAD\)/",
+            $badge
+        );
+    }
 }
