@@ -496,13 +496,13 @@ final class MemberErasureTest extends TestCase
         self::assertCount(1, self::errors());
     }
 
-    /** @return iterable<string, array{string, string}> what fails, and the table it needs */
+    /** @return iterable<string, array{string, string, string}> what fails, the table it needs, and its step */
     public static function missingTables(): iterable
     {
-        yield 'a step that is only a table' => ['patterns.user_id', 'patterns'];
-        yield 'divergence row'              => ['divergence', 'targetDivergenceState'];
-        yield 'page watches'                => ['pageWatches', 'pageFollows'];
-        yield 'watch details'               => ['watchMeta', 'watchMeta'];
+        yield 'a step that is only a table' => ['patterns.user_id', 'patterns', 'patterns'];
+        yield 'divergence row'              => ['divergence', 'targetDivergenceState', 'own_score_rows'];
+        yield 'page watches'                => ['pageWatches', 'pageFollows', 'page_watches'];
+        yield 'watch details'               => ['watchMeta', 'watchMeta', 'watch_batches'];
     }
 
     #[DataProvider('missingTables')]
@@ -513,6 +513,17 @@ final class MemberErasureTest extends TestCase
 
         MemberErasure::deleteAccount(self::ALICE);
         self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+    }
+
+    /** "Is it there?" without an answer is not "it isn't there": the step stays open. */
+    #[DataProvider('missingTables')]
+    public function testATableThatCannotBeLookedUpIsNotMissing(string $what, string $table, string $step): void
+    {
+        \ErasureWorld::$fails[$what]                            = 'false';
+        \BCC\Trust\Core\Database\TableRegistry::$unreadable = [$table];
+
+        MemberErasure::deleteAccount(self::ALICE);
+        self::assertSame([$step => 'failed'], \ErasureWorld::$rows[self::ALICE]['open_steps']);
     }
 
     public function testItWaitsLongerEachTimeAndNeverGivesUp(): void

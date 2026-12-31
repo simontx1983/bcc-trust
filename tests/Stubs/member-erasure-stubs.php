@@ -268,6 +268,9 @@ namespace BCC\Trust\Core\Database {
         /** @var list<string> */
         public static array $missing = [];
 
+        /** @var list<string> tables whose existence can't be read */
+        public static array $unreadable = [];
+
         /** @param array<int, mixed> $args */
         public static function __callStatic(string $name, array $args): string
         {
@@ -276,7 +279,7 @@ namespace BCC\Trust\Core\Database {
 
         public static function existsOrUnknown(string $table): ?bool
         {
-            return !in_array($table, self::$missing, true);
+            return in_array($table, self::$unreadable, true) ? null : !in_array($table, self::$missing, true);
         }
     }
 }
