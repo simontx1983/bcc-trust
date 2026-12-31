@@ -3,6 +3,7 @@
 namespace BCC\Trust\Onchain\Controllers;
 
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Onchain\Repositories\NftSelectionRepository;
 use BCC\Trust\Onchain\Services\NftSelectionService;
 
@@ -104,7 +105,20 @@ final class NftSelectionController
         $userId = get_current_user_id();
         $force  = (bool) $req->get_param('force');
 
-        return ApiResponse::ok(NftSelectionService::buildPickerData($userId, $force));
+        return self::holdingsResponse(NftSelectionService::buildPickerData($userId, $force));
+    }
+
+    /**
+     * The holdings, or 503 when they could not be read. The failure is about
+     * this moment only, so nobody may keep it.
+     *
+     * @param array<string, mixed>|null $holdings
+     */
+    private static function holdingsResponse(?array $holdings): \WP_REST_Response
+    {
+        return $holdings === null
+            ? FeedUnavailable::response('This list is temporarily unavailable. Please try again.')
+            : ApiResponse::ok($holdings);
     }
 
     public static function rest_list(\WP_REST_Request $req): \WP_REST_Response
@@ -182,7 +196,7 @@ final class NftSelectionController
             );
         }
 
-        return ApiResponse::ok(NftSelectionService::refreshHoldings(get_current_user_id()));
+        return self::holdingsResponse(NftSelectionService::refreshHoldings(get_current_user_id()));
     }
 
     public static function rest_reorder(\WP_REST_Request $req): \WP_REST_Response

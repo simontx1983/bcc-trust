@@ -188,7 +188,7 @@ final class CosmosGalleryVerifiedOnlyTest extends TestCase
         // and must never be cached.
         // PR 7.14: `served_from_cache` is additive — nothing was read at all.
         self::assertSame(
-            ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => true, 'served_from_cache' => false],
+            ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => true, 'served_from_cache' => false, 'read_failed' => false],
             $result
         );
         self::assertSame([], \BCC\Trust\Onchain\Support\ApiRetry::$batchCalls, 'no batch may be issued');

@@ -14,6 +14,7 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Support\ProviderRequestBudget;
 use BCC\Trust\Onchain\Support\NftCollectionIdentifier;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\ValueObjects\EligibilityVerdict;
 use BCC\Trust\Onchain\ValueObjects\HoldingsCount;
 
@@ -461,9 +462,15 @@ final class HoldingsService
      *     label is server-pre-formatted in
      *     `meta.indexer_state_label[chain_slug]`.
      *
+     * `read_failed` is true when the member's wallets, or a list behind one of
+     * them, could not be read: `items` may then be missing something, and an
+     * empty one says nothing. A wallet on a network we switched off or that
+     * has stopped does not count; nobody can read it, today or tomorrow.
+     *
      * @return array{
      *     items: list<array<string, mixed>>,
      *     truncated: bool,
+     *     read_failed: bool,
      *     wallets_checked: int,
      *     wallets_truncated: int,
      *     meta: array{
@@ -474,7 +481,13 @@ final class HoldingsService
      */
     public static function getForUser(int $userId, bool $force = false): array
     {
-        $wallets = WalletRepository::getForUser($userId, null, true);
+        $readFailed = false;
+        try {
+            $wallets = WalletRepository::getForUserOrThrow($userId, null, true);
+        } catch (RepositoryReadFailure $e) {
+            $wallets    = [];
+            $readFailed = true;
+        }
 
         $items              = [];
         $truncatedCount     = 0;
@@ -542,6 +555,12 @@ final class HoldingsService
             if (!empty($walletCache['truncated'])) {
                 $truncatedCount++;
             }
+            if ($walletCache['read_failed']
+                && (int) $chain->is_active === 1
+                && !StoppedNetworks::isStoppedSlug($chainSlug)
+            ) {
+                $readFailed = true;
+            }
 
             foreach ($walletCache['items'] ?? [] as $item) {
                 // Include chain_id in the dedup key. Without it, the same
@@ -566,6 +585,7 @@ final class HoldingsService
         return [
             'items'             => self::presentImages(self::annotateCollectionVerified($items)),
             'truncated'         => $truncatedCount > 0,
+            'read_failed'       => $readFailed,
             'wallets_checked'   => $walletsChecked,
             'wallets_truncated' => $truncatedCount,
             'meta'              => [
@@ -716,22 +736,13 @@ final class HoldingsService
     }
 
     /**
-     * Clear the transient cache for one wallet. Call on wallet unlink or
-     * when the user hits an explicit "refresh my gallery" button.
+     * Clear the stored list of one wallet: on wallet unlink, and when a newer
+     * answer shows that it is no longer the list. A refresh does not start
+     * with it; see {@see fetchWalletHoldings()}.
      */
     public static function invalidateWallet(int $walletLinkId): void
     {
         delete_transient(self::cacheKey($walletLinkId));
-    }
-
-    /**
-     * Clear the transient cache for every wallet the user has connected.
-     */
-    public static function invalidateUser(int $userId): void
-    {
-        foreach (WalletRepository::getForUser($userId, null, true) as $w) {
-            self::invalidateWallet((int) $w->id);
-        }
     }
 
     // ── V2 Phase 1c read-path swap helpers ─────────────────────────────────
@@ -975,8 +986,15 @@ final class HoldingsService
      * POSITIVE_EVIDENCE_MAX_AGE old and `served_from_cache` is false — see
      * {@see cachedPositiveIsTrusted()}. The returned shape is unchanged.
      *
+     * `$force` reads the chain although a list is stored. That list is then
+     * replaced by a complete one, dropped when the chain answered but the new
+     * list leaves something out, and KEPT when a read failed.
+     *
+     * `read_failed` separates the last two for the caller. It is never true
+     * for a stored list, a complete one, or a chain without a list at all.
+     *
      * @param ChainRow $chain
-     * @return array{items: list<array<string, mixed>>, truncated: bool, complete: bool}|null
+     * @return array{items: list<array<string, mixed>>, truncated: bool, complete: bool, read_failed: bool}|null
      */
     private static function fetchWalletHoldings(
         int $walletLinkId,
@@ -998,9 +1016,10 @@ final class HoldingsService
                 // the shape is normalised on the way out and the missing flag
                 // reads as NOT complete.
                 return [
-                    'items'     => $cached['items'],
-                    'truncated' => !empty($cached['truncated']),
-                    'complete'  => ($cached['complete'] ?? false) === true,
+                    'items'       => $cached['items'],
+                    'truncated'   => !empty($cached['truncated']),
+                    'complete'    => ($cached['complete'] ?? false) === true,
+                    'read_failed' => false,
                 ];
             }
         }
@@ -1017,7 +1036,7 @@ final class HoldingsService
             // none". Nothing was read, so nothing is stored or claimed. The
             // re-check on the next load is a local capability test, not a
             // provider call.
-            return ['items' => [], 'truncated' => false, 'complete' => false];
+            return ['items' => [], 'truncated' => false, 'complete' => false, 'read_failed' => false];
         }
 
         // Paginate until the fetcher reports no more pages or until we hit
@@ -1029,6 +1048,7 @@ final class HoldingsService
         $cursor          = null;
         $truncated       = false;
         $complete        = true;
+        $readFailed      = false;
         $lastResult      = null;
         // Taken BEFORE the first page, so the stamp is never younger than
         // the oldest page it covers.
@@ -1046,6 +1066,10 @@ final class HoldingsService
             // cached zero that survives for a day and denies a gate.
             if (($lastResult['complete'] ?? false) !== true) {
                 $complete = false;
+                // No reason given is a failed read too.
+                if (($lastResult['read_failed'] ?? true) !== false) {
+                    $readFailed = true;
+                }
             }
             // Same posture for age: an unflagged page may be cached.
             if (($lastResult['served_from_cache'] ?? true) !== false) {
@@ -1074,21 +1098,25 @@ final class HoldingsService
         }
 
         $payload = [
-            'items'     => $allItems,
-            'truncated' => $truncated,
-            'complete'  => $complete,
+            'items'       => $allItems,
+            'truncated'   => $truncated,
+            'complete'    => $complete,
+            'read_failed' => $readFailed,
         ];
 
         if (!$complete) {
-            // Partial read. Return what we have so the gallery can render
-            // it, but store nothing: an unavailable provider must not be
-            // able to write a wallet's holdings, and must not be able to
-            // claim a successful chain read on the freshness badge.
+            // Returned so the gallery can render what was found, but never
+            // stored and never stamped as a successful chain read. An older
+            // list goes only when the chain did answer.
             \BCC\Core\Log\Logger::warning('[HoldingsService] incomplete holdings walk; not cached', [
                 'chain_id'       => (int) ($chain->id ?? 0),
                 'wallet_link_id' => $walletLinkId,
                 'items_found'    => count($allItems),
+                'read_failed'    => $readFailed,
             ]);
+            if ($force && !$readFailed) {
+                self::invalidateWallet($walletLinkId);
+            }
             return $payload;
         }
 

@@ -103,6 +103,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     private int $tokensCacheHits = 0;
 
     /**
+     * Contracts that answered the last first-page batch by refusing the
+     * question, as keys. Their page is null like any other unread one.
+     *
+     * @var array<string, true>
+     */
+    private array $refusedFirstPages = [];
+
+    /**
      * Static caches keyed by chain ID — shared across instances within the
      * same PHP process so enrichment batches don't re-fetch identical data.
      *
@@ -738,13 +746,17 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * `served_from_cache` reports whether any `tokens{owner}` page came from
      * the object cache (up to TOKENS_CACHE_TTL old) rather than the LCD.
      *
-     * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool, served_from_cache: bool}
+     * `read_failed` says why a list is not complete: true when the verified
+     * list or a contract could not be read, false when only collections beyond
+     * the cap or contracts that refuse the question are left out.
+     *
+     * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool, served_from_cache: bool, read_failed: bool}
      */
     public function list_holdings(string $wallet, ?string $cursor = null): array
     {
         // A definite empty: no wallet to ask about / no verified collection
         // to ask about. Nothing was read, so nothing failed to read.
-        $empty = ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => true, 'served_from_cache' => false];
+        $empty = ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => true, 'served_from_cache' => false, 'read_failed' => false];
         if ($wallet === '') {
             return $empty;
         }
@@ -774,7 +786,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         try {
             $known = CollectionRepository::listVerifiedByChainOrThrow($chainId, $probe);
         } catch (RepositoryReadFailure $e) {
-            return array_replace($empty, ['complete' => false]);
+            return array_replace($empty, ['complete' => false, 'read_failed' => true]);
         }
         if ($known === []) {
             return $empty;
@@ -802,6 +814,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // starts false when verified collections were left out by the cap.
         // Separate from $truncated, which reports a bounded success.
         $complete  = !$collectionsOmitted;
+        // Only WHY it is not complete; see the docblock.
+        $readFailed = false;
 
         foreach ($known as $coll) {
             $contract = (string) $coll->contract_address;
@@ -825,6 +839,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 // means the batch never resolved that contract.
                 if ($firstPage === null) {
                     $complete = false;
+                    if (!isset($this->refusedFirstPages[$contract])) {
+                        $readFailed = true;
+                    }
                     continue;
                 }
                 if ($firstPage === []) {
@@ -847,7 +864,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                         // wallet holds at least one token here (the first
                         // page was non-empty), so dropping the contract is
                         // provably lossy — say so.
-                        $complete = false;
+                        $complete   = false;
+                        $readFailed = true;
                         continue;
                     }
                     if ($walked === []) {
@@ -886,7 +904,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 // A contract we could not finish reading. The isolation is
                 // deliberate (one broken contract must not poison the batch)
                 // but the result is still a partial enumeration.
-                $complete = false;
+                $complete   = false;
+                $readFailed = true;
                 \BCC\Core\Log\Logger::warning('[CosmosFetcher] cw721 contract failed', [
                     'chain_id' => $chainId,
                     'contract' => $contract,
@@ -902,6 +921,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'cursor'            => null,
             'complete'          => $complete,
             'served_from_cache' => $this->tokensCacheHits > 0,
+            'read_failed'       => $readFailed,
         ];
     }
 
@@ -934,6 +954,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $result = [];
         /** @var array<string, string> $missPaths contract → LCD path */
         $missPaths = [];
+        $this->refusedFirstPages = [];
 
         foreach ($known as $coll) {
             $contract = (string) ($coll->contract_address ?? '');
@@ -966,7 +987,8 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // ONE same-host batch for all the misses. Index alignment is
         // preserved by iterating the ordered contract → path map.
         $contracts = array_keys($missPaths);
-        $decoded   = $this->lcdGetBatch(array_values($missPaths));
+        $refused   = [];
+        $decoded   = $this->lcdGetBatch(array_values($missPaths), $refused);
 
         foreach ($contracts as $i => $contract) {
             // lcdGetBatch returns the FULL decoded LCD JSON (or null); the
@@ -977,6 +999,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             $response = $decoded[$i] ?? null;
             if ($response === null || !isset($response['data']) || !is_array($response['data'])) {
                 $result[$contract] = null;
+                if (isset($refused[$i])) {
+                    $this->refusedFirstPages[$contract] = true;
+                }
                 continue;
             }
             $tokenIds = self::parseCw721TokensData($response['data']);
@@ -2554,10 +2579,14 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * answered at all.
      *
      * @param list<string> $paths leading-slash LCD paths, all on this chain's host
+     * @param array<int, true> $refused set to the indexes whose null is the
+     *        contract's own refusal ({@see isContractAnswer()}), not an unread one
+     * @param-out array<int, true> $refused
      * @return array<int, array<string, mixed>|null> index-aligned with $paths
      */
-    private function lcdGetBatch(array $paths): array
+    private function lcdGetBatch(array $paths, array &$refused = []): array
     {
+        $refused = [];
         if ($paths === []) {
             return [];
         }
@@ -2610,8 +2639,22 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         foreach (array_keys($urls) as $i) {
             $res = $responses[$i] ?? null;
             $out[$i] = $this->decodeBatchEntry($res);
+            if (is_array($res) && $res['code'] !== 200 && self::isContractAnswer($res['body'], $res['code'])) {
+                $refused[$i] = true;
+            }
         }
         return $out;
+    }
+
+    /**
+     * PURE. Did the CONTRACT refuse this smart query, rather than the node
+     * fail to run it? Both ways the classifier knows, and only on its positive
+     * evidence: an empty or unknown message is a failed read.
+     */
+    private static function isContractAnswer(string $body, int $code): bool
+    {
+        return self::isSmartQueryApplicationError($body, $code)
+            || \BCC\Trust\Onchain\Services\CosmwasmClassifier::isContractRefusal(self::extractLcdErrorMessage($body));
     }
 
     /**

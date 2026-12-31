@@ -1066,7 +1066,10 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * be missing a holding, so it cannot stand in for "owns none". Nothing
      * here reads a cache, so `served_from_cache` is always false.
      *
-     * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool, served_from_cache: bool}
+     * `read_failed` tells the two apart: true for a page that was not read,
+     * false for one that was read and leaves an asset out.
+     *
+     * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool, served_from_cache: bool, read_failed: bool}
      */
     public function list_holdings(string $wallet, ?string $cursor = null): array
     {
@@ -1081,7 +1084,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         ]);
 
         if ($items === null) {
-            return ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => false, 'served_from_cache' => false];
+            return ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => false, 'served_from_cache' => false, 'read_failed' => true];
         }
 
         $chainId  = (int) $this->chain->id;
@@ -1146,6 +1149,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'cursor'            => $truncated ? (string) ($page + 1) : null,
             'complete'          => $complete,
             'served_from_cache' => false,
+            'read_failed'       => false,
         ];
     }
 

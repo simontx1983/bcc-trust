@@ -32,6 +32,10 @@ final class NftSelectionService
      * was bypassed for an indexer reason. Per §S the human-readable
      * label is server-authoritative; the frontend renders it verbatim.
      *
+     * Null when the holdings could not be read and there is no list to give:
+     * a refresh (`$force`) of which any part failed, or an opening that found
+     * nothing. An opening that found something shows it.
+     *
      * @return array{
      *     items: list<array<string, mixed>>,
      *     truncated: bool,
@@ -43,11 +47,14 @@ final class NftSelectionService
      *         indexer_state: array<string, string>,
      *         indexer_state_label: array<string, string>
      *     }
-     * }
+     * }|null
      */
-    public static function buildPickerData(int $userId, bool $force = false): array
+    public static function buildPickerData(int $userId, bool $force = false): ?array
     {
         $holdings = HoldingsService::getForUser($userId, $force);
+        if ($holdings['read_failed'] && ($force || $holdings['items'] === [])) {
+            return null;
+        }
         $selected = NftSelectionRepository::selectedKeysForUser($userId);
 
         // Annotate each item with "already selected" state so the UI can
@@ -132,15 +139,14 @@ final class NftSelectionService
     }
 
     /**
-     * Force-refresh holdings for the user's wallets. Clears the
-     * HoldingsService transient cache and pulls a fresh list, which
-     * also stamps wallet_links.last_holdings_refresh_at as a side effect.
+     * Force-refresh holdings for the user's wallets. Each wallet read in full
+     * gets its new list stored and wallet_links.last_holdings_refresh_at
+     * stamped; one that could not be read keeps the list it had.
      *
-     * @return array<string, mixed> Same shape as buildPickerData.
+     * @return array<string, mixed>|null Same shape as buildPickerData; null when a read failed.
      */
-    public static function refreshHoldings(int $userId): array
+    public static function refreshHoldings(int $userId): ?array
     {
-        HoldingsService::invalidateUser($userId);
         return self::buildPickerData($userId, true);
     }
 
