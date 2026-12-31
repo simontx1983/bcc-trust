@@ -173,6 +173,7 @@ namespace {
     if (!function_exists('wp_logout')) {
         function wp_logout(): void
         {
+            $GLOBALS['__bcc_wc']['logouts'] = ($GLOBALS['__bcc_wc']['logouts'] ?? 0) + 1;
         }
     }
 }

@@ -13,12 +13,14 @@ namespace BCC\Trust\Core\Services {
         {
             /** @var list<string> */
             public static array $calls = [];
+            /** Whether the account is known to be gone. */
+            public static bool $proven = true;
 
             public static function deleteAccount(int $userId): bool
             {
                 self::$calls[] = 'deleteAccount:' . $userId;
 
-                return \wp_delete_user($userId);
+                return \wp_delete_user($userId) && self::$proven;
             }
 
             public static function discardSignup(int $userId): bool
