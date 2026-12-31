@@ -1110,7 +1110,12 @@ class ClaimService {
      * other pages unreleased. (A wallet unlink, by contrast, stops at the
      * first failure and purges nothing: see revokeAllForUser().) Like the
      * rest of the account-deletion cleanup, no failure blocks the WordPress
-     * deletion: the rows are still purged.
+     * deletion.
+     *
+     * While the account exists, a claim that could not be read or ended is
+     * never deleted, and no other row is: the deletion may still stop, and
+     * then only the claim says whose page that is. Once the account is gone,
+     * the rows are purged in any case.
      *
      * @param bool $accountExists see {@see ClaimRepository::deleteForUser()}
      * @return bool false when claim rows are left that had to go
@@ -1126,7 +1131,7 @@ class ClaimService {
         } catch (\Throwable $e) {
             $claimIds   = [];
             $readFailed = true;
-            \BCC\Core\Log\Logger::error('[bcc-onchain] account deletion: claim read failed, claims purged without revoke', [
+            \BCC\Core\Log\Logger::error('[bcc-onchain] account deletion: claim read failed', [
                 'user_id' => $userId,
                 'error'   => $e->getMessage(),
             ]);
@@ -1143,6 +1148,10 @@ class ClaimService {
                     'error'    => $e->getMessage(),
                 ]);
             }
+        }
+
+        if ($accountExists && ($readFailed || $notRevoked > 0)) {
+            return false;
         }
 
         // Claims about to be purged without their audited revoke (their pages

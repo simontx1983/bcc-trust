@@ -1380,9 +1380,10 @@ class ClaimRepository {
      * Delete all claims for a user (full account cleanup).
      *
      * $accountExists: the deletion may still stop, and the member live on.
-     * Then the one row stays that deleteByUserAndWallet() keeps, too, without
-     * its wallet: the ended owner row on a page they are still the author of.
-     * Without it nothing would say that the page has to be freed.
+     * Then one row stays, however the claim was proven: the ended owner row
+     * on a page they are still the author of. Without it nothing would say
+     * that the page has to be freed. A row of a wallet claim stays without
+     * its wallet, as in deleteByUserAndWallet().
      *
      * @return bool false when the delete did not run
      * @throws \RuntimeException when the row to keep could not be kept; nothing is deleted then
@@ -1400,7 +1401,8 @@ class ClaimRepository {
             "DELETE FROM {$table}
               WHERE user_id = %d
                 AND NOT (entity_type = 'page' AND status = 'revoked' AND claim_role IN ('operator', 'creator')
-                         AND verification_method = 'wallet' AND wallet_address = '')",
+                         AND EXISTS (SELECT 1 FROM {$wpdb->posts} p
+                                      WHERE p.ID = {$table}.entity_id AND p.post_author = {$table}.user_id))",
             $userId
         )) !== false;
     }

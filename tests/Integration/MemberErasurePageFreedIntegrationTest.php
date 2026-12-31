@@ -154,18 +154,20 @@ final class MemberErasurePageFreedIntegrationTest extends TestCase
 
     // ── the account stays ───────────────────────────────────────────────
 
-    /** @return iterable<string, array{string}> */
+    /** @return iterable<string, array{string, string}> */
     public static function whereItStops(): iterable
     {
-        yield 'before WordPress begins'          => ['request'];
-        yield 'WordPress leaves it half deleted' => ['wordpress'];
+        foreach (['wallet' => 'a wallet', 'staff' => 'staff', 'siws' => 'a signature'] as $method => $proof) {
+            yield "claimed with {$proof}, before WordPress begins"          => ['request', $method];
+            yield "claimed with {$proof}, WordPress leaves it half deleted" => ['wordpress', $method];
+        }
     }
 
-    /** ⭐ Their claims are gone, so the page is not theirs any more. */
+    /** ⭐ Their claims are ended, so the page is not theirs any more. */
     #[DataProvider('whereItStops')]
-    public function testAPageLeftBehindIsFreedWhenTheAccountStays(string $stop): void
+    public function testAPageLeftBehindIsFreedWhenTheAccountStays(string $stop, string $method): void
     {
-        $this->claim();
+        $this->claim($method);
         $this->deleteAndStop($stop, true);
         self::assertSame([self::ALICE, self::ALICE, 'member_owner'], $this->namedOnThePage());
 
@@ -174,7 +176,11 @@ final class MemberErasurePageFreedIntegrationTest extends TestCase
 
         self::assertSame([0, 0, 'member'], $this->namedOnThePage());
         self::assertSame([], PageOwnershipAligner::pending());
-        self::assertSame([], $this->claimsOf(self::ALICE), 'and then that goes, too');
+        self::assertSame(match ($method) {
+            'wallet' => [], // and then that goes, too
+            'staff'  => ['page:revoked::0'], // as after any ended claim of this kind
+            'siws'   => ['page:revoked:' . self::WALLET . ':' . $this->chain],
+        }, $this->claimsOf(self::ALICE));
         self::assertSame(1, (new MemberErasureRepository())->countRows(WalletRepository::table(), 'user_id', self::ALICE), 'their wallet stays');
     }
 
@@ -182,12 +188,41 @@ final class MemberErasurePageFreedIntegrationTest extends TestCase
     public function testAPageIsFreedAlsoWhenItsRowCouldNotBeKept(): void
     {
         $this->claim();
-        $this->deleteAndStop('request', true, '|^UPDATE `?' . ClaimRepository::table() . '`? c JOIN');
+        $this->deleteAndStop('request', true, '^UPDATE `?' . ClaimRepository::table() . '`? c JOIN');
         self::assertCount(2, $this->claimsOf(self::ALICE));
 
         $this->runTheJob();
         PageOwnershipAligner::sweep();
 
+        self::assertSame([0, 0, 'member'], $this->namedOnThePage());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function whatKeepsAClaim(): iterable
+    {
+        yield 'the claims could not be read' => ['SELECT id FROM %s\s+WHERE user_id = \d+ AND status = \'verified\''];
+        yield 'the claim could not be ended' => ['UPDATE %s SET status = \'revoked\''];
+    }
+
+    /** Then the claim stands, and the page is still theirs. The next deletion ends both. */
+    #[DataProvider('whatKeepsAClaim')]
+    public function testAClaimThatCouldNotBeEndedStaysWithTheAccount(string $pattern): void
+    {
+        $this->claim();
+        $before = $this->claimsOf(self::ALICE);
+        $this->deleteAndStop('request', false, sprintf($pattern, ClaimRepository::table()));
+        self::assertSame($before, $this->claimsOf(self::ALICE));
+
+        $this->runTheJob();
+        PageOwnershipAligner::sweep();
+
+        self::assertSame($before, $this->claimsOf(self::ALICE));
+        self::assertSame([self::ALICE, self::ALICE, 'member_owner'], $this->namedOnThePage());
+
+        $GLOBALS['__erasure_hooks']['delete_user'][99] = [];
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertSame([], $this->claimsOf(self::ALICE));
         self::assertSame([0, 0, 'member'], $this->namedOnThePage());
     }
 
@@ -236,16 +271,17 @@ final class MemberErasurePageFreedIntegrationTest extends TestCase
 
     // ── helpers ─────────────────────────────────────────────────────────
 
-    private function claim(): void
+    private function claim(string $method = 'wallet'): void
     {
-        $this->claimRow('validator', $this->validator);
-        $this->claimRow('page', self::PAGE);
+        $this->claimRow('validator', $this->validator, method: $method);
+        $this->claimRow('page', self::PAGE, method: $method);
     }
 
     private function claimRow(string $type, int $entity, string $status = 'verified', string $role = 'operator', string $method = 'wallet', int $user = self::ALICE): void
     {
         $this->insert(ClaimRepository::table(), [
-            'user_id' => $user, 'entity_type' => $type, 'entity_id' => $entity, 'wallet_address' => self::WALLET, 'chain_id' => $this->chain,
+            'user_id' => $user, 'entity_type' => $type, 'entity_id' => $entity,
+            'wallet_address' => $method === 'staff' ? '' : self::WALLET, 'chain_id' => $method === 'staff' ? 0 : $this->chain,
             'claim_role' => $role, 'status' => $status, 'verification_method' => $method, 'verified_at' => gmdate('Y-m-d H:i:s'),
         ]);
     }
@@ -260,13 +296,15 @@ final class MemberErasurePageFreedIntegrationTest extends TestCase
         };
     }
 
-    /** @param string $refusesToo one more pattern, beginning with "|" */
+    /** @param string $refusesToo one more pattern the database refuses */
     private function deleteAndStop(string $stop, bool $pageRefuses, string $refusesToo = ''): void
     {
-        if ($pageRefuses) {
-            $this->db->failQueriesMatching = '/SELECT.*peepso_page_members' . $refusesToo . '/s';
+        $refused = array_filter([$pageRefuses ? 'SELECT.*peepso_page_members' : '', $refusesToo]);
+        if ($refused !== []) {
+            $this->db->failQueriesMatching = '/' . implode('|', $refused) . '/s';
         }
-        \add_action('delete_user', function () use ($stop): void {
+        \add_action('delete_user', function () use ($stop, $refused): void {
+            self::assertSame($refused !== [], $this->db->injectedFailures > 0, 'the database refused what it should');
             $this->db->clearFaultInjection();
             if ($stop === 'request') {
                 throw new \RuntimeException('the request ends here');
