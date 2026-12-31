@@ -101,6 +101,17 @@ final class LiftBanPageTest extends TestCase
         self::assertSame('', self::button(null, true));
     }
 
+    public function testTheButtonStandsWithTheAccountsStandingAndNowhereElse(): void
+    {
+        $page = (string) file_get_contents(dirname(__DIR__, 2) . '/includes/admin/moderation-user.php');
+
+        self::assertMatchesRegularExpression(
+            '~<th>Account</th>\s*<td>\s*<\?php echo \$account\[\'html\'\]; \?>\s*<\?php bcc_trust_render_lift_ban\(~',
+            $page
+        );
+        self::assertSame(1, substr_count($page, '<?php bcc_trust_render_lift_ban('));
+    }
+
     /** @param array{end: int|null, over: bool}|null $ban */
     private static function button(?array $ban, bool $suspended): string
     {

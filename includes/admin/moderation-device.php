@@ -138,12 +138,8 @@ function bcc_trust_render_fingerprint_moderation( $fingerprint ) {
                             <td><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $r->first_seen ) ) ); ?></td>
                             <td><?php echo esc_html( date( 'Y-m-d H:i', strtotime( $r->last_seen ) ) ); ?></td>
                             <td>
-                                <?php if ( $r->ip_address ):
-                                    $ip = @inet_ntop( $r->ip_address );
-                                    if ( $ip ): ?>
-                                        <a href="<?php echo esc_url( admin_url( 'admin.php?page=bcc-trust-moderation&ip=' . urlencode( $ip ) ) ); ?>"><?php echo esc_html( $ip ); ?></a>
-                                    <?php else: ?>Invalid<?php endif; ?>
-                                <?php else: ?>—<?php endif; ?>
+                                <?php // Only a hash is stored, never the address. ?>
+                                <?php echo empty( $r->ip_address ) ? '—' : 'hidden'; ?>
                             </td>
                             <td>
                                 <?php if ( $r->user_id ): ?>

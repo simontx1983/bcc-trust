@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Support;
 
 /**
- * The `$wpdb` the feed tests need for one statement only: the REAL
- * UserInfoRepository::suspendedAmongOrUnknown(). Nobody is suspended unless a
- * test says so. A test installs it in setUp() and puts back what was there.
+ * The `$wpdb` the feed tests need for two statements only: the REAL
+ * UserInfoRepository::suspendedAmongOrUnknown(), and the pages a member
+ * watches, which finds none. Nobody is suspended unless a test says so. A test installs it in setUp() and puts back what was there.
  */
 final class SuspensionWpdb
 {
@@ -20,6 +20,9 @@ final class SuspensionWpdb
 
     /** @var list<string> */
     public array $queries = [];
+
+    /** @var list<object> */
+    public array $last_result = [];
 
     /** @var list<string> */
     private array $found = [];
@@ -35,6 +38,11 @@ final class SuspensionWpdb
         return preg_match('/is_suspended = 1\s+AND user_id IN \(([\d,]+)\)/', $sql, $m) === 1
             ? array_map('intval', explode(',', $m[1]))
             : [];
+    }
+
+    public function prepare(string $sql, mixed ...$args): string
+    {
+        return vsprintf($sql, $args);
     }
 
     public function query(string $sql): int
