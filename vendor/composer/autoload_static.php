@@ -630,6 +630,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Support\\ReactionTypeRegistry' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ReactionTypeRegistry.php',
         'BCC\\Trust\\Core\\Support\\ReciprocityObservation' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ReciprocityObservation.php',
         'BCC\\Trust\\Core\\Support\\ReputationTierMap' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ReputationTierMap.php',
+        'BCC\\Trust\\Core\\Support\\ReservedWords' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ReservedWords.php',
         'BCC\\Trust\\Core\\Support\\RestrictedGroups' => __DIR__ . '/../..' . '/app/Domain/Core/Support/RestrictedGroups.php',
         'BCC\\Trust\\Core\\Support\\RingIdentity' => __DIR__ . '/../..' . '/app/Domain/Core/Support/RingIdentity.php',
         'BCC\\Trust\\Core\\Support\\ScoreState' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ScoreState.php',
