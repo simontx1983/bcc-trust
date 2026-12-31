@@ -133,13 +133,11 @@ final class PagePostsIntegrationTest extends TestCase
         // BlogTabGroupVisibilityIntegrationTest::tearDown() documents at
         // length. An empty leftover table costs nothing.
         $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}peepso_activities, {$wpdb->prefix}peepso_blocks, {$wpdb->prefix}bcc_post_shortcodes");
-        $wpdb->query(
-            "ALTER TABLE {$wpdb->posts}
-                DROP COLUMN post_author,
-                DROP COLUMN post_content,
-                DROP COLUMN post_excerpt,
-                DROP COLUMN post_date_gmt"
-        );
+        // Only what buildFeedTables() added: the bootstrap's own columns are
+        // everybody's.
+        if ($this->addedColumns !== []) {
+            $wpdb->query("ALTER TABLE {$wpdb->posts} DROP COLUMN " . implode(', DROP COLUMN ', $this->addedColumns));
+        }
     }
 
     // ── writing ─────────────────────────────────────────────────────────
@@ -2246,6 +2244,9 @@ final class PagePostsIntegrationTest extends TestCase
         return $out;
     }
 
+    /** @var list<string> the columns buildFeedTables() added to the shared wp_posts */
+    private array $addedColumns = [];
+
     /**
      * The harness's wp_posts is deliberately reduced, and PeepSo's tables are
      * not part of it. Every case runs in its own process on a freshly rebuilt
@@ -2271,6 +2272,7 @@ final class PagePostsIntegrationTest extends TestCase
         foreach ($wanted as $column => $definition) {
             if (!in_array($column, $existing, true)) {
                 $adds[] = "ADD COLUMN {$column} {$definition}";
+                $this->addedColumns[] = $column;
             }
         }
 
