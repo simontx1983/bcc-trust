@@ -871,7 +871,8 @@ final class ValidatorRepository
             $sets[] = "{$col} = NULL";
         }
 
-        if (empty($sets)) {
+        // `retired` is an answer of its own, also without a figure beside it.
+        if ($sets === [] && ($data['retired'] ?? false) !== true) {
             return false;
         }
 

@@ -49,6 +49,14 @@ class ThorchainFetcher implements FetcherInterface
         'https://thornode.thorchain.liquify.com',
     ];
 
+    /**
+     * The statuses the network gives a node. Its sixth, `Unknown`, says there
+     * is no node record behind the address.
+     *
+     * @var list<string>
+     */
+    private const NODE_STATUSES = ['Active', 'Ready', 'Standby', 'Whitelisted', 'Disabled'];
+
     /** @var ChainRow */
     private object $chain;
     private string $base_url;
@@ -89,15 +97,36 @@ class ThorchainFetcher implements FetcherInterface
     /**
      * Fetch a single node by address.
      *
+     * An address counts as a node only when the network reports it as one
+     * (NODE_STATUSES); anything else is an empty answer.
+     *
      * @return array<string, mixed>
      */
     public function fetch_validator(string $address): array
     {
         $node = $this->apiGet("/thorchain/node/{$address}");
-        if (!$node || !isset($node['node_address'])) {
-            return [];
-        }
 
+        return $node !== null && self::isNode($node) ? $this->mapSingleNode($node) : [];
+    }
+
+    /**
+     * Is this single answer a node of the network?
+     *
+     * @param array<string, mixed> $node
+     */
+    private static function isNode(array $node): bool
+    {
+        return is_string($node['node_address'] ?? null)
+            && $node['node_address'] !== ''
+            && in_array($node['status'] ?? null, self::NODE_STATUSES, true);
+    }
+
+    /**
+     * @param array<string, mixed> $node
+     * @return array<string, mixed>
+     */
+    private function mapSingleNode(array $node): array
+    {
         // ⚠ NO RANK FROM A SINGLE NODE. A rank is a node's position in the
         // whole bonded list, and one node's answer cannot know it: mapped
         // like a list row at position 0 it read as rank 1. Both writers of
@@ -206,11 +235,32 @@ class ThorchainFetcher implements FetcherInterface
      * Enrich a single node. THORChain returns all data in one call,
      * so this just re-fetches the node — no separate enrichment needed.
      *
+     * A stored address the network no longer reports as a node (`Unknown`) is
+     * passed on as `retired`, without figures: the read worked, and the write
+     * takes a validator off only when the index left it out too
+     * ({@see \BCC\Trust\Onchain\Repositories\ValidatorRepository::enrichByOperator()}).
+     * A failed read stays empty, which is a failure to the scheduler.
+     *
      * @return array<string, mixed>
      */
     public function enrich_validator(string $address, ?object $existingRow = null): array
     {
-        return $this->fetch_validator($address);
+        $node = $this->apiGet("/thorchain/node/{$address}");
+        if ($node === null) {
+            return [];
+        }
+        if (self::isNode($node)) {
+            return $this->mapSingleNode($node);
+        }
+        if (($node['status'] ?? null) !== 'Unknown' || ($node['node_address'] ?? null) !== $address) {
+            return [];
+        }
+
+        return [
+            'operator_address' => $address,
+            'chain_id'         => (int) $this->chain->id,
+            'retired'          => true,
+        ];
     }
 
     /**
