@@ -634,6 +634,45 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         self::assertTrue($this->hold(self::SOL, $ownerKey + ['owner_yes' => 'Yes, by message.'])['ok']);
     }
 
+    /** An old link nobody is recorded for: the owner key needs a yes from everybody, the validator itself can be held at once. */
+    public function testAnUnrecordedLinkNeverDelaysAHoldOnTheValidatorItself(): void
+    {
+        self::assertTrue($this->link(self::STAFF, self::SOL2, self::OTHER)['ok']);
+        global $wpdb;
+        $wpdb->query('DELETE FROM `' . Log::table() . '`');
+
+        self::assertSame('second_person_needed', $this->hold(self::SOL, ['named_address' => self::OWNERKEY], self::STAFF2)['reason']);
+        self::assertTrue($this->hold(self::SOL, [], self::STAFF2)['ok']);
+    }
+
+    /** @return array<string, array{int, int, array<string, string>}> held page, linked page, what the hold names */
+    public static function holdsSetAgain(): array
+    {
+        return [
+            'the validator key' => [self::HUB, self::HUB, []],
+            'a vote account'    => [self::SOL, self::SOL, []],
+            'an owner key'      => [self::SOL, self::SOL2, ['named_address' => self::OWNERKEY]],
+        ];
+    }
+
+    /**
+     * End, link, set again: the last step needs a second person.
+     *
+     * @param array<string, string> $with
+     */
+    #[DataProvider('holdsSetAgain')]
+    public function testWhoeverEndsAHoldAndLinksCannotSetItAgainAlone(int $held, int $linked, array $with): void
+    {
+        $holdId = $this->hold($held, $with)['hold_id'];
+        $reason = 'The key was moved.';
+        self::assertTrue(Service::end(self::STAFF, $held, $holdId, $reason, self::stepUp(self::STAFF, Service::END, $held, Service::endDigest($holdId, $reason)), self::CODE)['ok']);
+        self::assertTrue($this->link(self::STAFF, $linked, self::OTHER)['ok']);
+
+        self::assertSame('second_person_needed', $this->hold($held, $with)['reason']);
+        self::assertSame([], Holds::readActive());
+        self::assertTrue($this->hold($held, $with, self::STAFF2)['ok']);
+    }
+
     /** An owner linked on another chain has nothing to do with an owner key. */
     public function testAnOwnerLinkedOnAnotherChainDoesNotCount(): void
     {
