@@ -30,9 +30,9 @@ final class ValidatorWalletClaimRoutingGuardTest extends TestCase
             'a validator operator claim must be routed to claimByWallet()'
         );
         self::assertMatchesRegularExpression(
-            "/claimByWallet\\([^;]*\\\$pageId, \\\$match\\['owner_key'\\] \\?\\? false\\)/",
+            "/claimByWallet\\([^;]*\\\$pageId, \\\$match\\['owner_key'\\] \\?\\? false, \\\$match\\['proven'\\] \\?\\? null\\)/",
             $body,
-            'with the page it is mirrored onto, and whether the match was the owner key'
+            'with the page it is mirrored onto, whether the match was the owner key, and the vote account that was proven'
         );
     }
 
