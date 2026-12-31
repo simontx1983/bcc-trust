@@ -57,6 +57,10 @@ namespace {
         public static ?int $throwOnCall = null;
         /** @var list<int> F-521: users deleteForUser() purged */
         public static array $deletedFor = [];
+        /** @var list<bool> what deleteForUser() was told, call by call */
+        public static array $accountExists = [];
+        /** false: the delete of the claim rows does not run */
+        public static bool $deleteRuns = true;
         /** C1b-2: the entity claimEntityStrict() names (non-validator keeps the old revoke path); null = no such claim */
         public static ?string $entityType = 'collection';
         /** @var list<int> C1b-2: claim ids claimEntityStrict() read */
@@ -85,6 +89,8 @@ namespace {
             self::$idsThrow = null;
             self::$throwOnCall = null;
             self::$deletedFor = [];
+            self::$accountExists = [];
+            self::$deleteRuns = true;
             self::$entityType = 'collection';
             self::$entityReads = [];
         }
@@ -160,10 +166,13 @@ namespace BCC\Trust\Onchain\Repositories {
                 return \ClaimRevokeWorld::$userClaimIds;
             }
 
-            public static function deleteForUser(int $userId): void
+            public static function deleteForUser(int $userId, bool $accountExists = false): bool
             {
-                \ClaimRevokeWorld::$order[]      = 'delete_for_user';
-                \ClaimRevokeWorld::$deletedFor[] = $userId;
+                \ClaimRevokeWorld::$order[]         = 'delete_for_user';
+                \ClaimRevokeWorld::$deletedFor[]    = $userId;
+                \ClaimRevokeWorld::$accountExists[] = $accountExists;
+
+                return \ClaimRevokeWorld::$deleteRuns;
             }
         }
     }

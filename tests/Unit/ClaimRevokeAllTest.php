@@ -135,6 +135,17 @@ final class ClaimRevokeAllTest extends TestCase
         self::assertSame('delete_for_user', end($order), 'the rows are purged last, after the revoke');
     }
 
+    /** Which rows stay while the account exists: MemberErasurePageFreedIntegrationTest. */
+    public function testAPurgeSaysWhetherTheAccountExistsAndAnswersWhetherItRan(): void
+    {
+        self::assertTrue(ClaimService::purgeForDeletedUser(5));
+        self::assertTrue(ClaimService::purgeForDeletedUser(5, 'member', 5, true));
+        \ClaimRevokeWorld::$deleteRuns = false;
+        self::assertFalse(ClaimService::purgeForDeletedUser(5));
+
+        self::assertSame([false, true, false], \ClaimRevokeWorld::$accountExists);
+    }
+
     /**
      * Like the rest of the account-deletion cleanup, a failed revoke must not
      * block the WordPress deletion: it is logged and the rows are still purged.
@@ -257,8 +268,8 @@ final class ClaimRevokeAllTest extends TestCase
         $purge = 'self::endClaims($userId, $startedBy)';
         $links = 'WalletRepository::deleteForUser($userId)';
         self::assertSame(1, substr_count($code, 'ClaimService::purgeForDeletedUser('));
-        self::assertStringContainsString('ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId)', GateOrder::body($code, 'endClaims'));
-        self::assertSame(2, substr_count($steps, $purge), 'before and after the links go, with the same initiator');
+        self::assertStringContainsString('ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId, $accountExists)', GateOrder::body($code, 'endClaims'));
+        self::assertSame(2, substr_count($steps, $purge), 'before and after the links go, with the same initiator, and every row');
         self::assertSame(1, substr_count($steps, $links));
         self::assertLessThan(strpos($steps, $links), strpos($steps, $purge));
         self::assertGreaterThan(strpos($steps, $links), strrpos($steps, $purge));

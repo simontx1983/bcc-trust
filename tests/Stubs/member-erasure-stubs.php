@@ -559,12 +559,15 @@ namespace BCC\Trust\Onchain\Repositories {
             return lcfirst(str_replace('Repository', '', substr((string) strrchr(static::class, '\\'), 1)));
         }
 
-        public static function deleteForUser(int $userId): void
+        public static function deleteForUser(int $userId): bool
         {
-            if (\ErasureWorld::touch(static::table(), $userId)) {
+            $ran = \ErasureWorld::touch(static::table(), $userId);
+            if ($ran) {
                 unset(\ErasureWorld::$held[static::table() . '.user_id.' . $userId]);
             }
             (\ErasureWorld::$meanwhile[static::table()] ?? static fn () => null)();
+
+            return $ran;
         }
     }
 
@@ -595,16 +598,21 @@ namespace BCC\Trust\Onchain\Services {
         /** @var list<array{0: int, 1: string, 2: int|null}> */
         public static array $purges = [];
 
+        /** @var list<bool> did the account exist, call by call */
+        public static array $accountExists = [];
+
         /** @return array{0: 'member'|'staff'|'system', 1: int|null} */
         public static function initiatorFor(int $subject, int $current): array
         {
             return $current <= 0 ? ['system', null] : ($current === $subject ? ['member', $subject] : ['staff', $current]);
         }
 
-        public static function purgeForDeletedUser(int $userId, string $kind = 'system', ?int $actorId = null): void
+        public static function purgeForDeletedUser(int $userId, string $kind = 'system', ?int $actorId = null, bool $accountExists = false): bool
         {
-            self::$purges[] = [$userId, $kind, $actorId];
-            \BCC\Trust\Onchain\Repositories\ClaimRepository::deleteForUser($userId);
+            self::$purges[]        = [$userId, $kind, $actorId];
+            self::$accountExists[] = $accountExists;
+
+            return \BCC\Trust\Onchain\Repositories\ClaimRepository::deleteForUser($userId);
         }
     }
 }

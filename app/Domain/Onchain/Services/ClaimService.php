@@ -1111,11 +1111,14 @@ class ClaimService {
      * first failure and purges nothing: see revokeAllForUser().) Like the
      * rest of the account-deletion cleanup, no failure blocks the WordPress
      * deletion: the rows are still purged.
+     *
+     * @param bool $accountExists see {@see ClaimRepository::deleteForUser()}
+     * @return bool false when claim rows are left that had to go
      */
-    public static function purgeForDeletedUser(int $userId, string $actorKind = 'system', ?int $actorId = null): void
+    public static function purgeForDeletedUser(int $userId, string $actorKind = 'system', ?int $actorId = null, bool $accountExists = false): bool
     {
         if ($userId <= 0) {
-            return;
+            return true;
         }
         $readFailed = false;
         try {
@@ -1156,7 +1159,8 @@ class ClaimService {
                 \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'deletion_revoke_failed');
             });
         }
-        ClaimRepository::deleteForUser($userId);
+
+        return ClaimRepository::deleteForUser($userId, $accountExists);
     }
 
     /**

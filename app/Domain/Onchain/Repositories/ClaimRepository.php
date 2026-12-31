@@ -1289,16 +1289,10 @@ class ClaimRepository {
         $table = self::table();
 
         // First: the DELETE below no longer matches a blanked row.
-        $keep = "UPDATE {$table} c JOIN {$wpdb->posts} p ON p.ID = c.entity_id AND p.post_author = c.user_id
-                    SET c.wallet_address = '', c.chain_id = 0
-                  WHERE c.user_id = %d AND c.wallet_address = %s
-                    AND c.entity_type = 'page' AND c.status = 'revoked' AND c.claim_role IN ('operator', 'creator')
-                    AND c.verification_method = 'wallet'";
-        $kept = $chainId !== null
-            ? $wpdb->query($wpdb->prepare($keep . ' AND c.chain_id = %d', $userId, $walletAddress, $chainId))
-            : $wpdb->query($wpdb->prepare($keep, $userId, $walletAddress));
-        if ($kept === false) {
-            throw new \RuntimeException('the ended owner row of a removed wallet was not kept: ' . $wpdb->last_error);
+        if ($chainId !== null) {
+            self::blankEndedOwnerRows($userId, ' AND c.wallet_address = %s AND c.chain_id = %d', $walletAddress, $chainId);
+        } else {
+            self::blankEndedOwnerRows($userId, ' AND c.wallet_address = %s', $walletAddress);
         }
 
         // Without a chain (backward compat) the wallet is matched alone.
@@ -1327,7 +1321,29 @@ class ClaimRepository {
     }
 
     /**
-     * Delete the ended owner rows deleteByUserAndWallet() kept whose member
+     * Take the wallet off the member's ended owner rows on pages they are
+     * still the author of.
+     *
+     * @param string $which more conditions on `c`, with a placeholder for each of $args
+     * @throws \RuntimeException when it did not run
+     */
+    private static function blankEndedOwnerRows(int $userId, string $which = '', int|string ...$args): void
+    {
+        global $wpdb;
+        $table = self::table();
+        $sql   = "UPDATE {$table} c JOIN {$wpdb->posts} p ON p.ID = c.entity_id AND p.post_author = c.user_id
+                    SET c.wallet_address = '', c.chain_id = 0
+                  WHERE c.user_id = %d
+                    AND c.entity_type = 'page' AND c.status = 'revoked' AND c.claim_role IN ('operator', 'creator')
+                    AND c.verification_method = 'wallet'";
+        if ($wpdb->query($wpdb->prepare($sql . $which, $userId, ...$args)) === false) {
+            throw new \RuntimeException('ended owner rows were not kept: ' . $wpdb->last_error);
+        }
+    }
+
+    /**
+     * Delete the ended owner rows deleteByUserAndWallet() and deleteForUser()
+     * kept whose member
      * is not the page's author (any more), or whose page is gone: on $pageId,
      * or on every page. Such a row must not outlive the author it is about:
      * should the page be given back to them later, it is theirs. Both
@@ -1362,12 +1378,31 @@ class ClaimRepository {
 
     /**
      * Delete all claims for a user (full account cleanup).
+     *
+     * $accountExists: the deletion may still stop, and the member live on.
+     * Then the one row stays that deleteByUserAndWallet() keeps, too, without
+     * its wallet: the ended owner row on a page they are still the author of.
+     * Without it nothing would say that the page has to be freed.
+     *
+     * @return bool false when the delete did not run
+     * @throws \RuntimeException when the row to keep could not be kept; nothing is deleted then
      */
-    public static function deleteForUser(int $userId): void
+    public static function deleteForUser(int $userId, bool $accountExists = false): bool
     {
         global $wpdb;
         $table = self::table();
-        $wpdb->delete($table, ['user_id' => $userId], ['%d']);
+        if (!$accountExists) {
+            return $wpdb->delete($table, ['user_id' => $userId], ['%d']) !== false;
+        }
+        self::blankEndedOwnerRows($userId);
+
+        return $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$table}
+              WHERE user_id = %d
+                AND NOT (entity_type = 'page' AND status = 'revoked' AND claim_role IN ('operator', 'creator')
+                         AND verification_method = 'wallet' AND wallet_address = '')",
+            $userId
+        )) !== false;
     }
 
     /**

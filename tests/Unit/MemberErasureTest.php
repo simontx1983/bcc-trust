@@ -113,6 +113,7 @@ final class MemberErasureTest extends TestCase
             array_values(array_unique(ClaimService::$purges, SORT_REGULAR)),
             'every try names the one who started it'
         );
+        self::assertSame([true, false, false], array_slice(ClaimService::$accountExists, 0, 3), 'every claim row goes, once the account is gone');
         self::assertSame([], \ErasureWorld::$locks);
     }
 

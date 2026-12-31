@@ -19,7 +19,7 @@ use BCC\Trust\Onchain\Repositories\NftHoldingsRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SignalRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
-use BCC\Trust\Tests\Support\WatcherTables;
+use BCC\Trust\Tests\Support\MemberErasureTables;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -486,33 +486,8 @@ final class MemberErasureIntegrationTest extends TestCase
     private static function installMissingTables(): void
     {
         global $wpdb;
-        require_once dirname(__DIR__) . '/Support/WatcherTables.php';
-        if (!defined('DB_NAME')) {
-            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
-        }
-        $schema  = static function (string $file, string $function): void {
-            require_once dirname(__DIR__, 2) . "/includes/database/schema-{$file}.php";
-            $function();
-        };
-        foreach ([
-            [TableRegistry::pageFollows(), static fn () => WatcherTables::ensure()],
-            [$wpdb->prefix . 'peepso_user_followers', static fn () => WatcherTables::ensure()],
-            [TableRegistry::watchMeta(), static fn () => $schema('watch-meta', 'bcc_trust_create_watch_meta_table')],
-            [TableRegistry::memberErasures(), static fn () => $schema('member-erasures', 'bcc_trust_create_member_erasures_table')],
-            [TableRegistry::userVerifications(), static fn () => $schema('user-verifications', 'bcc_trust_create_user_verifications_table')],
-            [TableRegistry::trustAttestations(), static fn () => $schema('trust-attestations', 'bcc_trust_create_trust_attestations_table')],
-            [TableRegistry::pushSubscriptions(), static fn () => $schema('push-subscriptions', 'bcc_trust_create_push_subscriptions_table')],
-            [TableRegistry::scoreEvents(), static fn () => $schema('score-events', 'bcc_trust_create_score_events_table')],
-            [TableRegistry::pageFlags(), static fn () => $schema('page-flags', 'bcc_trust_create_page_flags_table')],
-            [TableRegistry::questLog(), static fn () => $schema('quest-log', 'bcc_trust_create_quest_log_table')],
-            [DisputeRepository::disputes_table(), static fn () => DisputeRepository::install()],
-            [SignalRepository::table(), static fn () => SignalRepository::install_own_table()],
-        ] as [$table, $install]) {
-            if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
-                $install();
-            }
-            self::assertSame($table, $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)), "{$table} must exist");
-        }
+        require_once dirname(__DIR__) . '/Support/MemberErasureTables.php';
+        MemberErasureTables::ensure();
         foreach (array_unique(array_merge(
             array_column(self::places(), 0),
             [$wpdb->prefix . 'peepso_user_followers', TableRegistry::watchMeta(), TableRegistry::dirtyQueue(), TableRegistry::memberErasures(), TableRegistry::goneHandles(), NftHoldingsRepository::table(), TableRegistry::scores(), TableRegistry::votes(), DisputeRepository::disputes_table()]

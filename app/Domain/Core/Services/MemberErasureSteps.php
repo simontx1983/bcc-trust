@@ -171,7 +171,7 @@ final class MemberErasureSteps
 
         return match ($step) {
             'votes'        => self::votes($userId),
-            'claims'       => self::answer(self::endClaims($userId, $startedBy)),
+            'claims'       => self::answer(self::endClaims($userId, $startedBy, (new MemberErasureRepository())->accountExists($userId))),
             'wallets'      => self::answer(self::removeWallets($userId, $startedBy)),
             'operator'     => self::answer(Plugin::instance()->userLifecycleService()->deleteOperatorProfileOf($userId)),
             'member_info'  => self::answer(Plugin::instance()->userInfoRepository()->deleteByUserId($userId) !== false),
@@ -255,9 +255,13 @@ final class MemberErasureSteps
      * Their claims. Each verified one is revoked first, audited, and its page
      * released (F-521). Touches no wallet link.
      *
-     * @return bool false when claims are left
+     * While the account exists, the row of a page that could not be released
+     * stays, without its wallet, so that PageOwnershipAligner frees the page
+     * also when the deletion stops here. removeWallets() deletes it.
+     *
+     * @return bool false when claims are left that had to go
      */
-    private static function endClaims(int $userId, string $startedBy): bool
+    private static function endClaims(int $userId, string $startedBy, bool $accountExists = false): bool
     {
         // Whoever started the deletion ends the claims, also when the job
         // finishes it later.
@@ -266,10 +270,8 @@ final class MemberErasureSteps
             'staff'  => get_current_user_id() ?: null,
             default  => null,
         };
-        ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId);
 
-        // The delete doesn't say whether it ran, so look.
-        return (new MemberErasureRepository())->countRows(ClaimRepository::table(), 'user_id', $userId) === 0;
+        return ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId, $accountExists);
     }
 
     /**
