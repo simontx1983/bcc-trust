@@ -54,16 +54,16 @@ final class MemberErasureTest extends TestCase
         $events = \ErasureWorld::$events;
         self::assertSame(['row:10', 'handles:10', 'postViews:10', 'votes:10'], array_slice($events, 0, 4));
         self::assertSame(
-            ['nftHoldings:10', 'nftSelection:10', 'claim:10', 'wallet:10', 'claim:10', 'signal:10', 'operator:10', 'wordpress:10'],
-            array_slice($events, 4, 8),
-            'the holdings go before the wallet links they are found through, the claims before and after them, the operator profile once no claim is left'
+            ['claim:10', 'operator:10', 'wordpress:10', 'nftHoldings:10', 'nftSelection:10', 'claim:10', 'wallet:10', 'claim:10', 'signal:10'],
+            array_slice($events, 4, 9),
+            'the claims end while the account exists, then the operator profile; the wallets go right after the account, the holdings before the links they are found through, and the claims before and after those'
         );
         self::assertSame([
             'memberInfo:10', 'selfPage:10', 'fingerprints.user_id:10', 'fraudAnalysis.user_id:10',
             'edges.source_user_id:10', 'edges.target_user_id:10', 'questLog.user_id:10', 'patterns.user_id:10',
             'suspensions.user_id:10', 'pageFlags.user_id:10', 'scoreEvents.actor_user_id:10', 'digestSends.user_id:10',
             'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reports:10',
-        ], array_slice($events, 12));
+        ], array_slice($events, 13));
 
         self::assertArrayNotHasKey(self::ALICE, \ErasureWorld::$users);
         self::assertSame([], \ErasureWorld::$locks, 'no lock is left behind');
@@ -108,7 +108,11 @@ final class MemberErasureTest extends TestCase
         self::assertContains('disputes:20', \ErasureWorld::$events);
         self::assertSame('staff', \ErasureWorld::$rows[self::BOB]['started_by']);
         self::assertTrue(\ErasureWorld::$rows[self::BOB]['was_staff']);
-        self::assertSame([[self::BOB, 'staff', self::STAFF], [self::BOB, 'staff', self::STAFF]], array_slice(ClaimService::$purges, 2));
+        self::assertSame(
+            [[self::ALICE, 'member', self::ALICE], [self::BOB, 'staff', self::STAFF]],
+            array_values(array_unique(ClaimService::$purges, SORT_REGULAR)),
+            'every try names the one who started it'
+        );
         self::assertSame([], \ErasureWorld::$locks);
     }
 
@@ -179,8 +183,8 @@ final class MemberErasureTest extends TestCase
         self::assertTrue(MemberErasure::discardSignup(self::ALICE));
 
         self::assertArrayNotHasKey(self::ALICE, \ErasureWorld::$users);
-        self::assertContains('wallet:10', \ErasureWorld::$events);
         if ($stop !== 'lookup') {
+            self::assertContains('wallet:10', \ErasureWorld::$events);
             self::assertContains('reports:10', \ErasureWorld::$events, 'the steps run without a row, too');
         }
         self::assertSame([], \ErasureWorld::$locks);
@@ -212,7 +216,7 @@ final class MemberErasureTest extends TestCase
             \ErasureWorld::$lookupFails = true;
         }, 99);
 
-        self::assertTrue(MemberErasure::deleteAccount(self::ALICE), 'WordPress removed it, as far as we know');
+        self::assertFalse(MemberErasure::deleteAccount(self::ALICE), 'nobody is told "deleted" as long as it is only probable');
 
         self::assertNotContains('memberInfo:10', \ErasureWorld::$events);
         self::assertArrayHasKey('member_info', \ErasureWorld::$rows[self::ALICE]['open_steps']);
@@ -316,7 +320,7 @@ final class MemberErasureTest extends TestCase
         \ErasureWorld::$fails[$table]               = 'false';
 
         MemberErasure::deleteAccount(self::ALICE);
-        self::assertSame(['wallets' => 'failed'], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertSame(($table === 'claim' ? ['claims' => 'failed'] : []) + ['wallets' => 'failed'], \ErasureWorld::$rows[self::ALICE]['open_steps']);
 
         \ErasureWorld::$fails       = [];
         \ErasureWorld::$now        += 300;
@@ -324,7 +328,7 @@ final class MemberErasureTest extends TestCase
         ClaimService::$purges        = [];
         MemberErasureJob::run();
         self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
-        self::assertSame([[self::ALICE, 'member', self::ALICE], [self::ALICE, 'member', self::ALICE]], ClaimService::$purges, 'the log still names the member as the one who ended it');
+        self::assertSame([[self::ALICE, 'member', self::ALICE]], array_values(array_unique(ClaimService::$purges, SORT_REGULAR)), 'the log still names the member as the one who ended it');
     }
 
     /** @return iterable<string, array{string}> */
@@ -347,6 +351,90 @@ final class MemberErasureTest extends TestCase
         self::assertSame(0, \ErasureWorld::$held['claim.user_id.10'] ?? 0);
         self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
         self::assertSame([], self::errors());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function stopsBeforeTheAccountIsGone(): iterable
+    {
+        yield 'the request ends while WordPress is at work' => ['request'];
+        yield 'WordPress leaves the account'                => ['wordpress'];
+        yield 'nobody can say whether it is gone'           => ['lookup'];
+    }
+
+    /** Without a wallet a member who signs in with it could neither come back nor delete again. */
+    #[DataProvider('stopsBeforeTheAccountIsGone')]
+    public function testAnAccountThatIsNotGoneKeepsItsWallets(string $stop): void
+    {
+        foreach (['nftSelection', 'claim', 'wallet', 'signal'] as $table) {
+            \ErasureWorld::$held["{$table}.user_id.10"] = 2;
+        }
+        \ErasureWorld::$accountStays = $stop === 'wordpress';
+        \add_action('delete_user', static function () use ($stop): void {
+            if ($stop === 'request') {
+                throw new \ErasureDied('the time limit');
+            }
+            \ErasureWorld::$lookupFails = $stop === 'lookup';
+        }, 99);
+
+        try {
+            self::assertFalse(MemberErasure::deleteAccount(self::ALICE), 'so the member is told to try again');
+        } catch (\ErasureDied) {
+        }
+
+        self::assertSame(
+            ['nftSelection.user_id.10' => 2, 'wallet.user_id.10' => 2, 'signal.user_id.10' => 2],
+            array_filter(\ErasureWorld::$held),
+            'only the claims have ended'
+        );
+        if ($stop === 'lookup') {
+            return; // the account may be gone: the test above has its next round
+        }
+
+        // The job takes the deletion back and touches no wallet either.
+        \ErasureWorld::$now += 300;
+        MemberErasureJob::run();
+        self::assertSame(2, \ErasureWorld::$held['wallet.user_id.10']);
+        self::assertSame([], \ErasureWorld::$rows);
+        self::assertSame([], \ErasureWorld::$handles);
+
+        // And the next try really deletes.
+        \ErasureWorld::$accountStays = false;
+        \ErasureWorld::$hooks['delete_user'][99] = [];
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+        self::assertSame([], array_filter(\ErasureWorld::$held));
+        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
+    }
+
+    public function testTheWalletStepRefusesALivingAccount(): void
+    {
+        self::assertSame(MemberErasureSteps::FAILED, MemberErasureSteps::run('wallets', self::ALICE, 'member', INF));
+        self::assertSame([], \ErasureWorld::$events);
+    }
+
+    /** The first step after the account runs in the same request, also when the time for it is up. */
+    public function testTheWalletsAreFreeWhenTheRequestEnds(): void
+    {
+        \ErasureWorld::$held['wallet.user_id.10'] = 2;
+        \ErasureWorld::$tick                      = 5.0;
+
+        MemberErasure::deleteAccount(self::ALICE);
+
+        self::assertSame([], array_filter(\ErasureWorld::$held));
+        self::assertArrayNotHasKey('wallets', \ErasureWorld::$rows[self::ALICE]['open_steps']);
+        self::assertArrayHasKey('member_info', \ErasureWorld::$rows[self::ALICE]['open_steps'], 'the rest is the job\'s');
+    }
+
+    /** A claim made between the two steps ends with the wallets. */
+    public function testALateClaimEndsWithTheWallets(): void
+    {
+        \add_action('delete_user', static function (): void {
+            \ErasureWorld::$held['claim.user_id.10'] = 1;
+        }, 99);
+
+        MemberErasure::deleteAccount(self::ALICE);
+
+        self::assertSame([], array_filter(\ErasureWorld::$held));
+        self::assertSame([], \ErasureWorld::$rows[self::ALICE]['open_steps']);
     }
 
     /** The posts it is found through go with the account, so it can't be repeated. */

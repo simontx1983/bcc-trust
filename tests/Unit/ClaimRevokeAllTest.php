@@ -252,9 +252,12 @@ final class ClaimRevokeAllTest extends TestCase
     public function testClaimsArePurgedOnlyThroughTheRevokeFirstPath(): void
     {
         // Who the relationship log names, now and in a later try: MemberErasureTest.
-        $steps = GateOrder::body(GateOrder::code('app/Domain/Core/Services/MemberErasureSteps.php'), 'removeWallets');
-        $purge = 'ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId)';
+        $code  = GateOrder::code('app/Domain/Core/Services/MemberErasureSteps.php');
+        $steps = GateOrder::body($code, 'removeWallets');
+        $purge = 'self::endClaims($userId, $startedBy)';
         $links = 'WalletRepository::deleteForUser($userId)';
+        self::assertSame(1, substr_count($code, 'ClaimService::purgeForDeletedUser('));
+        self::assertStringContainsString('ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId)', GateOrder::body($code, 'endClaims'));
         self::assertSame(2, substr_count($steps, $purge), 'before and after the links go, with the same initiator');
         self::assertSame(1, substr_count($steps, $links));
         self::assertLessThan(strpos($steps, $links), strpos($steps, $purge));

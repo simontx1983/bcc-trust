@@ -68,7 +68,8 @@ final class MemberErasure
     /**
      * Delete an account. The one way in for our own code.
      *
-     * @return bool false: "try again". The account is still there.
+     * @return bool false: "try again". The account is still there, or that
+     *              could not be checked: then the job looks again.
      */
     public static function deleteAccount(int $userId): bool
     {
@@ -207,7 +208,11 @@ final class MemberErasure
         }
 
         try {
-            return wp_delete_user($userId) === true && (self::$running[$userId]['gone'] ?? null) !== false;
+            $answer = wp_delete_user($userId) === true;
+            $gone   = self::$running[$userId]['gone'] ?? null;
+
+            // A member is only told "deleted" when it is known.
+            return $answer && ($mustGo ? $gone !== false : $gone === true);
         } finally {
             self::end($userId);
         }

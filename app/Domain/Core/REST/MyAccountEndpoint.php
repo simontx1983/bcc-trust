@@ -530,9 +530,11 @@ final class MyAccountEndpoint
         $deleted = \BCC\Trust\Core\Services\MemberErasure::deleteAccount($userId);
         remove_action('delete_user', $keepRecord, 10);
         if (!$deleted) {
+            // Still there, or nobody could check: so no goodbye mail, and
+            // they stay signed in.
             return ApiResponse::error(
                 'bcc_internal_error',
-                'Could not delete account. Please try again.',
+                'Something went wrong. Try again.',
                 500
             );
         }

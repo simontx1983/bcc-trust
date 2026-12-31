@@ -45,14 +45,20 @@ final class MemberErasureSteps
 
     /**
      * These run while the account still exists: the pages they give back or
-     * recalculate may ask about it, and the logo of an operator profile is
-     * only removed while it is still the member's own. The profile comes
-     * after the claims: without one, nobody can save it again.
+     * recalculate may ask about it, and WordPress deletes the pages an account
+     * is still the author of. The operator profile comes after the claims:
+     * without one, nobody can save it again. Its logo is only removed while
+     * it is the member's own, and staff can hand a deleted member's content
+     * to somebody else.
+     *
+     * The wallet links are not among them: if the deletion stops here, the
+     * member can still sign in and try again.
      */
-    public const WHILE_IT_EXISTS = ['votes', 'wallets', 'operator'];
+    public const WHILE_IT_EXISTS = ['votes', 'claims', 'operator'];
 
-    /** These run once the account is gone. */
+    /** These run once the account is gone. The wallets first: until they are free, nobody can sign up with them. */
     private const ONCE_IT_IS_GONE = [
+        'wallets',
         'member_info',
         'self_page',
         'fingerprints',
@@ -159,6 +165,7 @@ final class MemberErasureSteps
 
         return match ($step) {
             'votes'        => self::votes($userId),
+            'claims'       => self::answer(self::endClaims($userId, $startedBy)),
             'wallets'      => self::answer(self::removeWallets($userId, $startedBy)),
             'operator'     => self::answer(Plugin::instance()->userLifecycleService()->deleteOperatorProfileOf($userId)),
             'member_info'  => self::answer(Plugin::instance()->userInfoRepository()->deleteByUserId($userId) !== false),
@@ -239,20 +246,13 @@ final class MemberErasureSteps
     }
 
     /**
-     * Everything that hangs on their wallet links, as one step: a shared
-     * clean-up of a wallet link can take the place of this method.
+     * Their claims. Each verified one is revoked first, audited, and its page
+     * released (F-521). Touches no wallet link.
      *
-     * NFT holdings have no user_id of their own: they are found through the
-     * wallet links, so they go BEFORE the links. Each verified claim is
-     * revoked first, audited, and its page released (F-521).
-     *
-     * @return bool false when rows are left
+     * @return bool false when claims are left
      */
-    private static function removeWallets(int $userId, string $startedBy): bool
+    private static function endClaims(int $userId, string $startedBy): bool
     {
-        NftHoldingsRepository::deleteForUser($userId);
-        NftSelectionRepository::deleteForUser($userId);
-
         // Whoever started the deletion ends the claims, also when the job
         // finishes it later.
         $actorId = match ($startedBy) {
@@ -261,17 +261,41 @@ final class MemberErasureSteps
             default  => null,
         };
         ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId);
+
+        // The delete doesn't say whether it ran, so look.
+        return (new MemberErasureRepository())->countRows(ClaimRepository::table(), 'user_id', $userId) === 0;
+    }
+
+    /**
+     * Everything that hangs on their wallet links, and the links: a shared
+     * clean-up of a wallet link can take the place of this method. Only for an
+     * account that is gone.
+     *
+     * NFT holdings have no user_id of their own: they are found through the
+     * wallet links, so they go BEFORE the links.
+     *
+     * @return bool false when rows are left, or the account still exists
+     */
+    private static function removeWallets(int $userId, string $startedBy): bool
+    {
+        $repository = new MemberErasureRepository();
+        if ($repository->accountExists($userId)) {
+            return false;
+        }
+
+        NftHoldingsRepository::deleteForUser($userId);
+        NftSelectionRepository::deleteForUser($userId);
+        // A claim made since the claims step ends here, while its page can
+        // still be found through the wallet link.
+        self::endClaims($userId, $startedBy);
         WalletRepository::deleteForUser($userId);
         // Not a duplicate. A claim that is being written locks its wallet
         // link, so the delete of the links waits for it: a claim written
-        // after the first purge is there by now, and only this one ends it.
-        // The first has to stay, because a revoke finds some pages through
-        // the wallet link.
-        ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId);
+        // after the line above is there by now, and only this one ends it.
+        self::endClaims($userId, $startedBy);
         SignalRepository::deleteForUser($userId);
 
         // These deletes don't say whether they ran, so look.
-        $repository = new MemberErasureRepository();
         foreach (self::walletPlaces() as [$table, $column]) {
             if ($repository->countRows($table, $column, $userId) > 0) {
                 return false;
