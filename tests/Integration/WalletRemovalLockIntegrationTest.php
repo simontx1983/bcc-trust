@@ -288,7 +288,7 @@ final class WalletRemovalLockIntegrationTest extends TestCase
 
         $this->first->clearFaultInjection();
         self::assertSame(WalletLinkWriteService::REMOVED, self::remove($a));
-        self::assertSame([self::MEMBER, $a, [], 0], $GLOBALS['bcc_scheduled'][0]['args'] ?? null);
+        self::assertSame([self::MEMBER, $a, [], 0, $this->activeChain], $GLOBALS['bcc_scheduled'][0]['args'] ?? null);
     }
 
     public function testAFailedDeleteIsReportedAsNotRemoved(): void
