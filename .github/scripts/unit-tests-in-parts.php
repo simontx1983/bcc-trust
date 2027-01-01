@@ -14,6 +14,10 @@ declare(strict_types=1);
  * included, with that list: a test that didn't run, or ran twice, makes the whole
  * thing red, just as a failing one does. So does a part that stops early or never
  * starts: its tests are missing.
+ *
+ * Where a part begins depends on how many tests the files have, so a new file can
+ * move a later one into another part. A test that then turns red leans on something
+ * an earlier file left behind: repair that test, not this script.
  */
 
 $root  = dirname(__DIR__, 2);
@@ -135,6 +139,8 @@ foreach (array_keys($files) as $part) {
         // `testX with data set "a"` and `testX with data set #0` are `testX#a` and `testX#0` in the list.
         $ran[]    = $test['class'] . '::' . preg_replace('/^(\w+) with data set (?|"(.*)"|#(-?\d+))$/su', '$1#$2', (string) $test['name']);
         $skipped += isset($test->skipped) ? 1 : 0;
+        // Red even when code after the failure ended PHP with 0.
+        $failed   = $failed || isset($test->failure) || isset($test->error);
     }
 }
 $times = [array_count_values($expected), array_count_values($ran)];
