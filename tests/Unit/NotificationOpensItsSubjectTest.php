@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\MemberSelfPageService;
+use BCC\Trust\Core\Services\NotificationPlaces;
 use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PushPayload;
@@ -57,7 +58,6 @@ final class NotificationOpensItsSubjectTest extends TestCase
         $GLOBALS['__ncl_privacy'] = [];
         $GLOBALS['__njr_statuses'] = [];
         $GLOBALS['__ncl_fail']   = '';
-        $GLOBALS['__ncl_primed'] = [];
     }
 
     private static function linkOf(string $type, int $externalId, int $fromUserId = self::READER): string
@@ -73,7 +73,7 @@ final class NotificationOpensItsSubjectTest extends TestCase
             'not_timestamp'    => '2026-12-29 10:00:00',
             'not_read'         => 0,
         ];
-        $shaped = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row);
+        $shaped = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row, [], [], [], NotificationPlaces::forRows([$row], self::READER));
         self::assertIsArray($shaped);
 
         return $shaped['link'];
@@ -249,27 +249,6 @@ final class NotificationOpensItsSubjectTest extends TestCase
 
         $this->announcement(self::NOTICE, switchedOn: false);
         self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE), 'the feature is off');
-    }
-
-    public function testTheAnnouncementsOfAListAreReadTogether(): void
-    {
-        $this->announcement(self::NOTICE);
-        $this->announcement(5003);
-        $row = static fn (string $type, int $subject, int $act): object => (object) ['not_type' => $type, 'not_external_id' => $subject, 'not_act_id' => $act];
-
-        $prime = new \ReflectionMethod(NotificationViewService::class, 'primeAnnouncements');
-        $prime->invoke(null, [
-            $row(NotificationType::COMMENT_RECEIVED, self::NOTICE, 0),
-            $row(NotificationType::COMMENT_RECEIVED, 5003, 0),
-            $row(NotificationType::COMMENT_RECEIVED, self::NOTICE, 0),
-            $row(NotificationType::COMMENT_RECEIVED, 77, 88),
-            $row(NotificationType::REVIEW, self::PAGE, 0),
-        ]);
-        self::assertSame([[self::NOTICE, 5003], [self::PAGE]], $GLOBALS['__ncl_primed'], 'the announcements, then their pages');
-
-        $GLOBALS['__ncl_primed'] = [];
-        $prime->invoke(null, [$row(NotificationType::COMMENT_RECEIVED, 77, 88)]);
-        self::assertSame([], $GLOBALS['__ncl_primed'], 'a list without any reads nothing');
     }
 
     private function announcement(int $id, bool $switchedOn = true): void

@@ -45,7 +45,45 @@ namespace {
             public string $post_type = '';
             public string $post_status = '';
             public string $post_title = '';
+            public string $post_name = '';
             public int $post_author = 0;
+        }
+    }
+
+    /**
+     * Pages come from the `__bcc_posts` map, as in announcement-endpoint-stubs.
+     * A group is a real row here (the PeepSoGroup double inserts it), so it is
+     * read from the table: GroupContextResolver finds no group otherwise.
+     */
+    if (!function_exists('get_post')) {
+        /** @return object|null */
+        function get_post($id = null)
+        {
+            $id    = (int) $id;
+            $known = $GLOBALS['__bcc_posts'][$id] ?? null;
+            if ($known !== null || $id <= 0) {
+                return $known;
+            }
+
+            $wpdb = $GLOBALS['wpdb'];
+            $row  = $wpdb->get_row($wpdb->prepare(
+                "SELECT ID, post_type, post_status, post_title, post_name, post_author
+                 FROM `{$wpdb->posts}` WHERE ID = %d AND post_type = 'peepso-group' LIMIT 1",
+                $id
+            ));
+            if ($row === null) {
+                return null;
+            }
+
+            $post              = new WP_Post();
+            $post->ID          = (int) $row->ID;
+            $post->post_type   = (string) $row->post_type;
+            $post->post_status = (string) $row->post_status;
+            $post->post_title  = (string) $row->post_title;
+            $post->post_name   = (string) $row->post_name;
+            $post->post_author = (int) $row->post_author;
+
+            return $post;
         }
     }
 
@@ -279,6 +317,13 @@ namespace {
             }
 
             return $out;
+        }
+    }
+
+    if (!function_exists('_prime_post_caches')) {
+        /** No object cache here; every read goes to the engine. */
+        function _prime_post_caches(array $ids, bool $updateTermCache = true, bool $updateMetaCache = true): void
+        {
         }
     }
 

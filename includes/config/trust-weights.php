@@ -73,11 +73,3 @@ define('BCC_TRUST_FRAUD_PENALTY_MULTIPLIER', 0.5);
 define('BCC_TRUST_GITHUB_AGE_THRESHOLD', 365);
 define('BCC_TRUST_GITHUB_FOLLOWERS_THRESHOLD', 20);
 define('BCC_TRUST_GITHUB_REPOS_THRESHOLD', 10);
-
-// ======================================================
-// NFT COLLECTION TRUST BOOSTS
-// ======================================================
-define('BCC_TRUST_NFT_CREATOR_BOOST', 2.0);
-define('BCC_TRUST_NFT_CREATOR_MAX',  10.0);
-define('BCC_TRUST_NFT_HOLDER_BOOST', 0.5);
-define('BCC_TRUST_NFT_HOLDER_MAX',   2.5);

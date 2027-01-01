@@ -1,7 +1,7 @@
 <?php
 /**
  * Scoring Configuration
- * Score velocity, coordination detection, account age, GitHub integration
+ * Start score, score velocity, account age, GitHub integration
  */
 if (!defined('ABSPATH')) exit;
 
@@ -30,22 +30,9 @@ define('BCC_TRUST_RETALIATION_WINDOW_DAYS', 14);
 define('BCC_TRUST_MAX_SCORE_CHANGE_PER_DAY', 8);
 
 // ======================================================
-// TEMPORAL COORDINATION DETECTION
-// ======================================================
-define('BCC_TRUST_COORDINATION_ACTION_THRESHOLD', 5);
-define('BCC_TRUST_COORDINATION_WINDOW_SECONDS', 120);
-
-// ======================================================
 // ACCOUNT AGE THRESHOLDS (days)
 // ======================================================
 define('BCC_TRUST_AGE_NEW', 30);           // < 30 days = new account
-define('BCC_TRUST_AGE_ESTABLISHED', 90);   // < 90 days = developing account
-define('BCC_TRUST_AGE_VERIFIED', 1095);    // > 3 years = veteran account
-
-// Vote base-weight multipliers for account age (VoteWeightCalculator)
-define('BCC_TRUST_AGE_NEW_MULTIPLIER', 0.70);
-define('BCC_TRUST_AGE_ESTABLISHED_MULTIPLIER', 0.85);
-define('BCC_TRUST_AGE_VERIFIED_MULTIPLIER', 1.15);
 
 // ======================================================
 // GITHUB INTEGRATION SCORING
@@ -66,8 +53,6 @@ define('BCC_TRUST_GITHUB_WEIGHT_TYPE', 0.05);
 
 // GitHub threshold levels
 define('BCC_TRUST_GITHUB_AGE_VETERAN_YEARS', 10);
-define('BCC_TRUST_GITHUB_AGE_VERIFIED_YEARS', 1);
-define('BCC_TRUST_GITHUB_AGE_ESTABLISHED_MONTHS', 6);
 
 define('BCC_TRUST_GITHUB_FOLLOWERS_ELITE', 10000);
 define('BCC_TRUST_GITHUB_FOLLOWERS_HIGH', 1000);

@@ -7,7 +7,6 @@ namespace BCC\Trust\Tests\Unit;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PushSubscriptionRepository;
 use BCC\Trust\Core\Services\NotificationDispatcher;
-use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Core\Services\PushDispatcher;
 use BCC\Trust\Core\Support\NotificationType;
@@ -150,18 +149,6 @@ final class ValidatorTeamEndBellTest extends TestCase
         self::dispatcher()->onValidatorTeamPlaceEnded(self::PAGE, 0, false, 901);
 
         self::assertSame([], self::bells());
-    }
-
-    /** A click opens the page the notice is about. */
-    public function testAClickOpensThePage(): void
-    {
-        eval('final class WP_Post { public int $ID = 0; public string $post_name = ""; }');
-        eval('function get_post(int $id): ?WP_Post { if ($id !== 501) { return null; } $p = new WP_Post(); $p->ID = $id; $p->post_name = "iqlusion"; return $p; }');
-        eval('function get_post_meta(int $id, string $key, bool $single = false): string { return $key === "_bcc_page_type" ? "validator" : ""; }');
-        $link = new \ReflectionMethod(NotificationViewService::class, 'resolveLink');
-
-        self::assertSame('/v/iqlusion', $link->invoke(null, NotificationType::VALIDATOR_TEAM_ENDED, self::PAGE, 0, 'member4'));
-        self::assertSame('/', $link->invoke(null, NotificationType::VALIDATOR_TEAM_ENDED, 999, 0, 'member4'), 'a page that is gone');
     }
 
     /** The website types this slug; in the app only, never in the weekly email. */

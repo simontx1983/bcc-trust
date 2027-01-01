@@ -14,7 +14,7 @@
  * short-circuits — no double events, no double DB writes.
  *
  * Threshold:
- *   - Default: 3 (three distinct CREDIBLE reporters — see below).
+ *   - Default: BCC_TRUST_AUTOHIDE_REPORTS distinct CREDIBLE reporters (see below).
  *   - Override: `wp_options['bcc_autohide_threshold']` (positive int).
  *   - Disable: set to 0 (still allows admin Hide; just won't auto).
  *
@@ -51,7 +51,7 @@ if (!defined('ABSPATH')) {
 
 final class AutoHideService
 {
-    public const DEFAULT_THRESHOLD = 3;
+    public const DEFAULT_THRESHOLD = BCC_TRUST_AUTOHIDE_REPORTS;
 
     public const REASON_AUTOHIDE_THRESHOLD = 'autohide_threshold';
 
@@ -66,7 +66,7 @@ final class AutoHideService
      * including all that queued during the cooldown, so a post can hide
      * on that first post-cooldown report.
      */
-    public const REHIDE_COOLDOWN_SECONDS = 7 * 86400;
+    public const REHIDE_COOLDOWN_SECONDS = BCC_TRUST_AUTOHIDE_REST_DAYS * 86400;
 
     /**
      * Post meta on the activity's backing wp_post holding the cooldown's
