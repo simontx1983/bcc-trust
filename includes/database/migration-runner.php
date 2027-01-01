@@ -508,6 +508,13 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_hall_identity_2026_12_refreshed',
                 'callback'    => 'bcc_trust_refresh_chain_identity',
             ],
+            // Juno's text once more, for an install that already ran the step
+            // above: only where the stored text is still the one it wrote.
+            [
+                'id'          => 'juno_description_2026_12_v1',
+                'done_option' => 'bcc_trust_juno_description_2026_12_refreshed',
+                'callback'    => 'bcc_trust_refresh_juno_description',
+            ],
             // Cached wp_users rows may carry PeepSo's computed name instead
             // of the stored one. Drops those entries only, once. See
             // flush-object-cache-display-names.php.
@@ -515,6 +522,13 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'id'          => 'forget_cached_member_rows_v1',
                 'done_option' => 'bcc_trust_cached_member_rows_forgotten_v1',
                 'callback'    => 'bcc_trust_forget_cached_member_rows',
+            ],
+            // Address changes from before the table of former addresses. See
+            // copy-former-addresses.php.
+            [
+                'id'          => 'copy_former_addresses_v1',
+                'done_option' => 'bcc_onchain_former_addresses_copied_v1',
+                'callback'    => 'bcc_onchain_copy_former_addresses',
             ],
         ];
     }

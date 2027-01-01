@@ -41,6 +41,9 @@ final class ValidatorRelationshipLogRepository
 
     public const ACTOR_KINDS = ['staff', 'member', 'system'];
 
+    /** A member with a held key connected was refused. */
+    public const CLAIM_HOLD_TRY = 'claim_hold_try';
+
     public const MAX_ACTION_LENGTH        = 40;
     public const MAX_EVIDENCE_NOTE_LENGTH = 2000;
     public const MAX_EVIDENCE_REF_LENGTH  = 2048;
@@ -268,6 +271,36 @@ final class ValidatorRelationshipLogRepository
               AND JSON_VALID(payload) AND JSON_EXTRACT(payload, '$.validator_id') = %d
             ORDER BY seq DESC LIMIT 1", $userId, $validatorId), __FUNCTION__, true);
         return $row === null ? null : get_object_vars($row);
+    }
+
+    /**
+     * The members refused on this page because of a claiming hold, newest
+     * first, since $sinceUtc.
+     *
+     * @return list<array{user_id: int, hold_id: int}>
+     * @throws RepositoryReadFailure
+     */
+    public static function claimHoldTries(int $pageId, string $sinceUtc, int $limit): array
+    {
+        global $wpdb;
+        $rows  = self::runRead($wpdb->prepare(
+            'SELECT subject_user_id, payload FROM ' . self::table() . " WHERE page_id = %d AND action = %s AND created_at >= %s ORDER BY seq DESC LIMIT %d",
+            $pageId,
+            self::CLAIM_HOLD_TRY,
+            $sinceUtc,
+            self::bounded($limit)
+        ), __FUNCTION__, true);
+        $tries = [];
+        foreach ($rows as $row) {
+            $values  = get_object_vars($row);
+            $payload = json_decode((string) ($values['payload'] ?? ''), true);
+            $tries[] = [
+                'user_id' => (int) ($values['subject_user_id'] ?? 0),
+                'hold_id' => is_array($payload) ? (int) ($payload['hold_id'] ?? 0) : 0,
+            ];
+        }
+
+        return $tries;
     }
 
     /**

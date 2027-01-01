@@ -41,11 +41,16 @@ final class DelegationVerdict
      *                   amount observed (display units), or null when no
      *                   wallet returned a real amount (pure-UNKNOWN).
      *                   Diagnostic only — never trusted to widen the outcome.
+     * @param bool $noWallet INELIGIBLE only: nothing was asked of the chain,
+     *                   because the member has no wallet on it. The revoke
+     *                   sweep has a limit for that
+     *                   ({@see \BCC\Trust\Onchain\Services\MissingWalletStop}).
      */
     private function __construct(
         public readonly string $outcome,
         public readonly float  $minStake,
         public readonly ?float $bestKnownStake,
+        public readonly bool   $noWallet = false,
     ) {}
 
     public static function eligible(float $minStake, float $bestKnownStake): self
@@ -56,6 +61,12 @@ final class DelegationVerdict
     public static function ineligible(float $minStake, float $bestKnownStake): self
     {
         return new self(self::INELIGIBLE, $minStake, $bestKnownStake);
+    }
+
+    /** INELIGIBLE because the member has no wallet on the chain. Only after a wallet read that ran. */
+    public static function noWallet(float $minStake): self
+    {
+        return new self(self::INELIGIBLE, $minStake, 0.0, true);
     }
 
     public static function unknown(float $minStake, ?float $bestKnownStake): self

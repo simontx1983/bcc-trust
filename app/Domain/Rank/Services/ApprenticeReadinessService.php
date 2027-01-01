@@ -133,16 +133,33 @@ class ApprenticeReadinessService
                 continue;
             }
 
-            if (!$this->rankState->awardApprentice($userId)) {
-                continue; // Row already exists (race) — leave pending resolution to the winner.
+            if ($this->rankState->awardApprentice($userId)) {
+                $rank = 'apprentice';
+                $awarded++;
+            } else {
+                // Not written: the member has a rank row already (an earlier
+                // run stopped before it closed this row), or the write failed.
+                $rank = $this->rankState->getForUser($userId)?->rank_slug;
+                if ($rank === null) {
+                    \BCC\Core\Log\Logger::warning('[bcc-trust] apprentice award failed: retried by the next sweep', [
+                        'user_id' => $userId,
+                    ]);
+                    continue;
+                }
             }
-            $this->pending->resolve($userId, 'confirmed');
-            $awarded++;
+
+            // Only the run that closes the row tells the member, so it happens
+            // once whichever run gave the rank. Not closed: another run closed
+            // it, or the write failed and the next sweep closes it and tells.
+            if (!$this->pending->resolve($userId, 'confirmed')) {
+                continue;
+            }
 
             \BCC\Core\Log\Logger::audit('rank_apprentice_awarded', ['user_id' => $userId]);
-            // The existing promotion chain: bell notification +
-            // celebration stash both subscribe to this action.
-            do_action('bcc_rank_awarded', $userId, 'apprentice', '');
+            if ($rank === 'apprentice') {
+                // The bell notification subscribes to this action.
+                do_action('bcc_rank_awarded', $userId, 'apprentice', '');
+            }
         }
 
         return $awarded;

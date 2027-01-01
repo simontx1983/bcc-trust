@@ -294,6 +294,9 @@ namespace BCC\Trust\Onchain\Support {
     if (!class_exists(__NAMESPACE__ . '\\ApiRetry', false)) {
         final class ApiRetry
         {
+            /** The real one's: the least time a fair attempt needs. */
+            const MIN_ATTEMPT_BUDGET = 5;
+
             /** @var list<mixed> Responses returned FIFO; empty queue = WP_Error. */
             public static array $queue = [];
 

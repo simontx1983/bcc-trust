@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Onchain\Tests\Integration;
 
 use BCC\Core\DB\DB;
+use BCC\Trust\Onchain\Repositories\FormerAddressRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorPageTitleRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ValidatorPageTitleSync;
@@ -71,6 +72,7 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
             $wpdb->delete($wpdb->postmeta, ['meta_key' => $key]);
         }
         $wpdb->query('DELETE FROM `' . DB::table('onchain_claims') . '`');
+        $wpdb->query('DELETE FROM `' . FormerAddressRepository::table() . '`');
         delete_option(ValidatorPageTitleSync::STOP_OPTION);
         $GLOBALS['__onchain_posts_cleaned'] = [];
     }
@@ -152,6 +154,22 @@ final class ValidatorPageTitleSyncIntegrationTest extends TestCase
         self::assertSame(['Full', 'Eight'], [self::title($full), self::title($thor)]);
         self::assertSame([$short, $full, $thor], $GLOBALS['__onchain_posts_cleaned']);
         self::assertSame([], self::counts(), 'a second run has nothing to do');
+    }
+
+    /** A title made of the address a validator had before is still an address, also when somebody saved the page. */
+    public function testATitleMadeOfAFormerAddressFollows(): void
+    {
+        global $wpdb;
+        $former = '4Vc1fJcfUfPYsW1fL2tJxqPmB9d7sWZr6kGh3nQxKq9Z';
+        $saved  = ['post_modified_gmt' => '2026-11-02 00:00:00'];
+        $page   = self::page('4Vc1fJ...Kq9Z', 'Name', $saved);
+        $other  = self::page('4Vc1fJ...Kq9Z', 'Other', $saved);
+        $id     = (int) $wpdb->get_var("SELECT meta_value FROM `{$wpdb->postmeta}` WHERE post_id = {$page} AND meta_key = '_bcc_onchain_validator_id'");
+        FormerAddressRepository::add($id, 1000, '1stOldAddress1111111111111111111111111111111', 'staff');
+        FormerAddressRepository::add($id, 1000, $former, 'run');
+
+        self::assertSame(['updated' => 1, 'from_address' => 1, 'edited' => 1], self::counts());
+        self::assertSame(['Name', '4Vc1fJ...Kq9Z'], [self::title($page), self::title($other)]);
     }
 
     public function testARenameIsFollowedAndAgainAfterThat(): void

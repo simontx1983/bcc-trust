@@ -7,17 +7,25 @@ use BCC\Core\Log\Logger as CoreLogger;
 use BCC\Core\Permissions\Permissions;
 use BCC\Core\ServiceLocator;
 use BCC\Trust\Core\Security\AuditLogger;
+use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Disputes\DisputesPlugin;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\VoteContextDTO;
 use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Disputes\Services\DisputeDecisionException;
 use BCC\Trust\Disputes\Services\DisputeNotificationService;
+use BCC\Trust\Disputes\Services\DisputeRoomService;
+use BCC\Trust\Disputes\Services\DisputeSubjects;
 use BCC\Trust\Disputes\Services\DisputeVoteException;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -59,6 +67,18 @@ class DisputeController
             'permission_callback' => function () { return is_user_logged_in() && Permissions::is_not_suspended(null, false); },
         ]);
 
+        // The dispute room: what the viewer may vote on, and the ended ones
+        // they voted on.
+        register_rest_route(self::NS, '/disputes/open', [
+            'methods'             => WP_REST_Server::READABLE,
+            'callback'            => [$this, 'open_disputes'],
+            'permission_callback' => function () { return is_user_logged_in() && Permissions::is_not_suspended(null, false); },
+            'args'                => [
+                'cursor' => ['required' => false, 'type' => 'string', 'default' => ''],
+                'limit'  => ['required' => false, 'type' => 'integer', 'minimum' => 1, 'maximum' => DisputeRoomService::MAX_LIMIT, 'default' => DisputeRoomService::MAX_LIMIT],
+            ],
+        ]);
+
         // Community dispute vote (Rank Phase 6 — rides the poll engine).
         // POST casts or (when an active ballot exists) changes; DELETE
         // withdraws; GET returns the viewer's C10-safe vote state.
@@ -97,13 +117,18 @@ class DisputeController
             ],
         ]);
 
-        // Admin force-resolve
+        // Staff decision. `downvote_mark` says which state of the downvote it
+        // is about; without the current one the answer is `downvote_changed`,
+        // with the downvote as it is now and its mark.
         register_rest_route(self::NS, '/disputes/(?P<id>\d+)/resolve', [
             'methods'             => WP_REST_Server::CREATABLE,
             'callback'            => [$this, 'force_resolve'],
             'permission_callback' => [\BCC\Trust\Core\Support\BearerAuth::class, 'requireAdmin'],
             'args'                => [
-                'decision' => ['required' => true, 'type' => 'string', 'enum' => ['accepted', 'rejected']],
+                'decision'      => ['required' => true,  'type' => 'string', 'enum' => DisputeStatus::STAFF_DECISIONS],
+                'reason'        => ['required' => false, 'type' => 'string', 'sanitize_callback' => 'sanitize_textarea_field', 'default' => ''],
+                'apply_penalty' => ['required' => false, 'type' => 'boolean'],
+                'downvote_mark' => ['required' => false, 'type' => 'string', 'sanitize_callback' => 'sanitize_key', 'default' => ''],
             ],
         ]);
 
@@ -154,7 +179,10 @@ class DisputeController
         $voter_id = $vote->voter_user_id;
 
         // Only page owner can dispute
-        $ownsPage = Permissions::owns_page($page_id, $current_user_id);
+        $ownsPage = self::isPageOwner($page_id, $current_user_id);
+        if ($ownsPage === null) {
+            return $this->unavailable();
+        }
         // Rank Phase 3 shadow canary — log-only, never changes the verdict.
         \BCC\Trust\Core\Services\Capability\CapabilityShadow::observe(
             'open_dispute',
@@ -163,7 +191,7 @@ class DisputeController
             ['page_id' => (int) $page_id]
         );
         if (!$ownsPage) {
-            return $this->error('not_page_owner', 'Only the page owner can dispute votes.', 403);
+            return $this->error('not_page_owner', 'You can only dispute a downvote on your own page or your own profile.', 403);
         }
 
         // Can't dispute your own vote (shouldn't happen but guard it)
@@ -176,6 +204,15 @@ class DisputeController
         // the fraud penalty against the voter.
         if ($vote->vote_type > 0) {
             return $this->error('upvote_not_disputable', 'Only downvotes can be disputed.', 400);
+        }
+
+        // Only a downvote that counts now: the ones list_votes() offers.
+        try {
+            if (\BCC\Trust\Core\Plugin::instance()->voteRepository()->shownDownvoteText($vote_id) === null) {
+                return $this->createDisputeFailure('vote_no_longer_active');
+            }
+        } catch (RepositoryReadFailure) {
+            return $this->createDisputeFailure('tx_failed');
         }
 
         // One active dispute per vote
@@ -213,7 +250,7 @@ class DisputeController
         try {
             $notified = DisputeNotificationService::enqueueAsync(
                 'bcc_disputes_email_voter_opened',
-                [$dispute_id, $voter_id]
+                [$dispute_id, $voter_id, $page_id]
             );
         } catch (\Throwable $e) {
             CoreLogger::error('[bcc-disputes] voter_opened_enqueue_failed', [
@@ -245,52 +282,43 @@ class DisputeController
         ]);
     }
 
-    // ── List votes for a page ─────────────────────────────────────────────────
+    // ── The downvotes an owner can dispute ────────────────────────────────────
 
+    /** GET /disputes/votes/:page_id. A list that can't be read is a 503, never an empty one. */
     public function list_votes(WP_REST_Request $req): WP_REST_Response
     {
         $page_id         = (int) $req->get_param('page_id');
         $current_user_id = get_current_user_id();
 
-        if (!Permissions::owns_page($page_id, $current_user_id) && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()) {
-            return $this->error('forbidden', 'Access denied.', 403);
+        $ownsPage = self::isPageOwner($page_id, $current_user_id);
+        if ($ownsPage !== true && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()) {
+            return $ownsPage === null ? $this->unavailable() : $this->error('forbidden', 'Access denied.', 403);
         }
 
-        if (!ServiceLocator::hasRealService(TrustReadServiceInterface::class)) {
-            CoreLogger::error('[bcc-disputes] ' .'trust_read_service_missing', [
-                'page_id' => $page_id,
-                'operation' => 'list_votes',
-            ]);
-
-            return $this->error('trust_service_unavailable', 'Trust service unavailable.', 503);
-        }
-
-        $service  = ServiceLocator::resolveTrustReadService();
         $page     = max(1, (int) $req->get_param('page'));
         $per_page = min(100, max(1, (int) ($req->get_param('per_page') ?: 50)));
         $offset   = ($page - 1) * $per_page;
 
-        // Pagination pushed into the DB query — only the requested page is fetched.
-        $total = $service->countActiveVotesForPage($page_id);
-        $votes = $service->getActiveVotesForPage($page_id, $per_page, $offset);
+        $repo = \BCC\Trust\Core\Plugin::instance()->voteRepository();
+        try {
+            $total = $repo->countDisputableForPage($page_id);
+            $votes = $repo->disputableForPage($page_id, $per_page, $offset);
+        } catch (RepositoryReadFailure) {
+            return $this->unavailable();
+        }
 
-        $voteIds = array_map(static fn(array $vote): int => (int) $vote['id'], $votes);
-        $disputedVoteIds = DisputeRepository::getDisputedVoteIds($voteIds);
-
-        $names = self::visibleNames(
-            array_map(static fn(array $vote): int => (int) ($vote['voter_user_id'] ?? 0), $votes),
-            $current_user_id
-        );
+        $disputedVoteIds = DisputeRepository::getDisputedVoteIds(array_column($votes, 'id'));
+        $names           = self::visibleNames(array_column($votes, 'voter_user_id'), $current_user_id);
 
         $response = ApiResponse::ok(array_map(function (array $vote) use ($disputedVoteIds, $names) {
             return [
-                'id' => (int) $vote['id'],
-                'voter_name' => $names[(int) ($vote['voter_user_id'] ?? 0)] ?? 'Unknown',
-                'vote_type' => (int) $vote['vote_type'] > 0 ? 'upvote' : 'downvote',
-                'weight' => round((float) $vote['weight'], 2),
-                'reason' => $vote['reason'] ?? '',
-                'date' => $vote['created_at'] ?? null,
-                'already_disputed' => isset($disputedVoteIds[(int) $vote['id']]),
+                'id' => $vote['id'],
+                'voter_name' => $names[$vote['voter_user_id']] ?? 'Unknown',
+                'vote_type' => 'downvote',
+                'weight' => round($vote['weight'], 2),
+                'reason' => $vote['reason'],
+                'date' => $vote['created_at'],
+                'already_disputed' => isset($disputedVoteIds[$vote['id']]),
             ];
         }, $votes));
         $response->header('X-WP-Total', (string) $total);
@@ -313,11 +341,9 @@ class DisputeController
         // they own the page. Without this gate an attacker could probe any
         // page_id to learn whether they have disputes against it. Admins
         // bypass via BearerAuth::requireAdmin().
-        if ($page_id !== null && $page_id > 0
-            && !Permissions::owns_page($page_id, $userId)
-            && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()
-        ) {
-            return $this->error('forbidden', 'You do not own this page.', 403);
+        $ownsPage = $page_id === null || $page_id <= 0 ? true : self::isPageOwner($page_id, $userId);
+        if ($ownsPage !== true && !\BCC\Trust\Core\Support\BearerAuth::requireAdmin()) {
+            return $ownsPage === null ? $this->unavailable() : $this->error('forbidden', 'You do not own this page.', 403);
         }
 
         $total = DisputeRepository::countByReporter($userId, $page_id);
@@ -329,14 +355,35 @@ class DisputeController
             $memberIds[] = $row->reporter_id;
         }
         $names = self::visibleNames($memberIds, $userId);
+        $gone  = DisputeDecisionRepository::downvoteGoneAmong($rows);
 
         $response = ApiResponse::ok(array_map(
-            fn (DisputeDetailDTO $row): array => $this->formatDispute($row, $names),
+            fn (DisputeDetailDTO $row): array => $this->formatDispute($row, $names, isset($gone[$row->id])),
             $rows
         ));
         $response->header('X-WP-Total', (string) $total);
         $response->header('X-WP-TotalPages', (string) max(1, (int) ceil($total / $per_page)));
         return $response;
+    }
+
+    // ── The dispute room ──────────────────────────────────────────────────────
+
+    /** GET /disputes/open. A list that can't be read is a 503, never an empty one. */
+    public function open_disputes(WP_REST_Request $req): WP_REST_Response
+    {
+        try {
+            $room = DisputesPlugin::instance()->disputeRoomService()->forMember(
+                get_current_user_id(),
+                (string) $req->get_param('cursor'),
+                (int) $req->get_param('limit')
+            );
+        } catch (DisputeVoteException $e) {
+            return $this->disputeVoteError($e);
+        } catch (RepositoryReadFailure) {
+            return $this->noStore(ApiResponse::error('bcc_unavailable', MemberTargetAccess::UNAVAILABLE_MESSAGE, 503));
+        }
+
+        return $this->noStore(ApiResponse::ok($room));
     }
 
     // ── Community dispute vote (poll engine) ──────────────────────────────────
@@ -362,11 +409,6 @@ class DisputeController
             return $this->disputeVoteError($e);
         }
 
-        CoreLogger::audit('dispute_vote_cast', ['dispute_id' => $dispute_id, 'user_id' => $userId, 'choice' => $choice]);
-        AuditLogger::log('dispute_vote_cast', $dispute_id, [
-            'choice' => $choice,
-        ], 'dispute', $userId);
-
         return $this->noStore(ApiResponse::ok($state));
     }
 
@@ -389,16 +431,14 @@ class DisputeController
             return $this->disputeVoteError($e);
         }
 
-        CoreLogger::audit('dispute_vote_withdrawn', ['dispute_id' => $dispute_id, 'user_id' => $userId]);
-        AuditLogger::log('dispute_vote_withdrawn', $dispute_id, [], 'dispute', $userId);
-
         return $this->noStore(ApiResponse::ok($state));
     }
 
     /**
-     * GET /disputes/{id}/vote — the viewer's C10-safe vote state. Open:
-     * status + windows + own-ballot facts ONLY (no tallies). Closed:
-     * outcome + the counted tally.
+     * GET /disputes/{id}/vote — the viewer's C10-safe vote state, and the
+     * text for those who may read it. Open: status + windows + own-ballot
+     * facts ONLY (no tallies). Closed: `awaiting_staff`, then outcome + the
+     * counted tally once decided, for those who may know them.
      */
     public function get_dispute_vote(WP_REST_Request $req): WP_REST_Response
     {
@@ -422,7 +462,7 @@ class DisputeController
     private function disputeVoteError(DisputeVoteException $e): WP_REST_Response
     {
         $resp = match ($e->kind) {
-            DisputeVoteException::KIND_FORBIDDEN        => ApiResponse::error('bcc_dispute_vote_forbidden', $e->getMessage(), 403, ['reason' => $e->reason]),
+            DisputeVoteException::KIND_FORBIDDEN        => ApiResponse::error('bcc_dispute_vote_forbidden', $e->getMessage(), 403, ['reason' => $e->reason] + ($e->points?->toArray() ?? [])),
             DisputeVoteException::KIND_RECAST_EXHAUSTED => ApiResponse::error('bcc_dispute_vote_recast_exhausted', $e->getMessage(), 409),
             DisputeVoteException::KIND_COOLDOWN         => ApiResponse::error('bcc_dispute_vote_cooldown', $e->getMessage(), 429),
             DisputeVoteException::KIND_NOT_FOUND        => ApiResponse::error('bcc_dispute_vote_not_found', $e->getMessage(), 404),
@@ -440,100 +480,45 @@ class DisputeController
         return $resp;
     }
 
-    // ── Admin force-resolve ───────────────────────────────────────────────────
+    // ── Staff decision ────────────────────────────────────────────────────────
 
+    /**
+     * POST /disputes/{id}/resolve — store the staff decision. Every rule is in
+     * DisputeDecisionService, which the wp-admin page uses too.
+     */
     public function force_resolve(WP_REST_Request $req): WP_REST_Response
     {
-        $dispute_id = (int) $req->get_param('id');
-        $decision   = $req->get_param('decision'); // 'accepted' | 'rejected'
+        $penalty = $req->get_param('apply_penalty');
 
-        if (!in_array($decision, ['accepted', 'rejected'], true)) {
-            return $this->error('invalid_decision', 'Decision must be accepted or rejected.', 400);
-        }
-
-        $dispute = DisputeRepository::getDisputeById($dispute_id);
-
-        if (!$dispute) {
-            return $this->error('not_found', 'Dispute not found.', 404);
-        }
-
-        if ($dispute->status !== 'reviewing') {
-            return $this->error('already_resolved', 'This dispute has already been resolved.', 409);
-        }
-
-        $adminId = get_current_user_id();
-
-        // Enqueue async resolution instead of running the adjudicator call
-        // inline. Admin dashboards previously blocked on trust-engine latency
-        // because handle() ran the adjudicator synchronously. The async handler
-        // (handleAsyncResolve → DisputeResolver::handle) remains
-        // idempotent via beginResolveTransaction's WHERE status='reviewing',
-        // so a concurrent poll-close enqueue does not cause double-
-        // adjudication — whichever async job runs first flips the status;
-        // the second sees 0 rows affected and returns race=true.
-        //
-        // If the poll already closed and claimed the enqueue slot, the
-        // admin request cannot claim and returns 409 — the dispute will
-        // resolve on the community vote's terms via the already-queued
-        // job. Admin can refresh to see the final state.
-        if (!DisputeRepository::claimResolutionEnqueue($dispute_id)) {
-            return $this->error(
-                'resolution_in_progress',
-                'A resolution is already queued for this dispute (community vote or a prior admin action). Refresh to see the final status.',
-                409
-            );
-        }
-
-        $enqueued = false;
         try {
-            $enqueued = DisputeNotificationService::enqueueAsync(
-                'bcc_disputes_async_resolve',
-                [
-                    $dispute_id,
-                    (int) $dispute->vote_id,
-                    (int) $dispute->page_id,
-                    (int) $dispute->voter_id,
-                    (int) $dispute->reporter_id,
-                    $decision,
-                ]
+            DisputesPlugin::instance()->disputeDecisionService()->decide(
+                (int) $req->get_param('id'),
+                get_current_user_id(),
+                (string) $req->get_param('decision'),
+                (string) $req->get_param('reason'),
+                $penalty === null ? null : (bool) $penalty,
+                (string) $req->get_param('downvote_mark')
             );
-        } catch (\Throwable $e) {
-            CoreLogger::error('[bcc-disputes] force_resolve_enqueue_exception', [
-                'dispute_id' => $dispute_id,
-                'admin_id'   => $adminId,
-                'decision'   => $decision,
-                'error'      => $e->getMessage(),
-            ]);
-        }
+        } catch (DisputeDecisionException $refusal) {
+            $unavailable = $refusal->kind === DisputeDecisionException::UNAVAILABLE;
 
-        if (!$enqueued) {
-            // resolution_enqueued_at was claimed but no job was queued. Release
-            // the claim so a retry can re-claim — otherwise the claim gate 409s
-            // every retry and reconciliation won't unstick it (majority not
-            // met), silently deferring the admin's decision by up to the full
-            // dispute TTL. We own the claim we just won, so releasing it is
-            // safe. [audit L-B5]
-            DisputeRepository::releaseResolutionEnqueue($dispute_id);
-            CoreLogger::error('[bcc-disputes] force_resolve_enqueue_soft_failed', [
-                'dispute_id' => $dispute_id,
-                'admin_id'   => $adminId,
-                'decision'   => $decision,
-            ]);
-            return $this->error(
-                'enqueue_failed',
-                'Resolution could not be queued (Action Scheduler unavailable). Please retry in a moment.',
-                503
+            return ApiResponse::error(
+                $unavailable ? 'bcc_unavailable' : $refusal->kind,
+                $refusal->getMessage(),
+                match ($refusal->kind) {
+                    DisputeDecisionException::NOT_FOUND            => 404,
+                    DisputeDecisionException::OWN_CASE             => 403,
+                    DisputeDecisionException::REASON_REQUIRED,
+                    DisputeDecisionException::PENALTY_NOT_POSSIBLE => 400,
+                    DisputeDecisionException::UNAVAILABLE          => 503,
+                    default                                        => 409,
+                },
+                $refusal->data
             );
         }
-
-        CoreLogger::audit('dispute_force_resolve_queued', [
-            'dispute_id' => $dispute_id,
-            'admin_id'   => $adminId,
-            'decision'   => $decision,
-        ]);
 
         return ApiResponse::ok([
-            'message' => 'Resolution queued as ' . $decision . '. The dispute will update shortly.',
+            'message' => 'Decision stored. It is carried out in a moment.',
             'status'  => 'queued',
         ]);
     }
@@ -589,18 +574,24 @@ class DisputeController
      * @param array<int, string> $names visibleNames() for this list
      * @return array<string, mixed>
      */
-    private function formatDispute(DisputeDetailDTO $d, array $names): array
+    private function formatDispute(DisputeDetailDTO $d, array $names, bool $downvoteGone): array
     {
         return [
             'id'            => $d->id,
             'vote_id'       => $d->vote_id,
             'page_id'       => $d->page_id,
-            'page_title'    => $d->page_title ?? '',
+            'page_title'    => MemberSelfPageService::isSelfPage($d->page_id) ? DisputeSubjects::OWN_TITLE : ($d->page_title ?? ''),
             'voter_name'    => $names[$d->voter_id] ?? 'Unknown',
             'reporter_name' => $names[$d->reporter_id] ?? null,
             'reason'        => $d->reason,
             'evidence_url'  => $d->evidence_url ?? '',
-            'status'        => $d->status,
+            // "Waiting for staff" is a flag, not a new status word, so a
+            // client that knows only the older words still works.
+            'status'        => $d->status === DisputeStatus::AWAITING_STAFF ? DisputeStatus::REVIEWING : $d->status,
+            'awaiting_staff' => $d->status === DisputeStatus::AWAITING_STAFF,
+            'downvote_gone'  => $downvoteGone,
+            // Ended because the writer deleted the review, not by a decision.
+            'review_deleted' => $d->review_deleted && $d->status === DisputeStatus::DISMISSED,
             'created_at'    => $d->created_at,
             'resolved_at'   => $d->resolved_at,
         ];
@@ -825,13 +816,16 @@ class DisputeController
             ? \BCC\Core\Security\Throttle::isDegraded()
             : false;
 
-        // Stuck async resolutions: dispute claimed an enqueue slot but the
-        // async handler never advanced the status. Configurable threshold;
-        // defaults to 300s (one reconcile cycle).
+        // Decided disputes that are not finished after the threshold.
+        // Configurable; defaults to 300s (one reconcile cycle).
         $stuckThreshold = defined('BCC_DISPUTES_STUCK_THRESHOLD_SECS')
             ? (int) BCC_DISPUTES_STUCK_THRESHOLD_SECS
             : 300;
-        $stuckAsync = DisputeRepository::countStuckAsyncResolutions($stuckThreshold);
+        try {
+            $stuckAsync = DisputeRepository::countNotCarriedOut($stuckThreshold);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            $stuckAsync = null; // Not read, which is not "none".
+        }
 
         return ApiResponse::ok([
             'status'    => 'ok',
@@ -870,11 +864,8 @@ class DisputeController
                 'failures_prev_hour' => DisputeNotificationService::getMailFailuresPrevHour(),
             ],
             'async'     => [
-                // Disputes that claimed an enqueue slot (resolution_enqueued_at
-                // set) but never advanced out of 'reviewing' within the
-                // threshold. Non-zero means the async handler never ran.
-                // Reconciliation Phase A re-enqueues these, but the metric
-                // surfaces the backlog immediately.
+                // Staff decided, but the decision is not carried out within
+                // the threshold. The reconcile sweep keeps trying.
                 'stuck_resolutions'       => $stuckAsync,
                 'stuck_threshold_seconds' => $stuckThreshold,
             ],
@@ -891,6 +882,17 @@ class DisputeController
         return ApiResponse::error($code, $message, $status);
     }
 
+    private function unavailable(): WP_REST_Response
+    {
+        return $this->error('trust_service_unavailable', 'Trust service unavailable.', 503);
+    }
+
+    /** Null when the owner could not be read. */
+    private static function isPageOwner(int $pageId, int $userId): ?bool
+    {
+        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwner($pageId, $userId);
+    }
+
     /**
      * The response for a DisputeRepository::createDispute() that created
      * nothing, by its `db_error` code (pinned by
@@ -900,7 +902,7 @@ class DisputeController
     {
         // Atomic limit check inside transaction returned this error
         if ($dbError === 'dispute_limit_reached') {
-            return $this->error('dispute_limit_reached', 'This page has reached its dispute limit. Please try again later.', 429);
+            return $this->error('dispute_limit_reached', 'This page or profile has reached its dispute limit. Please try again later.', 429);
         }
         if ($dbError === 'reporter_limit_reached') {
             return $this->error('reporter_limit_reached', 'You have too many active disputes. Please wait for existing disputes to resolve.', 429);

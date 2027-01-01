@@ -757,13 +757,14 @@ final class AnnouncementViewServiceTest extends TestCase
             // permalinkFor (F-307) is not a producer: it exposes the ONE
             // permalink composer so the admin moderation queue can link a
             // reported notice without a second copy of the URL shape.
-            ['detail', 'metaKeysRead', 'ownerPage', 'permalinkFor', 'publicPage', 'rotatorPage'],
+            // feedBody is the feed card of §4.32.8: title, summary and date.
+            ['detail', 'feedBody', 'metaKeysRead', 'ownerPage', 'permalinkFor', 'publicPage', 'rotatorPage'],
             $methods,
             'a new public producer needs a contract decision, not just a method'
         );
 
-        // Neither public producer may take a viewer-ish argument.
-        foreach (['publicPage', 'rotatorPage'] as $publicProducer) {
+        // No public producer may take a viewer-ish argument.
+        foreach (['publicPage', 'rotatorPage', 'feedBody'] as $publicProducer) {
             foreach ((new \ReflectionMethod(View::class, $publicProducer))->getParameters() as $p) {
                 self::assertNotContains(
                     $p->getName(),

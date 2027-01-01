@@ -387,10 +387,22 @@ final class ChainRepository
     /**
      * Return all active chains, served from object cache (per-request)
      * backed by a transient (cross-request, works without Redis).
+     * None when they could not be read.
      *
      * @return list<ChainRow>
      */
     private static function getAllCached(): array
+    {
+        return self::getActiveIfRead() ?? [];
+    }
+
+    /**
+     * getActive() for a caller that keeps its answer: null when the chains
+     * could not be read, now or within the last few seconds.
+     *
+     * @return list<ChainRow>|null
+     */
+    public static function getActiveIfRead(): ?array
     {
         // 1. Object cache (fastest — lives for the current request / persistent if Redis is present).
         $cached = wp_cache_get('active_all', self::CACHE_GROUP);
@@ -404,7 +416,7 @@ final class ChainRepository
         // from ever matching a weird non-string cache payload (e.g. a serialized
         // object or an int left by an unrelated plugin writing to the same key).
         if (is_string($cached) && $cached === self::ERROR_SENTINEL) {
-            return [];
+            return null;
         }
 
         // 2. Transient (survives across requests even without a persistent object cache).
@@ -434,7 +446,7 @@ final class ChainRepository
             /** @var list<ChainRow> $rows */
             $rows = self::runRead(
                 "SELECT " . self::COLUMNS . " FROM {$table} WHERE is_active = 1 ORDER BY chain_type ASC, name ASC LIMIT 200",
-                __FUNCTION__,
+                'getAllCached',
                 true
             );
         } catch (RepositoryReadFailure) {
@@ -445,7 +457,7 @@ final class ChainRepository
             // propagate "no chains" to other workers via shared transient storage.
             // (See CACHE INVARIANT at top of class.)
             wp_cache_set('active_all', self::ERROR_SENTINEL, self::CACHE_GROUP, self::errorSentinelTtl());
-            return [];
+            return null;
         }
 
         $ttl = self::ttl();

@@ -23,9 +23,9 @@ namespace {
         public function get_status(): int { return $this->status; }
         public function get_headers(): array { return $this->headers; }
     }
-    final class WP_REST_Server { public const CREATABLE = 'POST'; }
+    final class WP_REST_Server { public const CREATABLE = 'POST'; public const READABLE = 'GET'; }
     function get_current_user_id(): int { return $GLOBALS['validator_write']['actor']; }
-    function register_rest_route(string $namespace, string $route, array $options): void { $GLOBALS['validator_write']['routes'][$namespace . $route] = $options; }
+    function register_rest_route(string $namespace, string $route, array $options): void { $GLOBALS['validator_write']['routes'][$namespace . $route . (isset($GLOBALS['validator_write']['routes'][$namespace . $route]) ? ' ' . $options['methods'] : '')] = $options; }
 }
 
 namespace BCC\Trust\Core\Support {
@@ -79,9 +79,9 @@ namespace BCC\Trust\Onchain\Services {
     }
     final class ValidatorRelationshipService
     {
-        public static function linkOwnerByStaff(int $actor, int $page, int $target, string $type, string $note, ?string $ref, string $id, ?string $code): array
+        public static function linkOwnerByStaff(int $actor, int $page, int $target, string $type, string $note, ?string $ref, string $id, ?string $code, string $ownerYes = ''): array
         {
-            $GLOBALS['validator_write']['writes'][] = ['link', $actor, $page, $target, $type, $note, $ref, $id, $code];
+            $GLOBALS['validator_write']['writes'][] = ['link', $actor, $page, $target, $type, $note, $ref, $id, $code, $ownerYes];
             return $GLOBALS['validator_write']['write_result'];
         }
         public static function revokeOwnerByStaff(int $actor, int $page, int $link, string $reason, string $note, string $id, ?string $code): array

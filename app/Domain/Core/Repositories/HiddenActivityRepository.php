@@ -204,6 +204,52 @@ final class HiddenActivityRepository
     }
 
     /**
+     * The posts of one event that carry a moderation mark, whatever their
+     * status: a post in the trash keeps its mark. The event is named as
+     * ActivityStreamWriter::createBackingPost() writes it (author, module,
+     * sidecar row). One read, so "there is none" and "the read failed" stay
+     * apart.
+     *
+     * Fails closed like hiddenAmong(): a failed read is NULL, never [].
+     *
+     * @param string $moduleId one of PeepSoActivityWriter's names
+     * @return list<int>|null the marked posts, newest first (at most 10), or null when the read failed
+     */
+    public function hiddenPostsOf(int $authorId, string $moduleId, int $sidecarId): ?array
+    {
+        global $wpdb;
+        $table      = TableRegistry::hiddenActivities();
+        $activities = $wpdb->prefix . 'peepso_activities';
+
+        $sql = $wpdb->prepare(
+            "SELECT DISTINCT p.ID
+               FROM {$wpdb->posts} p
+               INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID
+                                              AND pm.meta_key = '_bcc_activity_sidecar_id'
+                                              AND pm.meta_value = %s
+               INNER JOIN {$activities} a ON a.act_external_id = p.ID
+                                         AND a.act_module_id = %d
+               INNER JOIN {$table} h ON h.act_id = a.act_id
+              WHERE p.post_author = %d
+                AND p.post_type = 'peepso-post'
+              ORDER BY p.ID DESC
+              LIMIT 10",
+            (string) $sidecarId,
+            (int) PeepSoActivityWriter::getNumericId($moduleId),
+            $authorId
+        );
+        if (!self::runRead($sql)) {
+            self::recordReadFailure('exists_read_failed', [
+                'sidecar_id' => $sidecarId,
+                'db_error'   => (string) $wpdb->last_error,
+            ]);
+            return null;
+        }
+
+        return array_map('intval', array_values((array) $wpdb->get_col(null)));
+    }
+
+    /**
      * Full list of hidden act_ids — what the feed pipeline merges into
      * its exclusion set. Cache-backed because every feed page fans into
      * this (5 min TTL, generation-busted on every add/remove).

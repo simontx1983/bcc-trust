@@ -176,7 +176,8 @@ namespace BCC\Trust\Onchain\Repositories {
         {
             public const MAX_ATTEMPTS = 5;
             public const MAX_LIFETIME_SECONDS = 1800;
-            public const CODE_REQUIRED_ACTIONS = ['link_owner', 'revoke_owner', 'cancel_link'];
+            /** The real list; ValidatorStepUpServiceTest compares the two. */
+            public const CODE_REQUIRED_ACTIONS = ['link_owner', 'revoke_owner', 'cancel_link', 'hold_claiming', 'end_claim_hold'];
 
             /** @param array<string, mixed> $row */
             public static function create(array $row): void

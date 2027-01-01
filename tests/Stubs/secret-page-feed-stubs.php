@@ -36,6 +36,7 @@
  *   reads    => list<string>        "method:cursor" per ActivityFeedService read
  *   cache    => array<string, mixed> the object cache
  *   errors   => list<string>        the error lines logged
+ *   switch   => mixed               the stored announcements switch (default: on)
  */
 
 declare(strict_types=1);
@@ -146,6 +147,20 @@ namespace {
             }
 
             return $rows;
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Announcements {
+    // AnnouncementFeature calls this unqualified, so PHP resolves it here first.
+    if (!function_exists(__NAMESPACE__ . '\\get_option')) {
+        /**
+         * @param mixed $default
+         * @return mixed
+         */
+        function get_option(string $key, $default = false)
+        {
+            return $key === AnnouncementFeature::OPTION ? ($GLOBALS['__bcc_spf']['switch'] ?? '1') : $default;
         }
     }
 }
@@ -421,8 +436,9 @@ namespace BCC\Trust\Core\Support {
     if (!class_exists(__NAMESPACE__ . '\\ProfileSectionVisibility', false)) {
         final class ProfileSectionVisibility
         {
-            public const SECTION_BLOGS   = 'blogs';
-            public const SECTION_REVIEWS = 'reviews';
+            public const SECTION_BLOGS    = 'blogs';
+            public const SECTION_REVIEWS  = 'reviews';
+            public const SECTION_OPERATOR = 'operator';
 
             /** @param list<int> $ownerIds */
             public static function prime(array $ownerIds): void
@@ -432,6 +448,17 @@ namespace BCC\Trust\Core\Support {
             public static function hides(string $section, int $ownerId, int $viewerId): bool
             {
                 return false;
+            }
+
+            /**
+             * Everybody shows everything here; the switch has its own tests in PagePostsIntegrationTest.
+             *
+             * @param list<int> $ownerIds
+             * @return list<int>
+             */
+            public static function switchedOffAmongOrUnknown(string $section, array $ownerIds): array
+            {
+                return [];
             }
         }
     }

@@ -63,14 +63,15 @@ final class SolanaRowDecisionTest extends TestCase
      * @param list<array<string, mixed>> $entries
      * @param list<array<string, mixed>> $rows
      * @param list<int>                  $loose rows nothing hangs on
+     * @param array<string, array<int, string>> $former who had an address before
      */
-    private static function run_(array $entries, array $rows, bool $clean = true, bool $addNew = true, array $loose = [], int $others = 0): D
+    private static function run_(array $entries, array $rows, bool $clean = true, bool $addNew = true, array $loose = [], int $others = 0, array $former = []): D
     {
         [$moreEntries, $moreRows] = self::others($others);
         $rows      = [...$rows, ...$moreRows];
         $protected = array_fill_keys(array_diff(array_column($rows, 'id'), $loose), true);
 
-        return new D([...$entries, ...$moreEntries], $rows, $protected, $clean, $addNew, self::NOW);
+        return new D([...$entries, ...$moreEntries], $rows, $protected, $clean, $addNew, self::NOW, $former);
     }
 
     /** @return array<string, array<string, mixed>> stored address => what is written */
@@ -382,6 +383,25 @@ final class SolanaRowDecisionTest extends TestCase
         self::assertSame(['I', 'X'], array_keys(self::writes(self::run_($list, $rows))));
         self::assertSame(['I'], array_keys(self::writes(self::run_($list, $rows, addNew: false))));
         self::assertSame(['I', 'X'], array_keys(self::writes(self::run_($list, $rows, clean: false))), 'a list without a baseline may still add');
+    }
+
+    /** ⭐ A new entry under an address another validator had before is held back; the stored one is not touched by it. */
+    public function testANewEntryUnderAFormerAddressIsHeldBack(): void
+    {
+        $rows   = [self::row(1, 'I', 'V')];
+        $former = ['J' => [1 => 'Name'], 'I' => [2 => 'Other'], 'T' => [1 => 'Name']];
+        $list   = [self::entry('I', 'V'), self::entry('J', 'VJ'), self::entry('X', 'VX'), self::entry('T', 'T1'), self::entry('T', 'T2')];
+
+        foreach ([true, false] as $clean) {
+            $d = self::run_($list, $rows, clean: $clean, former: $former);
+            self::assertSame(['I', 'X'], array_keys(self::writes($d)));
+            self::assertSame([['J', 'VJ']], array_map(static fn (array $e): array => [$e['operator_address'], $e['own_vote_account']], $d->heldBack));
+        }
+        self::assertSame([], self::run_($list, $rows, addNew: false, former: $former)->heldBack);
+        self::assertSame([], self::run_($list, $rows)->heldBack);
+
+        $back = self::run_([self::entry('J', 'V')], $rows, former: $former);
+        self::assertSame([[], [D::NEW_IDENTITY, D::WAITING, 'J', 'V']], [$back->heldBack, self::case_($back, 1)], 'its own vote account under it is its own case');
     }
 
     public function testAnUncleanListOnlyRefreshesUnchangedRows(): void

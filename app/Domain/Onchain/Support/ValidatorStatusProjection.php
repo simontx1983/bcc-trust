@@ -62,6 +62,13 @@ final class ValidatorStatusProjection
      */
     public const UNSEEN_RUNS = 2;
 
+    /**
+     * 6 hours: how old the newest clean run may be for a sentence about what a
+     * validator does "in this period". Runs are 4 hours apart, so an older one
+     * means a run failed or was not clean, and the period may be over.
+     */
+    public const LISTING_IS_CURRENT = 21600;
+
     /** The one stored status the unseen rule judges (see the class docblock). */
     public const UNSEEN_JUDGES = 'active';
 
@@ -161,6 +168,27 @@ final class ValidatorStatusProjection
     public static function effective(string $status, int $chainId, ?string $lastIndexedAt): string
     {
         return self::hidesStoredRow($status, $chainId, $lastIndexedAt) ? self::UNKNOWN : $status;
+    }
+
+    /**
+     * Is this stored `inactive` a NEAR validator that its chain still lists,
+     * but that did no work? On NEAR `inactive` is stored for two reasons: the
+     * list no longer has the validator, or it has it with an empty work record
+     * (NearFetcher). Listed means returned by the NEWEST clean run, stricter
+     * than isUnseen(), so the sentence built on it is not said of a validator
+     * that has just left; and that run must be recent (LISTING_IS_CURRENT).
+     * Like servedUptime(), it is asked only for a row that is not hidden.
+     */
+    public static function isListedWithoutWork(string $status, string $chainType, int $chainId, ?string $lastIndexedAt): bool
+    {
+        if ($status !== 'inactive' || $chainType !== 'near' || $lastIndexedAt === null) {
+            return false;
+        }
+        $newest = ValidatorIndexCleanRuns::forChain($chainId)[0] ?? null;
+
+        return $newest !== null
+            && $lastIndexedAt >= $newest
+            && (int) strtotime($newest . ' UTC') >= time() - self::LISTING_IS_CURRENT;
     }
 
     /**

@@ -6,6 +6,7 @@ namespace BCC\Trust\Onchain\Tests\Unit;
 
 use BCC\Trust\Onchain\Fetchers\CosmosFetcher;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -182,6 +183,91 @@ final class CosmosFetcherListHoldingsTest extends TestCase
         self::assertSame(self::CONTRACT_A, $result['items'][0]['contract_address']);
     }
 
+    /**
+     * What one contract answered, and whether that is a read that failed.
+     *
+     * @return array<string, array{int, string, bool}>
+     */
+    public static function answersWithoutAPage(): array
+    {
+        $body = static fn(string $message): string => (string) json_encode(['code' => 2, 'message' => $message]);
+
+        return [
+            'the contract has no such question' => [500, $body('Error parsing into type x::msg::QueryMsg: unknown variant `tokens`: query wasm contract failed'), false],
+            'the same, without the usual ending' => [500, $body('Error parsing into type x::msg::QueryMsg: unknown variant `tokens`'), false],
+            'the contract refuses this owner'   => [500, $body('Cannot decode UTF8 bytes into string: query wasm contract failed'), false],
+            'the node could not run it'         => [500, $body('Error calling the VM: Cache error: query wasm contract failed'), true],
+            'an error without a message'        => [500, '', true],
+            'not found, and nothing more'       => [404, '', true],
+            'the usual status is 500, or 400'   => [400, $body('Error parsing into type x::msg::QueryMsg: unknown variant `tokens`'), false],
+            'the other name for the message'    => [500, '{"error":"Error parsing into type x::msg::QueryMsg: unknown variant `tokens`"}', false],
+            'a gateway with the same words'     => [502, $body('unknown variant `tokens`: query wasm contract failed'), true],
+            'refused by the gateway'            => [403, $body('missing field `key`'), true],
+            'an error page with the same words' => [500, '<html>expected one of; missing field; query wasm contract failed</html>', true],
+            'a message that is not text'        => [500, '{"message":["unknown variant"]}', true],
+            'too many requests'                 => [429, $body('rate limit exceeded'), true],
+            'a page that is not JSON'           => [200, '<html></html>', true],
+            'an answer that only talks of one'  => [200, $body('unknown variant `tokens`: query wasm contract failed'), true],
+            'an answer without tokens'          => [200, '{"data":{"unexpected":true}}', true],
+        ];
+    }
+
+    #[DataProvider('answersWithoutAPage')]
+    public function testAContractThatRefusesIsLeftOutAndNotAFailedRead(int $code, string $body, bool $readFailed): void
+    {
+        $this->registerCollection(self::CONTRACT_A, 'Alpha');
+        $this->registerCollection(self::CONTRACT_B, 'Bravo');
+        $this->registerFirstPage(self::CONTRACT_A, '1');
+        $this->queueMetadata('Alpha #1', null, null);
+        \BCC\Trust\Onchain\Support\ApiRetry::$batchResponses[$this->firstPageUrl(self::CONTRACT_B)]
+            = ['code' => $code, 'body' => $body];
+
+        $result = $this->makeFetcher()->list_holdings(self::WALLET);
+
+        self::assertCount(1, $result['items']);
+        self::assertFalse($result['complete'], 'left out is left out, whatever the reason');
+        self::assertSame($readFailed, $result['read_failed']);
+    }
+
+    public function testARefusalDoesNotHideAnotherContractsFailedRead(): void
+    {
+        $refusal = (string) json_encode(['code' => 2, 'message' => 'unknown variant `tokens`: query wasm contract failed']);
+        $this->registerCollection(self::CONTRACT_A, 'Alpha');
+        $this->registerCollection(self::CONTRACT_B, 'Bravo');
+        \BCC\Trust\Onchain\Support\ApiRetry::$batchResponses[$this->firstPageUrl(self::CONTRACT_A)] = ['code' => 500, 'body' => $refusal];
+        \BCC\Trust\Onchain\Support\ApiRetry::$batchResponses[$this->firstPageUrl(self::CONTRACT_B)] = new \WP_Error('timed out');
+
+        self::assertTrue($this->makeFetcher()->list_holdings(self::WALLET)['read_failed']);
+    }
+
+    /** One fetcher asked twice: the second answer is about the second read. */
+    public function testARefusalIsForgottenOnTheNextRead(): void
+    {
+        $url     = $this->firstPageUrl(self::CONTRACT_A);
+        $fetcher = $this->makeFetcher();
+        $this->registerCollection(self::CONTRACT_A, 'Alpha');
+
+        \BCC\Trust\Onchain\Support\ApiRetry::$batchResponses[$url]
+            = ['code' => 500, 'body' => '{"code":2,"message":"unknown variant `tokens`: query wasm contract failed"}'];
+        self::assertFalse($fetcher->list_holdings(self::WALLET)['read_failed']);
+
+        \BCC\Trust\Onchain\Support\ApiRetry::$batchResponses[$url] = new \WP_Error('timed out');
+        self::assertTrue($fetcher->list_holdings(self::WALLET)['read_failed']);
+    }
+
+    /** A full first page needs the next one; that one is a read like any other. */
+    public function testAWalkThatStopsAtAFailedPageIsAFailedRead(): void
+    {
+        $this->registerCollection(self::CONTRACT_A, 'Alpha');
+        $this->registerFirstPage(self::CONTRACT_A, ...array_map('strval', range(1, 30)));
+        \BCC\Trust\Onchain\Support\ApiRetry::$queue[] = new \WP_Error('timed out');
+
+        $result = $this->makeFetcher()->list_holdings(self::WALLET);
+
+        self::assertSame([], $result['items']);
+        self::assertTrue($result['read_failed']);
+    }
+
     public function testFirstPageWrittenToSharedCacheForCountPath(): void
     {
         $this->registerCollection(self::CONTRACT_A, 'Alpha');
@@ -235,7 +321,7 @@ final class CosmosFetcherListHoldingsTest extends TestCase
         // safely cache it.
         // PR 7.14: `served_from_cache` is additive — nothing was read at all.
         self::assertSame(
-            ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => true, 'served_from_cache' => false],
+            ['items' => [], 'truncated' => false, 'cursor' => null, 'complete' => true, 'served_from_cache' => false, 'read_failed' => false],
             $result
         );
         self::assertSame([], \BCC\Trust\Onchain\Support\ApiRetry::$batchCalls);

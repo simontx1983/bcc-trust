@@ -6,6 +6,7 @@ use BCC\Trust\Core\Services\AdminValidatorReadService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\BearerAuth;
 use BCC\Trust\Onchain\Repositories\ValidatorStepUpRepository;
+use BCC\Trust\Onchain\Services\ClaimHoldService;
 use BCC\Trust\Onchain\Services\ValidatorRelationshipService;
 use BCC\Trust\Onchain\Services\ValidatorStepUpService;
 use WP_REST_Request;
@@ -17,7 +18,8 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * Admin-only transport for the existing owner relationship services.
+ * Admin-only transport for the existing owner relationship services. Its
+ * answers and step-up checks are shared with {@see AdminClaimHoldEndpoint}.
  * @phpstan-import-type StepUpRow from ValidatorStepUpRepository
  */
 final class AdminValidatorWriteEndpoint
@@ -77,9 +79,9 @@ final class AdminValidatorWriteEndpoint
         if (!is_int($target) || $target <= 0) {
             return self::invalid('target_user_id');
         }
-        $password = $body['current_password'] ?? null;
-        if (!is_string($password) || $password === '' || !mb_check_encoding($password, 'UTF-8')) {
-            return self::error('bcc_step_up_failed', 403, ['reason' => 'password']);
+        $credentialRequest = self::credentialRequest($body);
+        if ($credentialRequest instanceof WP_REST_Response) {
+            return $credentialRequest;
         }
         try {
             $projection = AdminValidatorReadService::relationships($pageId);
@@ -95,10 +97,6 @@ final class AdminValidatorWriteEndpoint
                     return self::error('bcc_conflict', 409, ['reason' => 'wallet_owner_present']);
                 }
             }
-            // Credential checking receives only the JSON password, never merged query fields.
-            $credentialRequest = new WP_REST_Request('POST');
-            $credentialRequest->set_header('Content-Type', 'application/json');
-            $credentialRequest->set_body(json_encode(['current_password' => $password], JSON_THROW_ON_ERROR));
             $result = ValidatorStepUpService::start($credentialRequest, get_current_user_id(), $action, $pageId, $target, 'owner');
             if (!$result['ok']) {
                 return self::failure($result);
@@ -121,7 +119,11 @@ final class AdminValidatorWriteEndpoint
         }
         try {
             $row = ValidatorStepUpRepository::find($id, get_current_user_id());
-            if ($row === null || !in_array($row->action, self::ACTIONS, true) || $row->role !== 'owner') {
+            // A hold's step-up carries what it is bound to where these carry the role.
+            $known = $row !== null && (in_array($row->action, self::ACTIONS, true)
+                ? $row->role === 'owner'
+                : in_array($row->action, [ClaimHoldService::HOLD, ClaimHoldService::END], true));
+            if (!$known) {
                 return self::error('bcc_step_up_failed', 403, ['reason' => 'mismatch']);
             }
             $result = ValidatorStepUpService::resend(get_current_user_id(), $id);
@@ -163,17 +165,11 @@ final class AdminValidatorWriteEndpoint
         if ($action !== 'link_owner' && $linkId === null) {
             return self::invalid('linkId');
         }
-        $stepId = $body['step_up_id'] ?? null;
-        $code = $body['code'] ?? null;
-        if ($stepId === null || $stepId === '') {
-            return self::error('bcc_step_up_required', 403);
+        $proof = self::proof($body);
+        if ($proof instanceof WP_REST_Response) {
+            return $proof;
         }
-        if (!is_string($stepId) || !self::validStepId($stepId)) {
-            return self::error('bcc_step_up_failed', 403, ['reason' => 'mismatch']);
-        }
-        if (!is_string($code) || preg_match('/^[0-9]{6}$/D', $code) !== 1) {
-            return self::error('bcc_step_up_failed', 403, ['reason' => 'code']);
-        }
+        ['step_up_id' => $stepId, 'code' => $code] = $proof;
         $noteField = $action === 'link_owner' ? 'evidence_note' : 'note';
         $note = array_key_exists($noteField, $body) ? $body[$noteField] : ($action === 'link_owner' ? null : '');
         if ($action === 'link_owner' ? !self::text($note, 2000) : (!is_string($note) || !mb_check_encoding($note, 'UTF-8') || mb_strlen($note, 'UTF-8') > 2000)) {
@@ -183,6 +179,7 @@ final class AdminValidatorWriteEndpoint
         $type = $body['verification_method'] ?? null;
         $ref = $body['evidence_ref'] ?? null;
         $reason = $body['reason'] ?? null;
+        $yes = $body['owner_yes'] ?? '';
         if ($action === 'link_owner') {
             if (!is_int($target) || $target <= 0) {
                 return self::invalid('user_id');
@@ -195,6 +192,9 @@ final class AdminValidatorWriteEndpoint
             }
             if (!self::text($ref, 500) || !is_string($ref) || !self::validReference($ref)) {
                 return self::invalid('evidence_ref');
+            }
+            if (!is_string($yes) || ($yes !== '' && !self::text($yes, ClaimHoldService::MAX_NOTE))) {
+                return self::invalid('owner_yes');
             }
         } elseif ($action === 'revoke_owner' && (!is_string($reason) || !in_array($reason, ['linked_in_error', 'evidence_withdrawn', 'owner_requested', 'ownership_disputed'], true))) {
             return self::invalid('reason');
@@ -222,10 +222,12 @@ final class AdminValidatorWriteEndpoint
                 return $bindingError;
             }
             $savedLinkId = null;
-            if ($action === 'link_owner' && is_string($type) && is_string($ref) && is_string($note)) {
-                $result = ValidatorRelationshipService::linkOwnerByStaff(get_current_user_id(), $pageId, $target, $type, $note, $ref, $stepId, $code);
+            $mail = [];
+            if ($action === 'link_owner' && is_string($type) && is_string($ref) && is_string($note) && is_string($yes)) {
+                $result = ValidatorRelationshipService::linkOwnerByStaff(get_current_user_id(), $pageId, $target, $type, $note, $ref, $stepId, $code, trim($yes));
                 if ($result['ok']) {
                     $savedLinkId = $result['link_id'];
+                    $mail = array_intersect_key($result, ['mail_sent' => true]);
                 }
             } elseif ($action === 'revoke_owner' && $linkId !== null && is_string($reason) && is_string($note)) {
                 $result = ValidatorRelationshipService::revokeOwnerByStaff(get_current_user_id(), $pageId, $linkId, $reason, $note, $stepId, $code);
@@ -244,7 +246,7 @@ final class AdminValidatorWriteEndpoint
                     if ($updated === null || $updatedOwner === null || $updatedOwner['link_id'] !== $savedLinkId || $updatedOwner['user_id'] !== $target) {
                         return self::savedResultUnavailable();
                     }
-                    return self::ok(['link_id' => $savedLinkId, 'owner' => $updated['owner']], 201);
+                    return self::ok(['link_id' => $savedLinkId, 'owner' => $updated['owner']] + $mail, 201);
                 } catch (\Throwable) {
                     return self::savedResultUnavailable();
                 }
@@ -253,6 +255,46 @@ final class AdminValidatorWriteEndpoint
         } catch (\Throwable) {
             return self::unavailable();
         }
+    }
+
+    /**
+     * The step-up and code of a write, or the refusal.
+     *
+     * @param array<mixed> $body
+     * @return array{step_up_id: string, code: string}|WP_REST_Response
+     */
+    public static function proof(array $body): array|WP_REST_Response
+    {
+        $stepId = $body['step_up_id'] ?? null;
+        $code = $body['code'] ?? null;
+        if ($stepId === null || $stepId === '') {
+            return self::error('bcc_step_up_required', 403);
+        }
+        if (!is_string($stepId) || !self::validStepId($stepId)) {
+            return self::error('bcc_step_up_failed', 403, ['reason' => 'mismatch']);
+        }
+        if (!is_string($code) || preg_match('/^[0-9]{6}$/D', $code) !== 1) {
+            return self::error('bcc_step_up_failed', 403, ['reason' => 'code']);
+        }
+        return ['step_up_id' => $stepId, 'code' => $code];
+    }
+
+    /**
+     * Credential checking receives only the JSON password, never merged query
+     * fields. Or the refusal, when there is none.
+     *
+     * @param array<mixed> $body
+     */
+    public static function credentialRequest(array $body): WP_REST_Request|WP_REST_Response
+    {
+        $password = $body['current_password'] ?? null;
+        if (!is_string($password) || $password === '' || !mb_check_encoding($password, 'UTF-8')) {
+            return self::error('bcc_step_up_failed', 403, ['reason' => 'password']);
+        }
+        $credentialRequest = new WP_REST_Request('POST');
+        $credentialRequest->set_header('Content-Type', 'application/json');
+        $credentialRequest->set_body(json_encode(['current_password' => $password], JSON_THROW_ON_ERROR));
+        return $credentialRequest;
     }
 
     private static function bindingError(string $id, string $action, int $pageId, int $target): ?WP_REST_Response
@@ -277,9 +319,12 @@ final class AdminValidatorWriteEndpoint
     }
 
     /** @param array<string, mixed> $result */
-    private static function failure(array $result, ?string $stepId = null): WP_REST_Response
+    public static function failure(array $result, ?string $stepId = null): WP_REST_Response
     {
         $reason = $result['reason'] ?? $result['error'] ?? 'unavailable';
+        if (isset($result['field'])) {
+            return self::error('bcc_invalid_request', 422, ['field' => $result['field'], 'reason' => $reason]);
+        }
         if ($reason === 'mail_unavailable') {
             return self::error('bcc_unavailable', 503, ['reason' => 'mail_unavailable']);
         }
@@ -306,7 +351,8 @@ final class AdminValidatorWriteEndpoint
             }
             return self::error('bcc_step_up_failed', 403, ['reason' => $publicReason]);
         }
-        if (in_array($reason, ['wallet_owner_present', 'owner_exists', 'validator_has_operator', 'already_cancelled', 'not_cancellable'], true)) {
+        if (in_array($reason, ['wallet_owner_present', 'owner_exists', 'validator_has_operator', 'already_cancelled', 'not_cancellable',
+            'second_person_needed', 'already_on_hold', 'hold_ended', 'nothing_to_hold'], true)) {
             return self::error('bcc_conflict', 409, ['reason' => $reason]);
         }
         if ($reason === 'target_not_eligible') {
@@ -329,7 +375,7 @@ final class AdminValidatorWriteEndpoint
         return self::unavailable();
     }
 
-    private static function routeId(WP_REST_Request $request, string $field): ?int
+    public static function routeId(WP_REST_Request $request, string $field): ?int
     {
         $params = $request->get_url_params();
         $value = $params[$field] ?? null;
@@ -368,7 +414,7 @@ final class AdminValidatorWriteEndpoint
         return ['link_id' => $owner['link_id'], 'user_id' => $owner['user']['user_id'], 'locked' => $owner['locked_for_staff']];
     }
 
-    private static function text(mixed $value, int $limit): bool
+    public static function text(mixed $value, int $limit): bool
     {
         return is_string($value) && trim($value) !== '' && mb_check_encoding($value, 'UTF-8') && mb_strlen($value, 'UTF-8') <= $limit;
     }
@@ -379,7 +425,7 @@ final class AdminValidatorWriteEndpoint
         return is_array($parts) && isset($parts['scheme'], $parts['host']) && in_array(strtolower($parts['scheme']), ['http', 'https'], true) && $parts['host'] !== '';
     }
 
-    private static function adminGate(): ?WP_REST_Response
+    public static function adminGate(): ?WP_REST_Response
     {
         if (get_current_user_id() <= 0) {
             return self::error('bcc_unauthorized', 401);
@@ -396,24 +442,24 @@ final class AdminValidatorWriteEndpoint
     }
 
     /** @param array<string, mixed> $data */
-    private static function ok(array $data, int $status = 200): WP_REST_Response
+    public static function ok(array $data, int $status = 200): WP_REST_Response
     {
         $response = ApiResponse::ok($data, $status);
         $response->header('Cache-Control', 'no-store');
         return $response;
     }
 
-    private static function invalid(string $field): WP_REST_Response
+    public static function invalid(string $field): WP_REST_Response
     {
         return self::error('bcc_invalid_request', 422, ['field' => $field]);
     }
 
-    private static function notFound(): WP_REST_Response
+    public static function notFound(): WP_REST_Response
     {
         return self::error('bcc_not_found', 404);
     }
 
-    private static function unavailable(): WP_REST_Response
+    public static function unavailable(): WP_REST_Response
     {
         return self::error('bcc_unavailable', 503);
     }

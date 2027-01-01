@@ -292,7 +292,8 @@ final class Plugin
     public function divergenceClassifier(): \BCC\Trust\Core\Services\DivergenceStateClassifier
     {
         return $this->divergenceClassifier ??= new \BCC\Trust\Core\Services\DivergenceStateClassifier(
-            $this->attestationRepository()
+            $this->attestationRepository(),
+            $this->voteRepository()
         );
     }
 
@@ -672,6 +673,12 @@ final class Plugin
         return $this->ballotRepository ??= new \BCC\Trust\Rank\Repositories\BallotRepository();
     }
 
+    private ?Services\VotingPoints $votingPoints = null;
+    public function votingPoints(): Services\VotingPoints
+    {
+        return $this->votingPoints ??= new Services\VotingPoints($this->scoreRepository());
+    }
+
     private ?\BCC\Trust\Rank\Services\PollService $pollService = null;
     public function pollService(): \BCC\Trust\Rank\Services\PollService
     {
@@ -679,7 +686,9 @@ final class Plugin
             $this->pollRepository(),
             $this->ballotRepository(),
             $this->clusterFindingsRepository(),
-            $this->rankScoringConfig()
+            $this->rankScoringConfig(),
+            $this->votingPoints(),
+            $this->userInfoRepository()
         );
     }
 
@@ -869,6 +878,16 @@ final class Plugin
         );
     }
 
+    /** The small "me" of GET /me/badges and GET /me/greeting. */
+    private ?Services\ViewerCardService $viewerCardService = null;
+    public function viewerCardService(): Services\ViewerCardService
+    {
+        return $this->viewerCardService ??= new Services\ViewerCardService(
+            $this->reputationRepository(),
+            $this->rankStateService()
+        );
+    }
+
     private ?Services\LivingService $livingService = null;
     public function livingService(): Services\LivingService
     {
@@ -1002,7 +1021,6 @@ final class Plugin
         return $this->cardViewService ??= new Services\CardViewService(
             $this->pageReadModelRepository(),
             $this->reputationRepository(),
-            $this->voteRepository(),
             $this->capabilityResolver(),
             $this->voteService(),
             $this->endorsementService(),
@@ -1275,6 +1293,17 @@ final class Plugin
         return $this->activityStreamWriter ??= new Services\Feed\ActivityStreamWriter(
             $this->watchBatchRepository(),
             $this->peepSoActivityWriter()
+        );
+    }
+
+    private ?Services\Feed\RemovedReviewThread $removedReviewThread = null;
+    public function removedReviewThread(): Services\Feed\RemovedReviewThread
+    {
+        return $this->removedReviewThread ??= new Services\Feed\RemovedReviewThread(
+            $this->voteRepository(),
+            $this->peepSoActivityWriter(),
+            $this->hiddenActivityRepository(),
+            new Repositories\ReviewReplyRepository()
         );
     }
 
@@ -1770,6 +1799,10 @@ final class Plugin
         // and MessagesService::markRead.
         \BCC\Trust\Core\REST\MeBadgesEndpoint::register();
 
+        // Home's own small question: the greeting and the same `me` as the
+        // bell, instead of the member's whole profile.
+        \BCC\Trust\Core\REST\MeGreetingEndpoint::register();
+
         // V2 Phase 2.5: PeepSo profile-fields mirror — the headless
         // analogue of PeepSo's About sub-tab:
         //   GET   /me/profile/fields                       — schema + values + visibility
@@ -2010,6 +2043,7 @@ final class Plugin
         \BCC\Trust\Core\REST\AdminCommunityOwnersEndpoint::register();
         \BCC\Trust\Core\REST\AdminValidatorReadEndpoint::register();
         \BCC\Trust\Core\REST\AdminValidatorWriteEndpoint::register();
+        \BCC\Trust\Core\REST\AdminClaimHoldEndpoint::register();
     }
 
     /** Register post-commit team mail without dropping its optional event identity. */
@@ -2281,6 +2315,10 @@ final class Plugin
             }
         }, 30, 5);
 
+        // A member who removes their own review starts fresh when they write
+        // again. Runs before the writer below (priority 9, the writer is 10).
+        Services\Feed\RemovedReviewThread::registerHooks(fn (): Services\Feed\RemovedReviewThread => $this->removedReviewThread());
+
         add_action('bcc_review_published', function (int $authorId, int $pageId, int $voteId, string $explanation): void {
             try {
                 $this->activityStreamWriter()->handleReviewPublished(
@@ -2507,6 +2545,7 @@ final class Plugin
         // report row. Moderation undo reverses the evidence (§14.1).
         // F-306: a hide upholds every pending report on the target, so each
         // of those reporters is credited too ($upheldIds, the siblings).
+        // A report that a staff member's Delete added earns nothing.
         add_action('bcc_content_hidden_by_admin', function ($targetId, $resolverUserId, $reportId, $upheldIds = []) use ($rankIngest): void {
             $ids = array_unique(array_merge([(int) $reportId], array_map('intval', (array) $upheldIds)));
             $rankIngest(function (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) use ($ids): void {
@@ -2515,7 +2554,7 @@ final class Plugin
                         continue;
                     }
                     $report = $this->contentReportRepository()->findById($id);
-                    if ($report !== null) {
+                    if ($report !== null && $report->comment !== \BCC\Trust\Core\Repositories\ContentReportRepository::STAFF_DELETE_COMMENT) {
                         $i->ingest((int) $report->reporter_user_id, 'report_upheld', $id);
                     }
                 }
@@ -3217,6 +3256,11 @@ final class Plugin
         };
         add_action('bcc_comment_created', $commentReceived, 31, 4);
         add_action('bcc_profile_post_comment_created', $commentReceived, 31, 4);
+
+        // A comment under an announcement tells the page's operator of today.
+        add_action('bcc_announcement_comment_created', function (int $commenterId, int $announcementId, int $pageId): void {
+            $this->notificationDispatcher()->onAnnouncementComment($commenterId, $announcementId, $pageId);
+        }, 30, 3);
 
         // §I1 V2 — primary-Hall post fan-out. Second bcc_post_created
         // subscriber at priority 31 so it runs AFTER the mention

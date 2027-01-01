@@ -27,8 +27,15 @@
  * ⚠ VIEWER-INDEPENDENT. Nothing here reads the current user: the answer is
  * the anonymous one for every caller, an admin included.
  *
- * Paths come from CardUrlMap, the composer every other link goes through, so
- * an entry is byte-for-byte the canonical the page itself declares.
+ * Paths come from CardUrlMap (announcements: AnnouncementViewService's
+ * permalink composer), the composers every other link goes through, so an
+ * entry is byte-for-byte the canonical the page itself declares.
+ *
+ * `updated_at` (F-678, for the sitemap's `<lastmod>`) is on announcements
+ * only: ISO 8601 UTC, the later of the announcement's GMT date and GMT
+ * modified time. A public date belongs to a published text, so members,
+ * pages and groups carry none. An announcement whose timestamp is unset
+ * carries no key rather than an invented date.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -37,6 +44,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\Announcements\AnnouncementFeature;
 use BCC\Trust\Core\Repositories\PublicIndexRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\PageTypeMap;
@@ -48,7 +56,8 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * @phpstan-type IndexPage array{items: list<array{path: string}>, next_after: int|null}
+ * @phpstan-type IndexItem array{path: string, updated_at?: string}
+ * @phpstan-type IndexPage array{items: list<IndexItem>, next_after: int|null}
  */
 final class PublicProfileIndex
 {
@@ -208,6 +217,63 @@ final class PublicProfileIndex
             'items'      => $items,
             'next_after' => self::nextAfter(array_column($rows, 'id'), $limit),
         ];
+    }
+
+    /**
+     * One keyset page of public validator-page announcements (F-678), at
+     * their canonical permalink /v/{slug}/a/{id}. Which rows qualify is
+     * PublicIndexRepository::announcementsAfter(): the announcement public
+     * predicate AND the parent page listed as a validator page.
+     *
+     * With the announcements feature switched off the section is empty and
+     * reads nothing, as every announcement read path answers nothing then.
+     *
+     * @return IndexPage|null
+     */
+    public function announcementsAfter(int $afterId, int $limit): ?array
+    {
+        if ($afterId < 0 || $limit < 1 || $limit > PublicIndexRepository::PAGE_MAX) {
+            return null;
+        }
+        if (!AnnouncementFeature::isEnabled()) {
+            return ['items' => [], 'next_after' => null];
+        }
+
+        $rows = $this->repository->announcementsAfter($afterId, $limit);
+        if ($rows === null) {
+            return null;
+        }
+
+        $items = [];
+        foreach ($rows as $row) {
+            $item = ['path' => AnnouncementViewService::permalinkFor($row['page_slug'], $row['id'])];
+            $iso  = self::isoUtc($row['updated_gmt']);
+            if ($iso !== null) {
+                $item['updated_at'] = $iso;
+            }
+            $items[] = $item;
+        }
+
+        return [
+            'items'      => $items,
+            'next_after' => self::nextAfter(array_column($rows, 'id'), $limit),
+        ];
+    }
+
+    /**
+     * MySQL GMT datetime → ISO 8601 UTC (`2026-01-02T03:04:05Z`). Null for
+     * an empty, zero or unparseable value rather than an invented date.
+     */
+    private static function isoUtc(string $mysqlGmt): ?string
+    {
+        $mysqlGmt = trim($mysqlGmt);
+        if ($mysqlGmt === '' || str_starts_with($mysqlGmt, '0000-00-00')) {
+            return null;
+        }
+
+        $ts = strtotime($mysqlGmt . ' UTC');
+
+        return $ts === false ? null : gmdate('Y-m-d\TH:i:s\Z', $ts);
     }
 
     /**

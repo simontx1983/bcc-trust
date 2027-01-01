@@ -82,7 +82,12 @@ namespace BCC\Trust\Onchain\Repositories {
                 if ($type === null) {
                     return null;
                 }
-                return (object) ['id' => (string) $chainId, 'slug' => 'cosmos', 'chain_type' => $type];
+                return (object) [
+                    'id'            => (string) $chainId,
+                    'slug'          => 'cosmos',
+                    'chain_type'    => $type,
+                    'bech32_prefix' => $GLOBALS['__bcc_deleg_fixture']['prefix'] ?? 'cosmos',
+                ];
             }
         }
     }

@@ -342,9 +342,25 @@ final class BonusService
             return 0.0;
         }
 
-        $signalBonus = array_sum(array_column(SignalRepository::get_for_user($userId), 'score_contribution'));
+        $signalBonus = self::walletBonus(SignalRepository::get_for_user($userId));
 
         return (float) min($signalBonus + ClaimRepository::computePageClaimBonus($userId), BCC_ONCHAIN_MAX_TOTAL_BONUS);
+    }
+
+    /**
+     * What a member's wallets bring: on each network the best wallet counts.
+     *
+     * @param array<int, array<string, mixed>> $signalRows the member's stored signal rows
+     */
+    public static function walletBonus(array $signalRows): float
+    {
+        $best = [];
+        foreach ($signalRows as $row) {
+            $chain        = strtolower((string) ($row['chain'] ?? ''));
+            $best[$chain] = max($best[$chain] ?? 0.0, (float) ($row['score_contribution'] ?? 0));
+        }
+
+        return (float) array_sum($best);
     }
 
     /**

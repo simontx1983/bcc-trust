@@ -32,6 +32,7 @@ namespace {
             public string $post_content = '';
             public string $post_excerpt = '';
             public string $post_date_gmt = '';
+            public int $post_parent = 0;
         }
     }
 
@@ -41,7 +42,7 @@ namespace {
         {
             global $wpdb;
             $row = $wpdb->get_row($wpdb->prepare(
-                "SELECT ID, post_type, post_status, post_author, post_title, post_name, post_content, post_excerpt, post_date_gmt
+                "SELECT *
                    FROM {$wpdb->posts} WHERE ID = %d LIMIT 1",
                 (int) $id
             ));
@@ -57,8 +58,9 @@ namespace {
             $post->post_title   = (string) $row->post_title;
             $post->post_name    = (string) $row->post_name;
             $post->post_content = (string) $row->post_content;
-            $post->post_excerpt = (string) $row->post_excerpt;
+            $post->post_excerpt = (string) ($row->post_excerpt ?? ''); // not every suite's table has it
             $post->post_date_gmt = (string) $row->post_date_gmt;
+            $post->post_parent   = (int) ($row->post_parent ?? 0); // the same
 
             return $post;
         }
@@ -299,11 +301,6 @@ namespace BCC\Core\Permissions {
                     return null;
                 }
                 return !self::is_not_suspended((int) $userId, $allowAdminBypass);
-            }
-
-            public static function owns_page(int $pageId, ?int $userId = null): bool
-            {
-                return (bool) ($GLOBALS['__bcc_owns_page'] ?? false);
             }
         }
     }

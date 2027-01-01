@@ -270,6 +270,14 @@ class PageReadModelRepository
      */
     public function hasData(): bool
     {
+        return $this->hasDataIfRead() ?? false;
+    }
+
+    /**
+     * hasData() for a caller that keeps its answer: null when it could not be read.
+     */
+    public function hasDataIfRead(): ?bool
+    {
         $cached = wp_cache_get('rm_has_data', self::CACHE_GROUP);
         if ($cached !== false) {
             return (bool) $cached;
@@ -277,16 +285,16 @@ class PageReadModelRepository
 
         // F-101: a failed read used to cache 0 ("empty read model") for an
         // hour, sending every list to the legacy aggregation and showing no
-        // scores. It now answers false for this call only (the legacy path
-        // is correct, just heavier) and the next call retries.
+        // scores. It is not cached now, and the next call retries. hasData()
+        // answers false meanwhile (the legacy path is correct, just heavier).
         try {
             $rows = self::runRead(
                 "SELECT EXISTS (SELECT 1 FROM {$this->table} LIMIT 1) AS has_data",
-                __FUNCTION__,
+                'hasData',
                 true
             );
         } catch (RepositoryReadFailure) {
-            return false;
+            return null;
         }
         $count = (int) ($rows[0]->has_data ?? 0);
 

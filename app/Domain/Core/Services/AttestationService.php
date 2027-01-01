@@ -59,6 +59,7 @@ use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Support\CacheManager;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use DateTimeImmutable;
 use DateTimeZone;
 use Throwable;
@@ -245,7 +246,7 @@ final class AttestationService
      * This method emits can_vouch + can_stand_behind + can_report only.
      * The sole person-level negative action is can_report; vote-disputes
      * are owner-only via can_open_dispute, resolved by the card composer
-     * (Permissions::owns_page), not here. The dead can_dispute
+     * (PageOwnerResolver::isOwner), not here. The dead can_dispute
      * "attestation cast" gate was retired 2026-07-08.
      *
      * @return array{
@@ -559,7 +560,7 @@ final class AttestationService
             );
         }
         self::assertTargetAttestable($attestorUserId, $targetKind, $targetId);
-        self::assertNotSelfTarget($targetOwnerId, $attestorUserId);
+        self::assertNotSelfTarget($targetKind, $targetId, $attestorUserId);
 
         $this->assertAttestorInGoodStanding($attestorUserId, $kind);
 
@@ -955,7 +956,7 @@ final class AttestationService
             );
         }
         self::assertTargetAttestable($attestorUserId, $targetKind, $targetId);
-        self::assertNotSelfTarget($targetOwnerId, $attestorUserId);
+        self::assertNotSelfTarget($targetKind, $targetId, $attestorUserId);
         $this->assertAttestorInGoodStanding($attestorUserId, $kind);
         $this->assertFraudClear($attestorUserId);
 
@@ -1309,6 +1310,13 @@ final class AttestationService
      * "[deleted]" row would create UX awkwardness and the contract
      * doesn't model that state. Slice E reconsiders.
      *
+     * `complete` is true only when `items` holds EVERY attestation the
+     * request asks for: the first page, everything fits on it, no row was
+     * dropped for any reason, and both reads worked. A member may see every
+     * attestor a signed-out visitor may see, so a complete signed-out answer
+     * is the answer every member would get, and a copy of it may be shown to
+     * them. It never says WHY something is missing.
+     *
      * @param array{
      *   kind?: string,
      *   include_revoked?: bool,
@@ -1319,7 +1327,8 @@ final class AttestationService
      * @return array{
      *   items: list<array<string, mixed>>,
      *   summary: array{vouch_count: int, stand_behind_count: int},
-     *   pagination: array{page: int, per_page: int, total_pages: int, has_more: boolean}
+     *   pagination: array{page: int, per_page: int, total_pages: int, has_more: boolean},
+     *   complete: bool
      * }
      */
     public function getForTarget(
@@ -1336,6 +1345,7 @@ final class AttestationService
                 'total_pages' => 0,
                 'has_more'    => false,
             ],
+            'complete'   => false,
         ];
 
         if (!in_array($targetKind, AttestationRepository::TARGET_KINDS, true)) {
@@ -1348,19 +1358,30 @@ final class AttestationService
         $page    = isset($options['page']) ? max(1, min(20, (int) $options['page'])) : 1;
         $perPage = isset($options['per_page']) ? max(1, min(50, (int) $options['per_page'])) : 24;
 
-        $rows = $this->repo->listByTarget($targetKind, $targetId, [
-            'kind'            => isset($options['kind']) && is_string($options['kind'])
-                ? $options['kind']
-                : 'all',
-            'include_revoked' => !empty($options['include_revoked']),
-            'sort'            => isset($options['sort']) && is_string($options['sort'])
-                ? $options['sort']
-                : 'decayed_weight',
-            'page'            => $page,
-            'per_page'        => $perPage,
-        ]);
+        $kind = isset($options['kind']) && in_array($options['kind'], AttestationRepository::KINDS, true)
+            ? $options['kind']
+            : 'all';
 
-        $items = [];
+        try {
+            $rows     = $this->repo->listByTarget($targetKind, $targetId, [
+                'kind'            => $kind,
+                'include_revoked' => !empty($options['include_revoked']),
+                'sort'            => isset($options['sort']) && is_string($options['sort'])
+                    ? $options['sort']
+                    : 'decayed_weight',
+                'page'            => $page,
+                'per_page'        => $perPage,
+            ]);
+            $complete = $page === 1 && count($rows) < $perPage;
+        } catch (RepositoryReadFailure) {
+            // Logged by the repository. The page still opens, with an empty
+            // list that does not pass for "nobody".
+            $rows     = [];
+            $complete = false;
+        }
+
+        $items  = [];
+        $active = 0;
         foreach ($rows as $row) {
             $attestorId = isset($row->attestor_user_id) ? (int) $row->attestor_user_id : 0;
             if ($attestorId <= 0) {
@@ -1401,10 +1422,21 @@ final class AttestationService
                 'created_at'            => $createdAtRaw !== '' ? self::formatIso($createdAtRaw) : '',
                 'revoked_at'            => $revokedAtRaw !== null ? self::formatIso($revokedAtRaw) : null,
             ];
+            if ($revokedAtRaw === null) {
+                $active++;
+            }
         }
 
         $counts    = $this->repo->countByTarget($targetKind, $targetId);
         $totalRows = (int) $counts['total'];
+
+        // The two reads must agree: a failed count answers zeros, and a vouch
+        // given or taken back between them would leave the totals beside a
+        // list that says something else.
+        $complete = $complete
+            && count($items) === count($rows)
+            && $active === (int) $counts[$kind === 'all' ? 'total' : $kind . '_count'];
+
         // total_pages: ceil(total / per_page), at least 1 page when
         // there's at least one row, 0 when the target has nothing.
         // Note: total counts ACTIVE rows only — when include_revoked
@@ -1426,6 +1458,7 @@ final class AttestationService
                 'total_pages' => $totalPages,
                 'has_more'    => $hasMore,
             ],
+            'complete'   => $complete,
         ];
     }
 
@@ -1701,8 +1734,8 @@ final class AttestationService
      *     reliability_90d_ago: float,
      *     direction: string
      *   },
-     *   divergence_state: string,
-     *   explainer: array{state: string, headline: string, body: string}
+     *   divergence_state: string|null,
+     *   explainer: array{state: string|null, headline: string, body: string}
      * }
      */
     public function getReliabilityFor(int $userId): array
@@ -1799,6 +1832,7 @@ final class AttestationService
         // translates the raw user id to the self-page id for the dispute
         // read (id-duality), so the `disputed` state now fires for members
         // with an active dispute on their self-page, same as entities.
+        // null = no state (a Caution review counts on the self-page).
         // Explainer returns server-pinned headline+body per the §2.7
         // mitigation.
         $divergenceState = $this->divergenceClassifier->classify('user_profile', $userId);
@@ -1863,8 +1897,8 @@ final class AttestationService
      *     reliability_90d_ago: float,
      *     direction: string
      *   },
-     *   divergence_state: string,
-     *   explainer: array{state: string, headline: string, body: string}
+     *   divergence_state: string|null,
+     *   explainer: array{state: string|null, headline: string, body: string}
      * }
      */
     private static function emptyReliabilityPayload(): array
@@ -2043,16 +2077,27 @@ final class AttestationService
     }
 
     /**
-     * Structural — §N7 self-target rule. The FE already hides the button
-     * (allowed=false, unlock_hint=null), so reaching here means a
-     * hand-crafted request, or a reaffirm of a vouch on a page the attestor
-     * has since come to own. 422 with a flat code.
+     * Nobody attests themselves or their own page. The website hides the
+     * buttons, so this meets a hand-made request, or a reaffirm by somebody who
+     * has come to own the page since. The page's owners are read
+     * (PageOwnerResolver::isOwnPage()); one that can't be read is a retryable
+     * 503, never an admit.
      *
      * @throws AttestationException
      */
-    private static function assertNotSelfTarget(int $targetOwnerId, int $attestorUserId): void
+    private static function assertNotSelfTarget(string $targetKind, int $targetId, int $attestorUserId): void
     {
-        if ($targetOwnerId === $attestorUserId) {
+        $own = $targetKind === 'user_profile'
+            ? $targetId === $attestorUserId
+            : \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwnPage($targetId, $attestorUserId);
+        if ($own === null) {
+            throw new AttestationException(
+                AttestationException::CODE_UNAVAILABLE,
+                MemberTargetAccess::UNAVAILABLE_MESSAGE,
+                503
+            );
+        }
+        if ($own) {
             throw new AttestationException(
                 AttestationException::CODE_SELF,
                 'You cannot attest on yourself.',

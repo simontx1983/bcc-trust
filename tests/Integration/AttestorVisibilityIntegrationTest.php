@@ -134,6 +134,118 @@ final class AttestorVisibilityIntegrationTest extends TestCase
         self::assertSame(3, $anon['vouch_count']);
     }
 
+    // ── `complete`: may this answer be shown to every member? ───────────
+
+    public function testAListWithAHiddenAttestorIsNeverComplete(): void
+    {
+        $this->actAs(0);
+        self::assertFalse($this->roster()['complete'], 'two attestors are hidden from a visitor');
+
+        $this->actAs(self::ADMIN, true);
+        self::assertTrue($this->roster()['complete'], 'an admin sees all three');
+    }
+
+    public function testAHiddenAttestorsWithdrawnVouchCountsToo(): void
+    {
+        $this->withdraw(self::MEMBERS_B);
+        $this->withdraw(self::ONLY_ME_C);
+        $this->actAs(0);
+
+        self::assertTrue($this->roster()['complete'], 'every active vouch is there');
+        self::assertFalse($this->roster(['include_revoked' => true])['complete'], 'two withdrawn ones are not');
+    }
+
+    public function testACompleteVisitorAnswerIsExactlyWhatEveryMemberGets(): void
+    {
+        $this->remove(self::MEMBERS_B, self::ONLY_ME_C);
+        $this->withdraw(self::PUBLIC_A);
+        $this->vouch(self::SIGNED_IN, 4);
+
+        $this->actAs(0);
+        $visitor = $this->roster(['include_revoked' => true]);
+        self::assertTrue($visitor['complete']);
+        self::assertCount(2, $visitor['items'], 'an active vouch and a withdrawn one');
+
+        foreach ([self::OWNER, self::PUBLIC_A, self::MEMBERS_B, self::ONLY_ME_C, self::SIGNED_IN] as $member) {
+            $this->actAs($member);
+            self::assertSame($visitor, $this->roster(['include_revoked' => true]), 'member ' . $member);
+        }
+        $this->actAs(self::ADMIN, true);
+        self::assertSame($visitor, $this->roster(['include_revoked' => true]), 'an admin');
+    }
+
+    public function testOnlyAFirstPageThatHoldsEverythingIsComplete(): void
+    {
+        $this->actAs(self::ADMIN, true);
+
+        self::assertTrue($this->roster(['per_page' => 4])['complete']);
+        self::assertFalse($this->roster(['per_page' => 3])['complete'], 'a full page: there may be more');
+        self::assertFalse($this->roster(['per_page' => 2, 'page' => 2])['complete'], 'a later page');
+    }
+
+    public function testALaterPageOfWithdrawnVouchesIsNotCompleteEither(): void
+    {
+        // No active vouch, so the totals agree with every page: only the page
+        // number says that the earlier rows are missing.
+        foreach ([self::PUBLIC_A, self::MEMBERS_B, self::ONLY_ME_C] as $attestor) {
+            $this->withdraw($attestor);
+        }
+        $this->actAs(self::ADMIN, true);
+
+        $second = $this->roster(['include_revoked' => true, 'per_page' => 2, 'page' => 2]);
+        self::assertCount(1, $second['items']);
+        self::assertFalse($second['complete']);
+    }
+
+    public function testOneKindIsComparedWithItsOwnTotal(): void
+    {
+        $this->vouch(self::SIGNED_IN, 4, 'stand_behind');
+        $this->actAs(self::ADMIN, true);
+
+        self::assertTrue($this->roster(['kind' => 'vouch'])['complete']);
+        self::assertTrue($this->roster(['kind' => 'stand_behind'])['complete']);
+    }
+
+    public function testADeletedAttestorsRowMakesTheListIncomplete(): void
+    {
+        $this->remove(self::MEMBERS_B, self::ONLY_ME_C);
+        unset($GLOBALS['__bcc_pg']['users'][self::PUBLIC_A]);
+        $this->actAs(0);
+
+        self::assertFalse($this->roster()['complete']);
+    }
+
+    public function testAFailedReadIsAnEmptyListThatDoesNotCallItselfComplete(): void
+    {
+        $this->actAs(self::ADMIN, true);
+
+        $roster = $this->rosterWhileFailing('/context_note[\s\S]*trust_attestations/');
+
+        self::assertSame([], $roster['items']);
+        self::assertSame(3, $roster['summary']['vouch_count'], 'only the list read failed');
+        self::assertFalse($roster['complete']);
+    }
+
+    public function testAFailedCountMakesTheListIncomplete(): void
+    {
+        $this->actAs(self::ADMIN, true);
+
+        $roster = $this->rosterWhileFailing('/COUNT\(\*\)[\s\S]*trust_attestations/');
+
+        self::assertCount(3, $roster['items'], 'only the count failed');
+        self::assertSame(0, $roster['summary']['vouch_count']);
+        self::assertFalse($roster['complete']);
+    }
+
+    public function testAFailedReadOfAnEmptyListIsNotCompleteEither(): void
+    {
+        $this->remove(self::PUBLIC_A, self::MEMBERS_B, self::ONLY_ME_C);
+        $this->actAs(0);
+
+        self::assertTrue($this->roster()['complete'], 'nobody has vouched');
+        self::assertFalse($this->rosterWhileFailing('/context_note[\s\S]*trust_attestations/')['complete'], 'could not look');
+    }
+
     // ── the profile vouch line's "Top vouched by" uses the same rule ────
 
     public function testTopVouchersNeverShowAnAttestorPrivateToTheAnonymousViewer(): void
@@ -157,11 +269,14 @@ final class AttestorVisibilityIntegrationTest extends TestCase
         $GLOBALS['__bcc_test_caps']    = $admin ? ['manage_options'] : [];
     }
 
-    /** @return array{items: list<array<string, mixed>>, summary: array{vouch_count: int, stand_behind_count: int}} */
-    private function roster(): array
+    /**
+     * @param array{kind?: string, include_revoked?: bool, page?: int, per_page?: int} $options
+     * @return array{items: list<array<string, mixed>>, summary: array{vouch_count: int, stand_behind_count: int}, complete: bool}
+     */
+    private function roster(array $options = []): array
     {
-        /** @var array{items: list<array<string, mixed>>, summary: array{vouch_count: int, stand_behind_count: int}} $out */
-        $out = \BCC\Trust\Core\Plugin::instance()->attestationService()->getForTarget('user_profile', self::OWNER, ['per_page' => 50]);
+        /** @var array{items: list<array<string, mixed>>, summary: array{vouch_count: int, stand_behind_count: int}, complete: bool} $out */
+        $out = \BCC\Trust\Core\Plugin::instance()->attestationService()->getForTarget('user_profile', self::OWNER, $options + ['per_page' => 50]);
 
         return $out;
     }
@@ -179,14 +294,47 @@ final class AttestorVisibilityIntegrationTest extends TestCase
         return $ids;
     }
 
-    private function vouch(int $attestor, int $n): void
+    /** @return array{items: list<array<string, mixed>>, summary: array{vouch_count: int, stand_behind_count: int}, complete: bool} */
+    private function rosterWhileFailing(string $statements): array
+    {
+        global $wpdb;
+        $wpdb->injectedFailures    = 0;
+        $wpdb->failQueriesMatching = $statements;
+        try {
+            $roster = $this->roster();
+        } finally {
+            $wpdb->failQueriesMatching = null;
+        }
+        self::assertSame(1, $wpdb->injectedFailures, 'exactly one read was made to fail');
+
+        return $roster;
+    }
+
+    private function withdraw(int $attestor): void
+    {
+        global $wpdb;
+        self::assertSame(1, $wpdb->update(
+            \BCC\Trust\Core\Database\TableRegistry::trustAttestations(),
+            ['revoked_at' => '2026-11-02 00:00:00'],
+            ['attestor_user_id' => $attestor, 'target_id' => self::OWNER]
+        ), $wpdb->last_error);
+    }
+
+    private function remove(int ...$attestors): void
+    {
+        global $wpdb;
+        $wpdb->query('DELETE FROM `' . \BCC\Trust\Core\Database\TableRegistry::trustAttestations() . '` WHERE target_id = ' . self::OWNER
+            . ' AND attestor_user_id IN (' . implode(',', $attestors) . ')');
+    }
+
+    private function vouch(int $attestor, int $n, string $kind = 'vouch'): void
     {
         global $wpdb;
         self::assertNotFalse($wpdb->insert(\BCC\Trust\Core\Database\TableRegistry::trustAttestations(), [
             'attestor_user_id'            => $attestor,
             'target_kind'                 => 'user_profile',
             'target_id'                   => self::OWNER,
-            'kind'                        => 'vouch',
+            'kind'                        => $kind,
             'weight_at_time'              => 1.0,
             'attestation_order_in_target' => $n,
             'created_at'                  => sprintf('2026-11-01 00:%02d:00', $n),

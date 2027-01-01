@@ -91,7 +91,7 @@ jobs:
           ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
       # The extensions of all jobs together: each job is compared with this one.
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           extensions: gmp, mbstring, intl, imagick, mysqli
@@ -135,7 +135,7 @@ jobs:
           ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
 
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
@@ -218,7 +218,7 @@ jobs:
           ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
 
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
@@ -465,7 +465,7 @@ jobs:
           ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
 
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           extensions: gmp, mbstring, mysqli
@@ -540,7 +540,7 @@ jobs:
           repository: simontx1983/bcc-core
           ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           extensions: gmp, mbstring, mysqli
@@ -604,7 +604,7 @@ jobs:
           repository: simontx1983/bcc-core
           ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           extensions: gmp, intl, mbstring, mysqli
@@ -680,7 +680,7 @@ jobs:
           docker exec mariadb mariadb -uroot -proot -e \
             "SELECT VERSION(), @@GLOBAL.sql_mode, @@GLOBAL.transaction_isolation, @@GLOBAL.innodb_lock_wait_timeout"
 
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.5'
           extensions: gmp, mbstring, mysqli

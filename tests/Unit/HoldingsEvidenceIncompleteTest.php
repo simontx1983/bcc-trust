@@ -255,6 +255,7 @@ final class HoldingsEvidenceIncompleteTest extends TestCase
 
         self::assertSame([], $list['items']);
         self::assertFalse($list['complete'], 'an NFT was filtered out, so the list is not complete');
+        self::assertFalse($list['read_failed'], 'the chain answered');
     }
 
     public function testASolanaListThatOnlyDroppedFungiblesStaysComplete(): void
@@ -278,6 +279,7 @@ final class HoldingsEvidenceIncompleteTest extends TestCase
 
         self::assertSame([], $list['items']);
         self::assertFalse($list['complete']);
+        self::assertTrue($list['read_failed']);
     }
 
     // ── Cosmos ──────────────────────────────────────────────────────────
@@ -522,6 +524,7 @@ final class HoldingsEvidenceIncompleteTest extends TestCase
 
         self::assertSame([], $list['items']);
         self::assertFalse($list['complete'], 'collection 31 was never asked about');
+        self::assertFalse($list['read_failed'], 'every question that was asked was answered');
     }
 
     public function testACosmosWalkOverExactlyThirtyCollectionsStaysComplete(): void
@@ -549,6 +552,7 @@ final class HoldingsEvidenceIncompleteTest extends TestCase
 
         self::assertSame([], $list['items']);
         self::assertFalse($list['complete'], 'a failed repository read is not "no verified collections"');
+        self::assertTrue($list['read_failed']);
     }
 
     public function testAChainWithNoVerifiedCollectionsStaysComplete(): void

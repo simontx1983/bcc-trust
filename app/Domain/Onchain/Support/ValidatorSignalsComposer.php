@@ -51,6 +51,7 @@ if (!defined('ABSPATH')) {
  * }
  * @phpstan-type Signals array{
  *     status: string,
+ *     listed_without_work: bool,
  *     uptime_30d: float|null,
  *     uptime_window_blocks: int|null,
  *     uptime_missed_blocks: int|null,
@@ -94,6 +95,13 @@ final class ValidatorSignalsComposer
 
         return [
             'status'            => $hidden ? ValidatorStatusProjection::UNKNOWN : (string) $row->status,
+            // NEAR: why it reads `inactive`, listed but with no work done.
+            'listed_without_work' => !$hidden && ValidatorStatusProjection::isListedWithoutWork(
+                (string) $row->status,
+                (string) ($row->chain_type ?? ''),
+                (int) $row->chain_id,
+                $row->last_indexed_at
+            ),
             'uptime_30d'        => $signed['percent'] !== null ? $signed['percent'] / 100.0 : null,
             // Cosmos: the blocks that figure covers, and how many were missed.
             'uptime_window_blocks' => $signed['window_blocks'],

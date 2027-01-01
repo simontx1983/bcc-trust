@@ -27,6 +27,8 @@ namespace {
         /** @var list<bool> with suspected ones? */
         public static array $listed = [];
         public static mixed $brake = null;
+        /** @var list<array<string, mixed>> */
+        public static array $heldBack = [];
     }
 
     final class IdentityPanelStop extends \RuntimeException
@@ -49,7 +51,13 @@ namespace BCC\Trust\Onchain\Admin {
     }
     function add_query_arg(array $args, string $url): string { return $url . '?' . http_build_query($args); }
     function admin_url(string $path = ''): string { return 'https://site.test/wp-admin/' . $path; }
-    function get_option(string $name, mixed $default = false): mixed { return \IdentityPanel::$brake ?? $default; }
+    function get_option(string $name, mixed $default = false): mixed 
+    {
+        return match ($name) {
+            \BCC\Trust\Onchain\Services\SolanaVoteGate::BRAKE_OPTION     => \IdentityPanel::$brake ?? $default,
+            \BCC\Trust\Onchain\Services\SolanaVoteGate::HELD_BACK_OPTION => \IdentityPanel::$heldBack,
+        };
+    }
     function wp_unslash(mixed $value): mixed { return $value; }
     function sanitize_text_field(string $value): string { return trim(strip_tags($value)); }
     function sanitize_key(string $value): string { return (string) preg_replace('/[^a-z0-9_\-]/', '', strtolower($value)); }

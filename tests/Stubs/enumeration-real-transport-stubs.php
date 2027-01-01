@@ -109,6 +109,27 @@ final class BccWire
      */
     public static array $sleeps = [];
 
+    /** How long the node takes for each answer, in seconds. */
+    public static int $answerSeconds = 0;
+
+    /** Seconds the scripted waits and sleeps would have taken so far. */
+    public static int $elapsed = 0;
+
+    /**
+     * The timeout of every batch and every single request, in order.
+     *
+     * @var list<int>
+     */
+    public static array $timeouts = [];
+
+    /** The node takes its time, but nobody waits longer than the timeout. */
+    public static function answersWithin(int $timeout): bool
+    {
+        self::$elapsed += min(self::$answerSeconds, $timeout);
+
+        return self::$answerSeconds <= $timeout;
+    }
+
     public static function reset(): void
     {
         self::$queue  = [];
@@ -116,6 +137,9 @@ final class BccWire
         self::$routes = [];
         self::$urls   = [];
         self::$sleeps = [];
+        self::$answerSeconds = 0;
+        self::$elapsed       = 0;
+        self::$timeouts      = [];
     }
 
     /** @return array{code: int, body: string, headers?: array<string, string>}|\WP_Error */
@@ -182,7 +206,11 @@ if (!function_exists('is_wp_error')) {
 if (!function_exists('wp_remote_get')) {
     function wp_remote_get(string $url, array $args = [])
     {
-        return \BccWire::next($url);
+        $timeout               = (int) ($args['timeout'] ?? 5);
+        \BccWire::$timeouts[] = $timeout;
+        $answer                = \BccWire::next($url);
+
+        return \BccWire::answersWithin($timeout) ? $answer : new \WP_Error('http_request_failed', 'timed out');
     }
 }
 
@@ -284,11 +312,18 @@ namespace BCC\Core\Http {
          */
         public static function getBatchSameHost(array $urls, array $args = []): array
         {
+            $timeout               = (int) ($args['timeout'] ?? 3);
+            \BccWire::$timeouts[] = $timeout;
+
             $out = [];
-            foreach (array_values($urls) as $i => $url) {
-                // `next()` is what records the URL, so a batch and a single
-                // request leave the same kind of trace in the same list.
-                $out[$i] = \BccWire::next($url);
+            foreach (array_chunk(array_values($urls), 12, true) as $wave) {
+                $inTime = \BccWire::answersWithin($timeout);
+                foreach ($wave as $i => $url) {
+                    // `next()` is what records the URL, so a batch and a single
+                    // request leave the same kind of trace in the same list.
+                    $answer  = \BccWire::next($url);
+                    $out[$i] = $inTime ? $answer : new \WP_Error('http_request_failed', 'timed out');
+                }
             }
 
             return $out;
@@ -311,6 +346,7 @@ namespace BCC\Trust\Onchain\Support {
     function sleep(int $seconds): int
     {
         \BccWire::$sleeps[] = $seconds;
+        \BccWire::$elapsed += $seconds;
 
         return 0;
     }

@@ -44,6 +44,9 @@
  *                     Bell coalesced to one row per (recipient, post)
  *                     per 5-min window via transient; push coalesced
  *                     via existing PushDispatcher debounce.
+ *                     Also: someone commented under an announcement on
+ *                     your page (its operator is the recipient; act_id
+ *                     0; one bell per announcement until read; no push).
  *
  * Deferred (per §P): follow-posts. Each will extend this catalogue
  * when its dispatcher subscriber lands.

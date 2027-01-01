@@ -167,7 +167,8 @@ function bcc_trust_render_ecosystem_tab() {
             <p style="margin:0 0 8px;">
                 <strong><?php echo $totalOpened; ?></strong> opened ·
                 <strong><?php echo $totalResolved; ?></strong> resolved ·
-                <strong><?php echo (int) ( $windowStatus['reviewing'] ?? 0 ); ?></strong> in review
+                <strong><?php echo (int) ( $windowStatus['reviewing'] ?? 0 ); ?></strong> in review ·
+                <strong><?php echo (int) ( $windowStatus['awaiting_staff'] ?? 0 ); ?></strong> waiting for staff
             </p>
 
             <table style="width:100%;max-width:520px;margin-bottom:10px;">
@@ -181,14 +182,14 @@ function bcc_trust_render_ecosystem_tab() {
                         <td style="text-align:right;"><strong><?php echo (int) ( $windowStatus['rejected'] ?? 0 ); ?></strong></td>
                     </tr>
                     <tr>
-                        <td style="padding:4px 0;">Timeout (no quorum)</td>
+                        <td style="padding:4px 0;">No decision</td>
                         <td style="text-align:right;"><strong><?php echo (int) ( $windowStatus['timeout_no_quorum'] ?? 0 ); ?></strong></td>
                     </tr>
                 </tbody>
             </table>
 
             <p style="margin:0 0 8px;">
-                Timeout rate:
+                No-decision rate:
                 <strong>
                     <?php echo $timeoutPct !== null ? esc_html( (string) $timeoutPct ) . '%' : '—'; ?>
                 </strong>
@@ -198,10 +199,9 @@ function bcc_trust_render_ecosystem_tab() {
             </p>
 
             <p style="margin-top:10px;font-size:13px;color:var(--bcc-text-muted);">
-                Disputes are decided by open community voting on the poll
-                engine (Rank Phase 6). Per-poll tallies and quorum progress
-                stay sealed until closure — inspect closed polls via the
-                dispute detail, not live tallies.
+                Members vote on a dispute, then a staff member confirms or
+                changes the result. Counts stay sealed while the vote is
+                open. The dispute's page shows them once it is closed.
             </p>
         <?php endif; ?>
     </div>

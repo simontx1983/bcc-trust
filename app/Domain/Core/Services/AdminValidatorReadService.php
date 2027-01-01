@@ -48,7 +48,7 @@ final class AdminValidatorReadService
                 $pageChains[$slug] = $row;
                 if (!isset($facets[$slug])) {
                     $facets[$slug] = ['slug' => $slug, 'name' => (string) $row['chain_name'],
-                        'wallet_claim_possible' => self::claimable($row), 'counts' => array_fill_keys(self::STATES, 0)];
+                        'wallet_claim_possible' => self::claimable($row, false), 'counts' => array_fill_keys(self::STATES, 0)];
                 }
                 $facets[$slug]['counts'][$pageState]++;
             }
@@ -315,10 +315,15 @@ final class AdminValidatorReadService
         }
     }
 
-    /** @param array<string,mixed> $binding */
-    private static function claimable(array $binding): bool
+    /**
+     * @param array<string,mixed> $binding
+     * @param bool $withHolds false for a network's own answer: a hold is about one key
+     */
+    private static function claimable(array $binding, bool $withHolds = true): bool
     {
-        return ValidatorClaimSupport::assess((string) $binding['chain_type'], (string) $binding['chain_slug'], (string) $binding['chain_name'], (string) $binding['operator_address'], (string) ($binding['vote_account'] ?? ''))['claimable'];
+        $about = [(string) $binding['chain_type'], (string) $binding['chain_slug'], (string) $binding['chain_name'], (string) $binding['operator_address'], (string) ($binding['vote_account'] ?? '')];
+
+        return ($withHolds ? ValidatorClaimSupport::assess(...$about) : ValidatorClaimSupport::provable(...$about))['claimable'];
     }
 
     /** @return array<string,mixed> */
@@ -339,7 +344,8 @@ final class AdminValidatorReadService
             'method' => is_string($data['method'] ?? null) ? $data['method'] : null];
     }
 
-    private static function iso(mixed $raw): string
+    /** A stored UTC time as staff screens get it; '' when there is none. */
+    public static function iso(mixed $raw): string
     {
         $ts = is_string($raw) && $raw !== '' ? strtotime($raw . ' UTC') : false;
         return $ts === false ? '' : gmdate('Y-m-d\TH:i:s\Z', $ts);
