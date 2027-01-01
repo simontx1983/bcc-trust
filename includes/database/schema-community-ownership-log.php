@@ -10,7 +10,7 @@
  *
  * Every event (re)arms the actor's 30-day GLOBAL custody cooldown —
  * the CapabilityResolver reads MAX(created_at) per user live
- * (CommunityOwnershipLogRepository::lastCustodyEventAt); nothing is
+ * (CommunityOwnershipLogRepository::lastCustodyEventAtOrFail); nothing is
  * materialized and rows are NEVER updated or deleted. counterparty
  * records the other side of a transfer (NULL for 'create').
  *

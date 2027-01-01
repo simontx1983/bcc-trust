@@ -12,6 +12,7 @@ use BCC\Trust\Core\Services\CommunityCustodyService;
 use BCC\Trust\Core\ValueObjects\CapabilityDecision;
 use BCC\Trust\Core\ValueObjects\GroupType;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -76,6 +77,9 @@ final class CommunityCustodyCapIntegrationTest extends TestCase
 
     /** The ONE statement the fault targets: bcc-core's owned-group count. */
     private const OWNED_COUNT_SQL = '/SELECT COUNT\(\*\) AS owned_count/';
+
+    /** And the read of the last ownership change, for the 30-day wait. */
+    private const LAST_CHANGE_SQL = '/SELECT created_at FROM \S*community_ownership_log/';
 
     /** The receiver's per-rank cap, read from the real scoring config. */
     private int $cap;
@@ -362,6 +366,45 @@ final class CommunityCustodyCapIntegrationTest extends TestCase
         self::assertGreaterThan(0, $wpdb->silentFailures, 'the silent fault really hit the count read');
         self::assertSame([], $service->writerCalls);
         self::assertSame([], self::ledgerRows());
+    }
+
+    /** @return array<string, array{0: string, 1: string}> the harness's fault, and its counter */
+    public static function faults(): array
+    {
+        return [
+            'an error'           => ['failQueriesMatching', 'injectedFailures'],
+            'a silent failure'   => ['failSilentlyMatching', 'silentFailures'],
+        ];
+    }
+
+    /**
+     * An unreadable last change is not "never changed": the 30-day wait
+     * can't be checked, so the receiver is refused as retryable. Under the
+     * cap and with no change on record, only the broken read can refuse.
+     */
+    #[DataProvider('faults')]
+    public function testAnUnreadableLastOwnershipChangeIsRefusedAsRetryable(string $fault, string $counter): void
+    {
+        $this->seedOwnedGroups($this->cap - 1);
+        $resolver = self::resolver();
+        $service  = new RealCustodyServiceUnderTest($resolver);
+        $wpdb     = self::db();
+
+        $wpdb->{$fault} = self::LAST_CHANGE_SQL;
+
+        foreach (['receive_community', 'create_community'] as $key) {
+            self::assertSame('unavailable', $resolver->can(self::RECEIVER, $key)->reason, $key);
+        }
+        $result = $service->transfer(self::GIVER, self::GROUP, self::RECEIVER);
+
+        self::assertSame('bcc_unavailable', $result['error'] ?? null);
+        self::assertGreaterThan(0, $wpdb->{$counter}, 'the fault really hit the read');
+        self::assertSame([], $service->writerCalls);
+
+        $wpdb->clearFaultInjection();
+        self::assertSame([], self::ledgerRows());
+        self::assertTrue($resolver->can(self::RECEIVER, 'receive_community')->isAllowed(), 'no change on record: no wait');
+        self::assertSame(['ok' => true, 'group_id' => self::GROUP, 'new_owner_id' => self::RECEIVER], $service->transfer(self::GIVER, self::GROUP, self::RECEIVER));
     }
 }
 
