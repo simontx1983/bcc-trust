@@ -6,8 +6,12 @@
  *   GET /bcc/v1/sitemap/members?after=&limit=   member profiles   (/u/{handle})
  *   GET /bcc/v1/sitemap/pages?after=&limit=     entity pages      (/v/, /p/, /c/{slug})
  *   GET /bcc/v1/sitemap/groups?after=&limit=    open groups       (/communities/{slug})
+ *   GET /bcc/v1/sitemap/announcements?after=&limit=
+ *                                               validator-page announcements (/v/{slug}/a/{id}, F-678)
  *
- * Each answers `{ items: [{ path }], next_after }`, keyset-paged by id.
+ * Each answers `{ items: [{ path, updated_at? }], next_after }`, keyset-paged
+ * by id. `updated_at` (ISO 8601 UTC, F-678) is on pages, groups and
+ * announcements; members carry none.
  * `next_after` is the last id SCANNED, so a page can hold fewer items than
  * `limit` (eligibility is checked after the scan) and still have a next one;
  * it is null when the scan reached the end.
@@ -50,9 +54,10 @@ final class SitemapEndpoint
     public const MAX_LIMIT     = PublicIndexRepository::PAGE_MAX;
 
     /**
-     * ⚠ ONE SHARED BUCKET. All three sections reach `respond()` below,
+     * ⚠ ONE SHARED BUCKET. All four sections reach `respond()` below,
      * which passes the same `'sitemap_index'` action with no `$key`, so
-     * members, pages and groups compete for this single 120/60. The routes
+     * members, pages, groups and announcements compete for this single
+     * 120/60. The routes
      * are anonymous by design, so Throttle falls back to an IP subnet; and
      * the sitemap client sends no token at all (bcc-frontend
      * `src/lib/api/sitemap-endpoints.ts` passes `token: null`), so these
@@ -80,7 +85,7 @@ final class SitemapEndpoint
 
     public static function register(): void
     {
-        // Three literal registrations, each with its own literal `methods`,
+        // Four literal registrations, each with its own literal `methods`,
         // so contract-parity's scan resolves every path AND method (a route
         // array built by a helper call is UNRESOLVED there, which fails CI).
         // Anonymous by design: this is the public index.
@@ -99,6 +104,12 @@ final class SitemapEndpoint
         register_rest_route(self::ROUTE_NAMESPACE, '/sitemap/groups', [
             'methods'             => WP_REST_Server::READABLE,
             'callback'            => static fn (WP_REST_Request $request): WP_REST_Response => self::respond($request, 'groups'),
+            'permission_callback' => '__return_true',
+            'args'                => self::args(),
+        ]);
+        register_rest_route(self::ROUTE_NAMESPACE, '/sitemap/announcements', [
+            'methods'             => WP_REST_Server::READABLE,
+            'callback'            => static fn (WP_REST_Request $request): WP_REST_Response => self::respond($request, 'announcements'),
             'permission_callback' => '__return_true',
             'args'                => self::args(),
         ]);
@@ -135,7 +146,7 @@ final class SitemapEndpoint
     }
 
     /**
-     * @param 'members'|'pages'|'groups' $kind
+     * @param 'members'|'pages'|'groups'|'announcements' $kind
      */
     private static function respond(WP_REST_Request $request, string $kind): WP_REST_Response
     {
@@ -155,9 +166,10 @@ final class SitemapEndpoint
 
         $index = Plugin::instance()->publicProfileIndex();
         $page  = match ($kind) {
-            'members' => $index->membersAfter($after, $limit),
-            'pages'   => $index->pagesAfter($after, $limit),
-            'groups'  => $index->groupsAfter($after, $limit),
+            'members'       => $index->membersAfter($after, $limit),
+            'pages'         => $index->pagesAfter($after, $limit),
+            'groups'        => $index->groupsAfter($after, $limit),
+            'announcements' => $index->announcementsAfter($after, $limit),
         };
         if ($page === null) {
             $resp = ApiResponse::error('bcc_unavailable', 'The public index is temporarily unavailable.', 503);
