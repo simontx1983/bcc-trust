@@ -2,8 +2,10 @@
 
 namespace BCC\Trust\Disputes\Admin;
 
+use BCC\Trust\Disputes\Domain\UserReportReasons;
 use BCC\Trust\Disputes\DTO\AdminReportRowDTO;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Disputes\Services\ReportedPage;
 use WP_List_Table;
 
 if (!defined('ABSPATH')) {
@@ -23,6 +25,13 @@ class ReportListTable extends WP_List_Table
      * @var list<string>
      */
     private array $rowForms = [];
+
+    /**
+     * The validator pages the shown reports came from, read once per list.
+     *
+     * @var array<int, array{name: string, url: string|null}>
+     */
+    private array $pages = [];
 
     public function __construct()
     {
@@ -133,27 +142,15 @@ class ReportListTable extends WP_List_Table
             $per_page,
             $offset
         );
+        $this->pages = ReportedPage::forStaff(array_values(array_filter(array_unique(array_map(
+            static fn (AdminReportRowDTO $row): int => $row->page_id,
+            $this->items
+        )))));
 
         $this->_column_headers = [
             $this->get_columns(),
             [],
             $this->get_sortable_columns(),
-        ];
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private static function reason_labels(): array
-    {
-        return [
-            'spam'            => __('Spam or unsolicited content', 'bcc-disputes'),
-            'harassment'      => __('Harassment or bullying', 'bcc-disputes'),
-            'fraud'           => __('Fraudulent activity or scam', 'bcc-disputes'),
-            'misinformation'  => __('False or misleading information', 'bcc-disputes'),
-            'inappropriate'   => __('Inappropriate content', 'bcc-disputes'),
-            'impersonation'   => __('Impersonating another person', 'bcc-disputes'),
-            'other'           => __('Other', 'bcc-disputes'),
         ];
     }
 
@@ -170,8 +167,6 @@ class ReportListTable extends WP_List_Table
             return '';
         }
 
-        $labels = self::reason_labels();
-
         switch ($column_name) {
             case 'id':
                 return $item->id;
@@ -180,13 +175,13 @@ class ReportListTable extends WP_List_Table
             // page (history, suspension, whitelist), so the admin can act on
             // a report without hunting for the member by id.
             case 'reported_name':
-                return self::memberLink($item->reported_id, $item->reported_name);
+                return self::memberLink($item->reported_id, $item->reported_name) . $this->fromPage($item->page_id);
 
             case 'reporter_name':
                 return self::memberLink($item->reporter_id, $item->reporter_name);
 
             case 'reason_key':
-                return esc_html($labels[$item->reason_key] ?? $item->reason_key);
+                return esc_html(UserReportReasons::label($item->reason_key));
 
             case 'reason_detail':
                 // F-311 (M14): up to 1000 characters are accepted, and the
@@ -361,6 +356,20 @@ class ReportListTable extends WP_List_Table
             esc_html($name ?: __('Unknown', 'bcc-disputes')),
             $userId
         );
+    }
+
+    /** Which validator page the report came from; nothing for one from a profile. */
+    private function fromPage(int $pageId): string
+    {
+        if ($pageId === 0) {
+            return '';
+        }
+        $page = $this->pages[$pageId] ?? ['name' => '#' . $pageId, 'url' => null];
+        $name = esc_html($page['name']);
+
+        return '<br><span class="description">' . esc_html__('From the validator page', 'bcc-disputes') . ' '
+            . ($page['url'] === null ? $name : sprintf('<a href="%s">%s</a>', esc_url($page['url']), $name))
+            . '</span>';
     }
 
     public function no_items(): void

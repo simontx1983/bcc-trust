@@ -2814,6 +2814,7 @@ final class Plugin
         );
 
         Services\ContentReportBellService::register(); // the administrators' bell, after the auto-hide
+        Services\UrgentReportMailer::register(); // a mail to staff for the reasons they must see first
 
         // ── §K1 Phase C — auto-hide audit trail ──────────────────────────
         //

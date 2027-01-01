@@ -7,9 +7,10 @@
  * admin-queue notifier) attach to the same `bcc_content_reported`
  * event.
  *
- * V1 reason codes (locked here — single source of truth for both
- * server validation and the frontend reason picker):
- *   spam · harassment · hate · violence · misinformation · other
+ * The reasons are REASON_CODES below, for the route, the queue's filter and
+ * the website's picker. For those of UrgentReportReasons::STAFF_FIRST an
+ * earlier report by the same member about the same thing takes the new
+ * reason and is filed again; for every other reason it stays as it is.
  *
  * The "other" code requires a non-empty comment; the rest accept
  * an optional comment up to COMMENT_MAX_LENGTH.
@@ -40,6 +41,7 @@ use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Repositories\ContentReportRepository;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\UrgentReportReasons;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -57,6 +59,9 @@ final class ContentReportService
         'hate',
         'violence',
         'misinformation',
+        'under_18',
+        'intimate_picture',
+        'child_abuse',
         'other',
     ];
 
@@ -216,6 +221,16 @@ final class ContentReportService
             $comment
         );
 
+        if ($reportId === 0 && UrgentReportReasons::isStaffFirst($reasonCode)) {
+            $reportId = $this->repo->refile($reporterUserId, $targetKind, $targetId, $reasonCode, $comment);
+            if ($reportId === null) {
+                return [
+                    'error'   => 'bcc_unavailable',
+                    'message' => 'Could not file the report. Try again.',
+                ];
+            }
+        }
+
         if ($reportId === 0) {
             // Two paths land here:
             //   - duplicate (UNIQUE blocked the insert)
@@ -242,13 +257,8 @@ final class ContentReportService
         // immediately.
         do_action('bcc_content_reported', $reporterUserId, $targetKind, $targetId, $reportId, $reasonCode);
 
-        Logger::info('[ContentReportService] report filed', [
-            'reporter_id' => $reporterUserId,
-            'target_kind' => $targetKind,
-            'target_id'   => $targetId,
-            'report_id'   => $reportId,
-            'reason'      => $reasonCode,
-        ]);
+        // The number only: who reported what, and why, stands in the queue.
+        Logger::info('[ContentReportService] report filed', ['report_id' => $reportId]);
 
         return [
             'ok'        => true,

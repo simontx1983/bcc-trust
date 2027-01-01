@@ -16,6 +16,7 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Services\ContentReportService;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -85,6 +86,43 @@ final class ContentReportRepository
     }
 
     /**
+     * The one report this reporter has about this target takes another reason
+     * and counts as filed now: open again, whatever staff decided about it
+     * before. One UPDATE, so two requests at once change it once. Its id is
+     * read first: nothing is written that couldn't be announced afterwards.
+     *
+     * @return int|null the report's id; 0 when it already has this reason (or
+     *                  there is none); null when the read or the write failed
+     */
+    public function refile(int $reporterUserId, string $targetKind, int $targetId, string $reasonCode, string $comment): ?int
+    {
+        $id = $this->idOfReporterOrUnknown($reporterUserId, $targetKind, $targetId);
+        if ($id === null || $id === 0) {
+            return $id;
+        }
+
+        global $wpdb;
+        $table = TableRegistry::contentReports();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET reason_code = %s, comment = NULLIF(%s, ''), status = 0, resolved_by = NULL, resolved_at = NULL, created_at = %s
+              WHERE id = %d
+                AND reason_code <> %s",
+            $reasonCode,
+            $comment,
+            current_time('mysql'),
+            $id,
+            $reasonCode
+        ));
+        if (!is_int($changed)) {
+            return null;
+        }
+
+        return $changed === 0 ? 0 : $id;
+    }
+
+    /**
      * Has this reporter already filed against this target?
      */
     public function exists(int $reporterUserId, string $targetKind, int $targetId): bool
@@ -111,10 +149,16 @@ final class ContentReportRepository
     /** The report this reporter filed against this target, or 0. */
     public function idOfReporter(int $reporterUserId, string $targetKind, int $targetId): int
     {
+        return $this->idOfReporterOrUnknown($reporterUserId, $targetKind, $targetId) ?? 0;
+    }
+
+    /** The same, and null when it could not be read. */
+    private function idOfReporterOrUnknown(int $reporterUserId, string $targetKind, int $targetId): ?int
+    {
         global $wpdb;
         $table = TableRegistry::contentReports();
 
-        return (int) $wpdb->get_var($wpdb->prepare(
+        $sql = (string) $wpdb->prepare(
             "SELECT id FROM {$table}
               WHERE reporter_user_id = %d
                 AND target_kind      = %s
@@ -123,7 +167,13 @@ final class ContentReportRepository
             $reporterUserId,
             $targetKind,
             $targetId
-        ));
+        );
+
+        try {
+            return (int) self::runReadVar($sql, __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
     }
 
     /**
@@ -278,14 +328,6 @@ final class ContentReportRepository
     ];
 
     /**
-     * Allowed reason_code filter values. Mirrors the enum the report
-     * endpoint already accepts.
-     *
-     * @var list<string>
-     */
-    private const ALLOWED_REASON_CODES = ['spam', 'harassment', 'hate', 'violence', 'misinformation', 'other'];
-
-    /**
      * Paginated admin queue read. `$status` filters: 0 = pending,
      * 1 = resolved, 2 = dismissed; null = all. Newest first.
      *
@@ -293,7 +335,7 @@ final class ContentReportRepository
      * only producer of this bag — it has already validated the inputs
      * and resolved any reporter handle to a list of user ids):
      *
-     *   - reason            string|null   one of ALLOWED_REASON_CODES
+     *   - reason            string|null   one of ContentReportService::REASON_CODES
      *   - reporter_user_ids list<int>|null bounded at REPORTER_IDS_MAX
      *   - post_kind         string|null   one of ALLOWED_POST_KINDS
      *   - since_mysql       string|null   'Y-m-d H:i:s' UTC
@@ -423,7 +465,7 @@ final class ContentReportRepository
         }
 
         $reason = isset($filters['reason']) && is_string($filters['reason']) ? $filters['reason'] : null;
-        if ($reason !== null && in_array($reason, self::ALLOWED_REASON_CODES, true)) {
+        if ($reason !== null && in_array($reason, ContentReportService::REASON_CODES, true)) {
             $conditions[] = 'r.reason_code = %s';
             $params[]     = $reason;
         }

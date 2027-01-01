@@ -398,6 +398,52 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         $this->queue();
     }
 
+    /**
+     * Somebody who reported a comment before reports it again. For a reason
+     * staff must see first their one report takes it and is filed anew; for
+     * every other reason, and for the same one again, nothing changes.
+     */
+    public function testAReasonStaffMustSeeFirstReplacesTheReportersEarlierOne(): void
+    {
+        global $wpdb;
+        $this->comment(0, self::BLOCKED);
+        $table = TableRegistry::contentReports();
+        $row   = static fn (): array => get_object_vars($wpdb->get_results("SELECT id, reason_code, comment, status, resolved_by, resolved_at FROM {$table} WHERE target_id = " . self::FIRST)[0]);
+        $file  = static function (string $reason, string $text = '') use ($wpdb): array {
+            $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '%bcc\\_rl\\_%' OR option_name LIKE '%throttle%'");
+
+            return Plugin::instance()->contentReportService()->fileReport(self::OTHER, 'feed_item', self::FIRST, $reason, $text);
+        };
+
+        self::assertSame('created', $file('spam', 'First words.')['status'] ?? null);
+        $id = (int) $row()['id'];
+        $wpdb->query("UPDATE {$table} SET status = 2, resolved_by = 1, resolved_at = '2026-01-01 00:00:00', created_at = '2026-01-01 00:00:00' WHERE id = {$id}");
+
+        self::assertSame(['ok' => true, 'report_id' => 0, 'status' => 'existing'], $file('hate', 'Other words.'));
+        self::assertSame(['spam', '2'], [$row()['reason_code'], (string) $row()['status']]);
+
+        self::assertSame(['ok' => true, 'report_id' => $id, 'status' => 'created'], $file('under_18', 'New words.'));
+        self::assertSame(['id' => (string) $id, 'reason_code' => 'under_18', 'comment' => 'New words.', 'status' => '0', 'resolved_by' => null, 'resolved_at' => null], array_map(static fn (mixed $v): ?string => $v === null ? null : (string) $v, $row()));
+        self::assertSame(1, Plugin::instance()->contentReportRepository()->countFiledInLastDayOrUnknown(self::OTHER), 'it counts as filed now');
+
+        self::assertSame('existing', $file('under_18', 'Again.')['status'] ?? null, 'the same one again');
+        self::assertSame('New words.', $row()['comment']);
+        self::assertSame(['ok' => true, 'report_id' => $id, 'status' => 'created'], $file('child_abuse'));
+        self::assertNull($row()['comment']);
+
+        $told = static fn (): array => array_values(array_filter($GLOBALS['__bcc_actions'] ?? [], static fn (mixed $a): bool => is_array($a) && $a[0] === 'bcc_content_reported'));
+        $GLOBALS['__bcc_actions'] = [];
+        foreach (['/SET reason_code/', '/SELECT id FROM \S*content_reports/'] as $broken) {
+            $wpdb->failQueriesMatching = $broken;
+            self::assertSame('bcc_unavailable', $file('intimate_picture')['error'] ?? null, 'not stored is never an ok: ' . $broken);
+            $wpdb->clearFaultInjection();
+            self::assertSame('child_abuse', $row()['reason_code'], $broken);
+        }
+        self::assertSame([], $told());
+        self::assertSame(['ok' => true, 'report_id' => $id, 'status' => 'created'], $file('intimate_picture'), 'the next try');
+        self::assertSame([['bcc_content_reported', self::OTHER, 'feed_item', self::FIRST, $id, 'intimate_picture']], $told(), 'announced once');
+    }
+
     // ── fixture ──────────────────────────────────────────────────────
 
     /**

@@ -4,6 +4,7 @@ namespace BCC\Trust\Disputes\Repositories;
 
 use BCC\Core\DB\DB;
 use BCC\Core\DTO\RowAssert;
+use BCC\Trust\Core\Support\UrgentReportReasons;
 use BCC\Trust\Disputes\Domain\ReportStatus;
 use BCC\Trust\Disputes\DTO\AdminReportRowDTO;
 use BCC\Trust\Disputes\DTO\UserReportDTO;
@@ -21,6 +22,11 @@ if (!defined('ABSPATH')) {
  * from Core's ContentReportRepository (content reports) — this table
  * stores user-against-user reports. Schema creation remains in
  * DisputeRepository::install() (single activation entry point).
+ *
+ * `page_id` is where the member was reported from: 0 = their profile, else
+ * the validator page they run. The two never count together: "already
+ * reported" or "too many reports" would otherwise tell a member who runs a
+ * page.
  */
 class UserReportRepository
 {
@@ -33,7 +39,7 @@ class UserReportRepository
     private const TTL_HOT = DisputeRepositorySupport::TTL_HOT;
 
     /** User reports table columns. */
-    private const REPORT_COLUMNS = 'id, reported_id, reporter_id, reason_key, reason_detail, status, created_at, reviewed_at';
+    private const REPORT_COLUMNS = 'id, reported_id, reporter_id, page_id, reason_key, reason_detail, status, created_at, reviewed_at';
 
     public static function user_reports_table(): string
     {
@@ -47,6 +53,9 @@ class UserReportRepository
      * makes a subsequent down-review retaliatory. Used by
      * VoteEligibilityChecker's retaliation guard on direct person-
      * reviews. Bounded by LIMIT 1.
+     *
+     * Only reports from the profile: the guard's answer names the reporter,
+     * and a report from a page must not tell its operator who sent it.
      */
     public static function existsRecentReportBetween(int $reporterId, int $reportedId, string $sinceMysql): bool
     {
@@ -55,7 +64,7 @@ class UserReportRepository
 
         $existing = $wpdb->get_var($wpdb->prepare(
             "SELECT id FROM {$table}
-             WHERE reporter_id = %d AND reported_id = %d AND created_at >= %s
+             WHERE reporter_id = %d AND reported_id = %d AND page_id = 0 AND created_at >= %s
              LIMIT 1",
             $reporterId, $reportedId, $sinceMysql
         ));
@@ -64,18 +73,21 @@ class UserReportRepository
     }
 
     /**
-     * Check whether an active (open) report already exists from reporter to reported user.
+     * Check whether an active (open) report already exists from reporter to
+     * reported user, from the same place ($pageId, 0 = the profile). For a
+     * reason staff must see first only one with that same reason counts.
      */
-    public static function hasActiveReport(int $reporterId, int $reportedId): bool
+    public static function hasActiveReport(int $reporterId, int $reportedId, int $pageId, string $reasonKey): bool
     {
         global $wpdb;
         $table = self::user_reports_table();
 
         $existing = $wpdb->get_var($wpdb->prepare(
             "SELECT id FROM {$table}
-             WHERE reporter_id = %d AND reported_id = %d AND status IN ('open', 'reviewing')
+             WHERE reporter_id = %d AND reported_id = %d AND page_id = %d AND status IN ('open', 'reviewing')
+               AND (%d = 0 OR reason_key = %s)
              LIMIT 1",
-            $reporterId, $reportedId
+            $reporterId, $reportedId, $pageId, (int) UrgentReportReasons::isStaffFirst($reasonKey), $reasonKey
         ));
 
         return (bool) $existing;
@@ -98,11 +110,13 @@ class UserReportRepository
     }
 
     /**
-     * Insert a user report row.
+     * Insert a user report row. $pageId: the page it was sent from, 0 = the
+     * member's profile. A reason staff must see first gets through past the
+     * open reports of others, and past the reporter's own with another reason.
      *
      * @return int|null  The new report ID, or null on failure.
      */
-    public static function createReport(int $reportedId, int $reporterId, string $reasonKey, string $reasonDetail): ?int
+    public static function createReport(int $reportedId, int $reporterId, string $reasonKey, string $reasonDetail, int $pageId = 0): ?int
     {
         global $wpdb;
         $table = self::user_reports_table();
@@ -113,6 +127,7 @@ class UserReportRepository
             ]);
             return null;
         }
+        $urgent = UrgentReportReasons::isStaffFirst($reasonKey);
 
         // Atomic daily limit + duplicate check under FOR UPDATE lock.
         $recentCount = (int) $wpdb->get_var($wpdb->prepare(
@@ -129,10 +144,11 @@ class UserReportRepository
 
         $hasDupe = (bool) $wpdb->get_var($wpdb->prepare(
             "SELECT id FROM {$table}
-             WHERE reporter_id = %d AND reported_id = %d AND status IN ('open', 'reviewing')
+             WHERE reporter_id = %d AND reported_id = %d AND page_id = %d AND status IN ('open', 'reviewing')
+               AND (%d = 0 OR reason_key = %s)
              LIMIT 1
              FOR UPDATE",
-            $reporterId, $reportedId
+            $reporterId, $reportedId, $pageId, (int) $urgent, $reasonKey
         ));
         if ($hasDupe) {
             DisputeRepositorySupport::rollbackTx('createReport:duplicate');
@@ -145,11 +161,11 @@ class UserReportRepository
         // same user, preventing coordinated ceiling bypass.
         $targetOpenCount = (int) $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$table}
-             WHERE reported_id = %d AND status = 'open'
+             WHERE reported_id = %d AND page_id = %d AND status = 'open'
              FOR UPDATE",
-            $reportedId
+            $reportedId, $pageId
         ));
-        if ($targetOpenCount >= 10) {
+        if ($targetOpenCount >= 10 && !$urgent) {
             DisputeRepositorySupport::rollbackTx('createReport:target_ceiling');
             return null;
         }
@@ -162,11 +178,12 @@ class UserReportRepository
         $wpdb->insert($table, [
             'reported_id'   => $reportedId,
             'reporter_id'   => $reporterId,
+            'page_id'       => $pageId,
             'reason_key'    => $reasonKey,
             'reason_detail' => $reasonDetail,
             'status'        => 'open',
             'created_at'    => current_time('mysql', true),
-        ], ['%d', '%d', '%s', '%s', '%s', '%s']);
+        ], ['%d', '%d', '%d', '%s', '%s', '%s', '%s']);
 
         $id = (int) $wpdb->insert_id;
         if (!$id) {
@@ -267,7 +284,7 @@ class UserReportRepository
             $params[] = $status;
         }
 
-        $sql = "SELECT r.id, r.reported_id, r.reporter_id, r.reason_key, r.reason_detail,
+        $sql = "SELECT r.id, r.reported_id, r.reporter_id, r.page_id, r.reason_key, r.reason_detail,
                        r.status, r.created_at, r.reviewed_at,
                        reported.display_name AS reported_name,
                        reporter.display_name AS reporter_name
@@ -299,22 +316,24 @@ class UserReportRepository
                 reviewed_at:   RowAssert::optString($row, 'reviewed_at'),
                 reported_name: RowAssert::optString($row, 'reported_name'),
                 reporter_name: RowAssert::optString($row, 'reporter_name'),
+                page_id:       RowAssert::requireDigitInt($row, 'page_id'),
             );
         }
         return $dtos;
     }
 
     /**
-     * Count open reports against a single target user.
-     * Used to cap coordinated report campaigns.
+     * Count open reports against a single target user, sent from one place
+     * ($pageId, 0 = the profile). Used to cap coordinated report campaigns.
      */
-    public static function countActiveReportsAgainst(int $reportedId): int
+    public static function countActiveReportsAgainst(int $reportedId, int $pageId = 0): int
     {
         global $wpdb;
         $table = self::user_reports_table();
         return (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM {$table} WHERE reported_id = %d AND status = 'open'",
-            $reportedId
+            "SELECT COUNT(*) FROM {$table} WHERE reported_id = %d AND page_id = %d AND status = 'open'",
+            $reportedId,
+            $pageId
         ));
     }
 
@@ -341,6 +360,7 @@ class UserReportRepository
             status:        ReportStatus::assert(RowAssert::requireString($row, 'status')),
             created_at:    RowAssert::requireString($row, 'created_at'),
             reviewed_at:   RowAssert::optString($row, 'reviewed_at'),
+            page_id:       RowAssert::requireDigitInt($row, 'page_id'),
         );
     }
 
