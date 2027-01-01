@@ -60,7 +60,13 @@ final class StoppedNetworksIntegrationTest extends TestCase
             $wpdb->posts
         ));
         $adds = [];
-        foreach (['post_excerpt' => 'TEXT NULL', 'post_content' => 'LONGTEXT NULL'] as $column => $definition) {
+        foreach ([
+            'post_excerpt' => 'TEXT NULL',
+            'post_content' => 'LONGTEXT NULL',
+            // The page list sends each page's last change (`updated_at`).
+            'post_date_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
+            'post_modified_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
+        ] as $column => $definition) {
             if (!in_array($column, $columns, true)) {
                 $adds[] = "ADD COLUMN {$column} {$definition}";
             }
