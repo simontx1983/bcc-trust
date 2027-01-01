@@ -543,19 +543,15 @@ final class BonusPageRoutingIntegrationTest extends TestCase
      */
     public function testBothPathsCountTheBestWalletPerNetworkAndFallToTheNextBest(): void
     {
-        $best   = ['chain' => 'solana', 'score_contribution' => '2.50'];
-        $others = [
-            ['chain' => 'solana', 'score_contribution' => '1.50'],
-            ['chain' => 'solana', 'score_contribution' => '1.50'],
-            ['chain' => 'ethereum', 'score_contribution' => '0.75'],
-        ];
+        $best   = ['solana', 2.5];
+        $others = [['solana', 1.5], ['solana', 1.5], ['ethereum', 0.75]];
 
-        foreach ([[[$best, ...$others], 3.25], [$others, 2.25]] as [$rows, $expected]) {
+        foreach ([[[$best, ...$others], 3.25], [$others, 2.25]] as [$wallets, $expected]) {
+            $this->wallets($wallets);
             foreach (['live', 'retry'] as $path) {
                 $this->purge();
                 $GLOBALS['__bcc_test_object_cache'] = [];
                 $this->row(self::OLDER, self::OWNER, 50.0);
-                wp_cache_set('signals_user_' . self::OWNER, $rows, 'bcc_onchain_signals');
 
                 if ($path === 'live') {
                     BonusService::recomputeAndApply(self::OLDER, self::OWNER);
@@ -566,6 +562,31 @@ final class BonusPageRoutingIntegrationTest extends TestCase
 
                 self::assertEqualsWithDelta($expected, $this->bonus(self::OLDER), 0.0001, $path);
             }
+        }
+    }
+
+    /**
+     * The owner has these wallets and no others.
+     *
+     * @param list<array{string, float}> $wallets network and points of each
+     */
+    private function wallets(array $wallets): void
+    {
+        global $wpdb;
+        $wpdb->delete(SignalRepository::table(), ['user_id' => self::OWNER]);
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER]);
+
+        foreach ($wallets as $i => [$network, $points]) {
+            $chainId = (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM `' . ChainRepository::table() . '` WHERE slug = %s', $network));
+            self::assertGreaterThan(0, $chainId, 'precondition: the installer seeded ' . $network);
+            self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
+                'user_id' => self::OWNER, 'post_id' => 0, 'wallet_address' => "bonus-routing-{$i}",
+                'chain_id' => $chainId, 'wallet_type' => 'user', 'verified_at' => '2026-11-01 00:00:00',
+            ]), $wpdb->last_error);
+            self::assertNotFalse($wpdb->insert(SignalRepository::table(), [
+                'user_id' => self::OWNER, 'wallet_address' => "bonus-routing-{$i}", 'chain' => $network,
+                'score_contribution' => $points,
+            ]), $wpdb->last_error);
         }
     }
 

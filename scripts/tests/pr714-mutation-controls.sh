@@ -243,7 +243,7 @@ control 8 "ERC-1155 absent index row treated as zero" "$HOLDINGS" \
   -
 
 control 9 "EVM unsupported list cached as complete empty" "$HOLDINGS" \
-  "s = s.replace(\"            return ['items' => [], 'truncated' => false, 'complete' => false];\n        }\", \"            \$empty = ['items' => [], 'truncated' => false, 'complete' => true];\n            set_transient(\$cacheKey, \$empty, self::CACHE_TTL);\n            return \$empty;\n        }\")" \
+  "s = s.replace(\"            return ['items' => [], 'truncated' => false, 'complete' => false, 'read_failed' => false];\n        }\", \"            \$empty = ['items' => [], 'truncated' => false, 'complete' => true, 'read_failed' => false];\n            set_transient(\$cacheKey, \$empty, self::CACHE_TTL);\n            return \$empty;\n        }\")" \
   "testADriverWithoutAHoldingsListNeverCachesACompleteEmptyWalk" \
   -
 

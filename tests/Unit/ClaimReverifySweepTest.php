@@ -710,23 +710,49 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([], $GLOBALS['__metrics']);
         }
 
-        /** The same for the identity address the validator had when it was claimed. */
+        /** The same for the identity address the validator had when it was claimed: up to the second of the change, or with no time on the claim. */
         public function testAFormerIdentityWalletClaimIsKeptAndCountedToo(): void
         {
             self::recordingMetrics();
             TestSweep::$enforce = true;
-            TestSweep::$rows = [self::ownerKeyClaim(1, self::VOTE_ACCOUNT, self::NEW_OWNER), self::ownerKeyClaim(2)];
+            TestSweep::$rows = [self::ownerKeyClaim(2)];
+            foreach ([3 => '2026-12-01 09:59:59', 4 => '2026-12-01 10:00:00', 5 => null] as $id => $at) {
+                $claim = self::ownerKeyClaim($id, self::VOTE_ACCOUNT, self::NEW_OWNER);
+                $claim->verified_at = $at;
+                TestSweep::$rows[] = $claim;
+            }
             TestSweep::$wallets[5] = [self::wallet(self::NEW_OWNER, 19), self::wallet(self::OWNER_KEY, 19)];
-            TestSweep::$formerIdentities = [self::NEW_OWNER];
+            TestSweep::$formerIdentities = [self::NEW_OWNER => '2026-12-01 10:00:00'];
             TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY)];
 
             $stats = (new TestSweep())->sweep();
 
             self::assertSame([[], []], [TestSweep::$revoked, TestSweep::$bells]);
             self::assertSame(1, $stats['kept'], 'the claim of the owner key');
-            self::assertSame(['owner_key_legacy_identity_wallet' => 1], $stats['skipped_reasons']);
+            self::assertSame(['owner_key_legacy_identity_wallet' => 3], $stats['skipped_reasons']);
             self::assertCount(1, TestSweep::$voteCalls);
             self::assertSame([], $GLOBALS['__metrics']);
+        }
+
+        /** A claim from after the change was matched with the owner key, so it follows the owner key. */
+        public function testAClaimMadeWithAFormerIdentityAfterTheChangeFollowsTheOwnerKey(): void
+        {
+            self::recordingMetrics();
+            foreach ([1, 2] as $id) {
+                $claim = self::ownerKeyClaim($id);
+                $claim->verified_at = '2026-12-01 10:00:01';
+                TestSweep::$rows[] = $claim;
+            }
+            TestSweep::$wallets[5] = [self::wallet(self::OWNER_KEY, 19)];
+            TestSweep::$formerIdentities = [self::OWNER_KEY => '2026-12-01 10:00:00'];
+            TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY), self::agreed(self::NEW_OWNER)];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertCount(2, TestSweep::$voteCalls);
+            self::assertSame(1, $stats['kept'], 'still the owner key');
+            self::assertSame([[2, 'owner_key_changed']], TestSweep::$wouldRevoke);
+            self::assertSame([['solana_vote_authority', 'owner_key_changed']], $GLOBALS['__metrics']);
         }
 
         public function testAGoneLinkOnAnOwnerKeyClaimRevokesWithoutARead(): void
@@ -1074,6 +1100,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         /** @var list<array{0: string, 1: string}> */
         public static array $voteCalls = [];
         /** @var list<string> */
+        /** @var array<string, string> address => when the validator left it */
         public static array $formerIdentities = [];
 
         public static function reset(): void
@@ -1135,7 +1162,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             return $v;
         }
 
-        protected function wasItsAddress(object $row): bool { return in_array($row->wallet_address, self::$formerIdentities, true); }
+        protected function identityLeftAt(int $validatorId, string $address): ?string { return self::$formerIdentities[$address] ?? null; }
 
         protected function voteAuthority(string $voteAccount, string $identity): array
         {
