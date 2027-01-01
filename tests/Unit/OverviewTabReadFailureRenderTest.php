@@ -47,14 +47,13 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class OverviewTabReadFailureRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
-    {
-        require_once __DIR__ . '/../Stubs/overview-tab-render-stubs.php';
-        require_once __DIR__ . '/../../includes/admin/tabs/tab-overview.php';
-    }
-
     protected function setUp(): void
     {
+        // Not in setUpBeforeClass(): PHPUnit runs that in the parent process too,
+        // and the stand-in Plugin then stays there for every later test.
+        require_once __DIR__ . '/../Stubs/overview-tab-render-stubs.php';
+        require_once __DIR__ . '/../../includes/admin/tabs/tab-overview.php';
+
         OverviewRenderWorld::reset();
     }
 

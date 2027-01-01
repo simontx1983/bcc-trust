@@ -45,14 +45,13 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class VerifiedTabReadFailureRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
-    {
-        require_once __DIR__ . '/../Stubs/verified-tab-render-stubs.php';
-        require_once __DIR__ . '/../../includes/admin/dashboard-verified.php';
-    }
-
     protected function setUp(): void
     {
+        // Not in setUpBeforeClass(): PHPUnit runs that in the parent process too,
+        // and the stand-in Plugin then stays there for every later test.
+        require_once __DIR__ . '/../Stubs/verified-tab-render-stubs.php';
+        require_once __DIR__ . '/../../includes/admin/dashboard-verified.php';
+
         VerifiedRenderWorld::reset();
         // ⚠ The tab reads $_GET. Cleared per test so a sort or page left by
         // one case cannot change what another renders.

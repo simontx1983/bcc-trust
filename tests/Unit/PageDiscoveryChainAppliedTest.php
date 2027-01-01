@@ -155,6 +155,11 @@ namespace BCC\Trust\Core\Tests\Unit {
             return [];
         }
 
+        public function suppress_errors(bool $suppress = true): bool
+        {
+            return false;
+        }
+
         public function query(string $sql): int
         {
             $this->statements[] = $sql;

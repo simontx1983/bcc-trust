@@ -235,14 +235,11 @@ final class ValidatorLogoService
         if ($chain !== null && $chain->chain_type === 'solana') {
             // Without the published sources there is nothing to try yet, and
             // nothing to record: the row stays first in line.
+            // Nor for one with an open case: it is no candidate.
             $sources = SolanaFetcher::publishedLogoSources((int) $chain->id);
-            if ($sources !== []) {
-                self::fetchRow((object) [
-                    'id'               => (string) $validatorId,
-                    'operator_address' => $state->operator_address,
-                    'logo_url'         => null,
-                    'logo_source_ref'  => null,
-                ], new SolanaValidatorInfoResolver($sources));
+            $rows    = $sources === [] ? [] : ValidatorRepository::logoFetchCandidates((int) $chain->id, [(string) $state->operator_address], gmdate('Y-m-d H:i:s'), 1);
+            foreach ($rows as $row) {
+                self::fetchRow($row, new SolanaValidatorInfoResolver($sources));
             }
         } else {
             self::maybeRefresh($validatorId);

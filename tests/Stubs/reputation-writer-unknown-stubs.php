@@ -101,6 +101,10 @@ namespace {
     $GLOBALS['wpdb'] = new class {
         public string $prefix = 'wp_';
 
+        public string $users = 'wp_users';
+
+        public string $usermeta = 'wp_usermeta';
+
         public string $last_error = '';
 
         /** @var list<mixed> */

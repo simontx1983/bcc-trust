@@ -49,6 +49,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 PHP="${PHP:-php -d memory_limit=2G}"
 PHPUNIT="vendor/bin/phpunit"
 [ -f "$PHPUNIT" ] || { echo "FATAL: phpunit not installed"; exit 2; }
+source scripts/tests/lib/named-tests.sh || exit 2
+use_test_files tests/Unit/AnnouncementsEndpointTest.php
 
 ENDPOINT="app/Domain/Core/REST/AnnouncementsEndpoint.php"
 FEATURE="app/Domain/Core/Announcements/AnnouncementFeature.php"
@@ -85,34 +87,9 @@ mutate () {
         broken=$((broken + 1)); restore "$file"; return
     fi
 
-    local out rc
-    out="$($PHP "$PHPUNIT" --no-coverage --filter "$filter" 2>&1)"
-    rc=$?
+    run_named_tests "$filter"
     restore "$file"
-
-    # ⚠⚠ "No tests executed" IS A BROKEN CONTROL, NOT A SURVIVOR.
-    #
-    # PHPUnit exits 0 when --filter matches nothing, so a control whose named
-    # case has been RENAMED reported `survived` — the loudest possible verdict
-    # for what is actually a stale string. That happened: endpoint M3 named a
-    # test renamed when `ownerStatuses()` began accepting `published`, and the
-    # script announced a surviving mutation on a guarantee that was never
-    # tested. The two failures need opposite responses (fix the needle vs fix
-    # the code), so conflating them is worse than either alone.
-    #
-    # ⚠ Checked BEFORE the exit code, because a filter that matches nothing
-    # always exits 0 and would otherwise be indistinguishable from a pass.
-    if printf '%s' "$out" | grep -q 'No tests executed'; then
-        echo "  broken       $label (filter matched NO tests — the control tested nothing)  [$filter]"
-        broken=$((broken + 1))
-    elif [ $rc -ne 0 ]; then
-        echo "  killed       $label  [$filter]"
-        killed=$((killed + 1))
-    else
-        echo "  survived     $label  [$filter]"
-        echo "$out" | tail -3 | sed 's/^/                 /'
-        survived=$((survived + 1))
-    fi
+    judge_named_tests "$filter" "$label"
 }
 
 echo "── Announcement endpoint mutation controls ────────────────────────────────"
@@ -212,7 +189,7 @@ $old = "    private const MAX_LIMIT     = 50;";
 $new = "    private const MAX_LIMIT     = 500;";
 if (substr_count($s, $old) !== 1) { exit(1); }
 file_put_contents($f, str_replace($old, $new, $s));
-' 'testTheListRoutesDeclareTheContractLimits|testTheLimitIsClampedToTheContractMaximum' 'M4 the declared maximum is raised to 500'
+' 'testTheListRoutesDeclareTheContractLimits|testAnOutOfRangeLimitIsRefusedRatherThanClamped' 'M4 the declared maximum is raised to 500'
 
 # ── M5. ⚠⚠ THE VALIDATOR IS REMOVED FROM THE LIMIT ARGUMENT ────────────────
 #

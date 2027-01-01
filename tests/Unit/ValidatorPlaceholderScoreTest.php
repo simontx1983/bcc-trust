@@ -32,7 +32,8 @@ use PHPUnit\Framework\TestCase;
  * Nothing needs a seeded row, because `PageReadModelRepository::syncPage()`
  * distinguishes "no score row" (project the neutral default) from "the read
  * did not run" (fail closed). The row is created later, with a REAL owner,
- * by `PeepSoIntegration::onPageCreated()` or lazily by `VoteService`.
+ * by `PeepSoIntegration::onPageCreated()` or with the first review, vouch or
+ * bonus once somebody owns the page.
  *
  * ── WHAT WENT WRONG ─────────────────────────────────────────────────────
  * The minter called `createDefault($pageId, 0)` in a try/catch that

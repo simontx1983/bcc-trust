@@ -51,6 +51,7 @@ final class CorePasswordPolicy
      */
     public static function violation(string $password): ?array
     {
+        $password = AuthSupport::typedPassword($password);
         if (strlen($password) < AuthSupport::SIGNUP_MIN_PASSWORD_LENGTH) {
             return [
                 'code'    => 'bcc_invalid_request',

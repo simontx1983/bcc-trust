@@ -10,6 +10,8 @@ use BCC\Trust\Rank\Services\FindingsService;
 use BCC\Trust\Rank\Services\RankPromotionEngine;
 use BCC\Trust\Rank\Support\RankScoringConfig;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
@@ -31,7 +33,12 @@ require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
  *     re-run the engine;
  *   - the decision history is append-only by construction — the
  *     decisions repository exposes no update/delete surface at all.
+ *
+ * Processes of its own: other test files bring a shorter stand-in Logger, and
+ * in a shared process the one that loads first stays.
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class FindingsServiceTest extends TestCase
 {
     private const SUBJECT = 7;

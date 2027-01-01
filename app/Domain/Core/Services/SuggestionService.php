@@ -700,8 +700,9 @@ final class SuggestionService
         $candidates = self::stableShuffle($candidates, $viewerId);
 
         // Prime meta before the per-candidate privacy read (same N+1 as
-        // the main pool filter above).
+        // the main pool filter above); the switches need their own read.
         update_meta_cache('user', $candidates);
+        PrivacySettings::prime($candidates);
 
         $eligible = [];
         foreach ($candidates as $cid) {
