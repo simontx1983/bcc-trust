@@ -484,6 +484,16 @@ final class AuthSupport
     public const SIGNUP_MIN_PASSWORD_LENGTH = 8;
 
     /**
+     * A typed password as WordPress stores it. wp_hash_password() leaves out
+     * the spaces at both ends, wp_check_password() doesn't: so every length
+     * is counted, and every password compared, without them.
+     */
+    public static function typedPassword(mixed $typed): string
+    {
+        return is_string($typed) ? trim($typed) : '';
+    }
+
+    /**
      * JWT lifetime — 7 days for V1.
      *
      * Trade-off (locked 2026-04): a longer-lived token means we can ship
