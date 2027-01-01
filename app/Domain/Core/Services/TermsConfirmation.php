@@ -71,8 +71,8 @@ final class TermsConfirmation
      * page follows, and the old date is taken out later. So sign-up never
      * stops in between, and a page left open keeps working until then.
      */
-    public const TERMS_VERSIONS   = ['2026-12-25'];
-    public const PRIVACY_VERSIONS = ['2026-12-30'];
+    public const TERMS_VERSIONS   = ['2027-01-01'];
+    public const PRIVACY_VERSIONS = ['2027-01-01'];
 
     /**
      * The newest version of the Terms that needs a new yes. An answer to this
@@ -80,7 +80,7 @@ final class TermsConfirmation
      * every change of the Privacy Policy, leaves this date alone. Turn the
      * question off while this moves, until the page shows the new text.
      */
-    public const TERMS_NEW_YES_SINCE = '2026-12-25';
+    public const TERMS_NEW_YES_SINCE = '2027-01-01';
 
     /** createAccount()'s error when the box was not ticked. Nothing was created. */
     public const NOT_CONFIRMED = 'bcc_age_not_confirmed';

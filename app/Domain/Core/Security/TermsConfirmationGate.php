@@ -25,7 +25,8 @@ if (!defined('ABSPATH')) {
  *   - reporting;
  *   - taking away what is one's own: every DELETE (the account, a post, a
  *     comment, a picture, a review, a wallet), disconnecting X or GitHub,
- *     leaving a group or team, and cancelling one's own request to join;
+ *     leaving a group or team, cancelling one's own request to join, and
+ *     archiving an announcement of one's own page;
  *   - tidying up: marking notifications as read, and declining an invitation.
  * Each route still checks whose it is. Every other write, also one added
  * later, waits: it adds something.
@@ -56,12 +57,13 @@ final class TermsConfirmationGate
 
     /**
      * Leaving a group, holder group or validator group, or a page's team;
-     * cancelling a request to join; declining an invitation to a group or team.
+     * cancelling a request to join; declining an invitation to a group or team;
+     * archiving an announcement.
      */
-    private const LEAVING = '#^/me/(?:'
+    private const LEAVING = '#^(?:/me/(?:'
         . '(?:groups|holder-groups|validator-groups)/\d+/leave|validator-pages/\d+/team/leave'
         . '|groups/\d+/(?:request-join/cancel|invite/decline)|team-invites/\d+/decline'
-        . ')$#';
+        . ')|/validators/\d+/announcements/\d+/archive)$#';
 
     public static function register(): void
     {

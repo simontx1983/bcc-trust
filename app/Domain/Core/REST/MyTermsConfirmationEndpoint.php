@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
 
 /**
  * POST /bcc/v1/me/terms-confirmation → { ok: true }
- *   { age_and_terms_confirmed: true, terms_version: "2026-12-25", privacy_version: "2026-12-30" }
+ *   { age_and_terms_confirmed: true, terms_version: "2027-01-01", privacy_version: "2027-01-01" }
  *
  * A signed-in member's answer to the question their sign-in carries as
  * `terms_pending`. The versions are the ones the page showed; one the server
