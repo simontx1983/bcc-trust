@@ -52,6 +52,9 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         parent::setUp();
         require_once CoreSibling::require('src/Contracts/PageOwnerResolverInterface.php');
         require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
+        if (!function_exists('get_post')) {
+            eval('function get_post(int $id): mixed { return null; }'); // the page's author is not the viewer
+        }
     }
 
     private function service(): CardViewService
@@ -81,11 +84,14 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         return $card;
     }
 
-    /** @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}> */
-    private function perms(int $viewerId, int $ownerId): array
+    /**
+     * @param list<int>|null $owners by the page's records; null = $ownerId alone
+     * @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}>
+     */
+    private function perms(int $viewerId, int $ownerId, ?array $owners = null, bool $read = true): array
     {
         $resolver = Plugin::instance()->pageOwnerResolver();
-        (new ReflectionObject($resolver))->getProperty('ownerCache')->setValue($resolver, [self::PAGE => $ownerId > 0 ? [$ownerId] : []]);
+        (new ReflectionObject($resolver))->getProperty('ownerCache')->setValue($resolver, $read ? [self::PAGE => $owners ?? ($ownerId > 0 ? [$ownerId] : [])] : []);
 
         $m = new ReflectionMethod(CardViewService::class, 'resolvePagePermissions');
         $canMessage = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
@@ -176,12 +182,24 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         $GLOBALS['wpdb']       = new \BCC\Trust\Tests\Stubs\FakeReportWpdb();
         $GLOBALS['wpdb']->fail = true;
 
-        $card = (new ReflectionMethod(CardViewService::class, 'resolvePagePermissions'))
-            ->invoke($this->service(), self::OWNER, false, ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], self::OWNER, 'validator_card', self::PAGE);
-        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $card['can_open_dispute']);
+        $p = $this->perms(self::VIEWER, self::OWNER, [], false);
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $p['can_open_dispute']);
+        foreach (['can_vouch', 'can_stand_behind'] as $key) {
+            self::assertSame(['allowed' => false, 'unlock_hint' => 'We could not complete this right now. Please try again.', 'reason_code' => null], $p[$key], $key);
+        }
 
         $capability = (new \ReflectionClass(CapabilityResolver::class))->newInstanceWithoutConstructor();
         self::assertNull((new ReflectionMethod(CapabilityResolver::class, 'ownsPage'))->invoke($capability, self::PAGE, self::OWNER));
+    }
+
+    /** An owner by the page's owner records, who is not its author. */
+    public function testAnOwnerIsNotOfferedToVouchForTheirOwnPage(): void
+    {
+        $p = $this->perms(self::VIEWER, self::OWNER, [self::OWNER, self::VIEWER]);
+
+        foreach (['can_vouch', 'can_stand_behind', 'can_report'] as $key) {
+            self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => null], $p[$key], $key);
+        }
     }
 
     public function testAClaimedPageStillInvitesAnAnonViewerToSignIn(): void

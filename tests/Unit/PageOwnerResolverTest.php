@@ -125,6 +125,21 @@ final class PageOwnerResolverTest extends TestCase
         self::assertStringEndsWith('{"page_id":10}', \OwnerWorld::$logged[0]);
     }
 
+    /** For what nobody may do for their own page. */
+    public function testAPageIsOwnToEveryOwnerAndToItsAuthor(): void
+    {
+        \OwnerWorld::$rows[self::MEMBERS] = [[self::PAGE, self::OWNER], [self::PAGE, 7]];
+        $own = fn (int $member): ?bool => (new PageOwnerResolver())->isOwnPage(self::PAGE, $member);
+
+        self::assertSame([true, true, true, false, false], array_map($own, [self::OWNER, 7, self::AUTHOR, 8, 0]));
+        self::assertTrue($this->resolver->isOwnPage(MemberSelfPageService::selfPageId(8), 8));
+        self::assertFalse($this->resolver->isOwnPage(MemberSelfPageService::selfPageId(8), 7));
+
+        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, []);
+        \OwnerWorld::$fails = 'pm_user_id';
+        self::assertSame([null, true, null], array_map($own, [self::OWNER, self::AUTHOR, 8]));
+    }
+
     public function testTheSamePersonTwiceIsOneOwner(): void
     {
         \OwnerWorld::$rows[self::MEMBERS] = [[self::PAGE, self::OWNER], [self::PAGE, self::OWNER]];
