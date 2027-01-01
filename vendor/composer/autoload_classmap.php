@@ -549,6 +549,7 @@ return array(
     'BCC\\Trust\\Disputes\\Services\\DisputeVoteException' => $baseDir . '/app/Domain/Disputes/Services/DisputeVoteException.php',
     'BCC\\Trust\\Disputes\\Services\\DisputeVoteService' => $baseDir . '/app/Domain/Disputes/Services/DisputeVoteService.php',
     'BCC\\Trust\\Disputes\\Services\\DisputedDownvote' => $baseDir . '/app/Domain/Disputes/Services/DisputedDownvote.php',
+    'BCC\\Trust\\Disputes\\Services\\ReportedPage' => $baseDir . '/app/Domain/Disputes/Services/ReportedPage.php',
     'BCC\\Trust\\Disputes\\Services\\UnfinishedResultRepair' => $baseDir . '/app/Domain/Disputes/Services/UnfinishedResultRepair.php',
     'BCC\\Trust\\Infrastructure\\EdgeCache' => $baseDir . '/app/Infrastructure/EdgeCache.php',
     'BCC\\Trust\\Onchain\\Admin\\AdminActionSupport' => $baseDir . '/app/Domain/Onchain/Admin/AdminActionSupport.php',
