@@ -16,6 +16,7 @@
  *   on_check   (\Closure(int): void)|null   runs during one member's check
  *   guard      list<bool>             the "ours" mark at each leave()
  *   options    array<string, mixed>   the options table
+ *   locks      list<array{string, int}>  every lock asked for, and how long it may take
  */
 
 declare(strict_types=1);
@@ -82,6 +83,7 @@ namespace BCC\Core\DB {
         {
             public static function acquire(string $name, int $timeout = 0): bool
             {
+                $GLOBALS['__bcc_vsweep']['locks'][] = [$name, $timeout];
                 return true;
             }
 

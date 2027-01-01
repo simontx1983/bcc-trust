@@ -263,7 +263,7 @@ final class WalletRemovalCleanupIntegrationTest extends TestCase
 
         self::assertSame([0, 0, 0, 0, 0], $this->left(self::GONE));
         self::assertSame(0, $this->pointsOwner());
-        self::assertSame([[self::FIRST, self::GONE, [$points], 2]], $GLOBALS['__ended'], 'read back, so it ends');
+        self::assertSame([[self::FIRST, self::GONE, [$points], 2, 0]], $GLOBALS['__ended'], 'read back, so it ends');
         self::assertSame([1, 1, 1, 1, 1], $this->left(self::OTHER), 'another wallet keeps everything');
         self::assertSame(
             2,

@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\ValueObjects\EligibilityVerdict;
 use BCC\Trust\Onchain\ValueObjects\GatedGroupConfig;
 use BCC\Trust\Onchain\ValueObjects\GateIdentity;
 use BCC\Trust\Onchain\ValueObjects\JoinResult;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -1099,6 +1100,51 @@ final class NftRevocationFailSafeTest extends TestCase
 
         self::assertSame(JoinResult::CODE_OK, (new NftGroupGateService())->joinIfEligible(self::USER, self::GROUP)->code);
         self::assertSame([self::GROUP . ':' . self::USER], \BccRevokeWorld::$joins);
+    }
+
+    /**
+     * The proof may have been that wallet's. Asked again, the member gets the
+     * answer the wallets they still have give.
+     */
+    #[DataProvider('walletsChangeDuringTheQuestion')]
+    public function testAWalletRemovedWhileTheProviderWasAskedMakesNoMember(string $what, bool $joins): void
+    {
+        $this->gate('cosmos', self::COSMOS_CHAIN, self::COSMOS_CONTRACT);
+        $this->linkCosmos();
+        \BccRevokeWorld::linkWallet(self::USER, 77, self::EVM_CHAIN, self::EVM_WALLET);
+        $this->answer(self::COSMOS_WALLET, self::COSMOS_CONTRACT, 'exact', 1);
+        \BccRevokeWorld::$userMeta[self::USER][NftGroupGateService::USER_META_AUTO_JOIN] = '1';
+        \BccRevokeWorld::$onProviderRead = static function () use ($what): void {
+            $mine = \BccRevokeWorld::$wallets[self::USER];
+            match ($what) {
+                'removed'                => \BccRevokeWorld::$wallets[self::USER] = [$mine[1]],
+                'removed, another chain' => \BccRevokeWorld::$wallets[self::USER] = [$mine[0]],
+                'removed, added again'   => \BccRevokeWorld::$wallets[self::USER] = [(object) (['id' => 9001] + (array) $mine[0]), $mine[1]],
+                'can not be read'        => \BccRevokeWorld::$failWalletRead = true,
+                'one more'               => \BccRevokeWorld::linkWallet(self::USER, 9002, self::COSMOS_CHAIN, 'cosmos1another'),
+                default                  => null,
+            };
+        };
+
+        $wallets = \BccRevokeWorld::$wallets;
+        $result  = (new NftGroupGateService())->joinIfEligible(self::USER, self::GROUP);
+        self::assertSame($joins ? JoinResult::CODE_OK : JoinResult::CODE_VERIFY_UNAVAILABLE, $result->code);
+        self::assertSame($joins ? [self::GROUP . ':' . self::USER] : [], \BccRevokeWorld::$joins);
+
+        // Joining by itself: the same look.
+        \BccRevokeWorld::$wallets = $wallets;
+        \BccRevokeWorld::$members = \BccRevokeWorld::$joins = [];
+        \BccRevokeWorld::$failWalletRead = false;
+        self::assertSame($joins ? 1 : 0, (new NftGroupGateService())->reconcileForUser(self::USER)['joined']);
+        self::assertSame($joins ? [self::GROUP . ':' . self::USER] : [], \BccRevokeWorld::$joins);
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function walletsChangeDuringTheQuestion(): iterable
+    {
+        foreach (['removed' => false, 'removed, added again' => false, 'can not be read' => false, 'removed, another chain' => true, 'one more' => true, 'nothing' => true] as $what => $joins) {
+            yield $what => [$what, $joins];
+        }
     }
 
     /**

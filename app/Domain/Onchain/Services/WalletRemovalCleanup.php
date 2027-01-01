@@ -31,12 +31,14 @@ if (!defined('ABSPATH')) {
  *     the collections and validators that point at it;
  *   - the wallet's points;
  *   - the connect_wallet quest and the on-chain bonus, which follow from them.
+ * It also books the check of the member's wallet communities on that chain
+ * ({@see WalletRemovalCommunityCheck}).
  *
  * Running it twice changes nothing the first run didn't. It never touches
  * another member's data or a wallet that was added again.
  *
- * Not here: claims and their pages, Helius (it has retries of its own),
- * collection votes and community memberships.
+ * Not here: claims and their pages, Helius (it has retries of its own) and
+ * collection votes.
  */
 final class WalletRemovalCleanup
 {
@@ -71,9 +73,9 @@ final class WalletRemovalCleanup
      *
      * @param list<int> $pointsRowIds the wallet's rows in onchain_signals
      */
-    public static function store(int $userId, int $walletLinkId, array $pointsRowIds): bool
+    public static function store(int $userId, int $walletLinkId, array $pointsRowIds, int $chainId): bool
     {
-        $args = [$userId, $walletLinkId, $pointsRowIds, 0];
+        $args = [$userId, $walletLinkId, $pointsRowIds, 0, $chainId];
 
         return AsyncDispatcher::enqueueAsync(self::HOOK, $args, self::QUEUE_GROUP)
             || wp_next_scheduled(self::HOOK, $args) !== false;
@@ -84,10 +86,11 @@ final class WalletRemovalCleanup
      * attempt is stored first and taken back once everything is gone.
      *
      * @param list<int> $pointsRowIds
+     * @param int       $chainId      the wallet's chain; 0 in a job stored before it was handed over
      */
-    public static function run(int $userId, int $walletLinkId, array $pointsRowIds, int $attempt): void
+    public static function run(int $userId, int $walletLinkId, array $pointsRowIds, int $attempt, int $chainId = 0): void
     {
-        $next = [$userId, $walletLinkId, $pointsRowIds, $attempt + 1];
+        $next = [$userId, $walletLinkId, $pointsRowIds, $attempt + 1, $chainId];
         $wait = self::WAIT[$attempt] ?? null;
         if ($wait !== null) {
             AsyncDispatcher::scheduleSingle(time() + $wait, self::HOOK, $next, self::QUEUE_GROUP);
@@ -95,7 +98,7 @@ final class WalletRemovalCleanup
         // scheduleSingle() doesn't say whether it worked.
         $repeats = $wait !== null && wp_next_scheduled(self::HOOK, $next) !== false;
 
-        $outcome = self::clean($userId, $walletLinkId, $pointsRowIds);
+        $outcome = self::clean($userId, $walletLinkId, $pointsRowIds, $chainId);
         $context = ['user_id' => $userId, 'wallet_link_id' => $walletLinkId, 'attempt' => $attempt, 'outcome' => $outcome];
 
         if ($outcome === self::GONE || ($outcome === self::STILL_LINKED && $attempt >= self::LINKED_REPEATS)) {
@@ -116,13 +119,14 @@ final class WalletRemovalCleanup
      * @param list<int> $pointsRowIds
      * @return self::GONE|self::MORE|self::FAILED|self::STILL_LINKED
      */
-    private static function clean(int $userId, int $walletLinkId, array $pointsRowIds): string
+    private static function clean(int $userId, int $walletLinkId, array $pointsRowIds, int $chainId): string
     {
         $outcome = self::GONE;
         foreach ([
             'link'   => static fn (): string => WalletRepository::linkExistsOrThrow($walletLinkId) ? self::STILL_LINKED : self::GONE,
             'data'   => static fn (): string => self::removeLinkData($userId, $walletLinkId),
             'points' => static fn (): string => self::removePoints($userId, $pointsRowIds),
+            'groups' => static fn (): string => WalletRemovalCommunityCheck::bookFor($userId, $chainId) ? self::GONE : self::MORE,
             'member' => static fn (): string => self::settleMember($userId),
         ] as $step => $work) {
             try {

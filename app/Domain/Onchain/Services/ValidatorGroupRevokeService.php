@@ -112,6 +112,12 @@ final class ValidatorGroupRevokeService
      */
     public const SWEEP_LOCK = 'bcc_validator_group_revoke_sweep';
 
+    /** Seconds the chain is asked for in a check of one member. Out of time is "unknown". */
+    private const RECHECK_SECONDS = 20;
+
+    /** Seconds a tick waits for SWEEP_LOCK: a check of one member must not cost it its turn. */
+    public const SWEEP_LOCK_WAIT = 30;
+
     /**
      * Where a tick was cut off, "group:user" => how many times in a row. Cut
      * off twice in a row at the same place, the check passes over that place
@@ -133,9 +139,56 @@ final class ValidatorGroupRevokeService
     ) {}
 
     /**
+     * Check ONE member now, after they removed a wallet on this community's
+     * chain ({@see WalletRemovalCommunityCheck}). The regular check's rules
+     * and its lock, so nobody is removed or told twice. The owner stays.
+     *
+     * {@see MissingWalletStop} is not asked: a missing wallet is the member's
+     * own doing here, not a fault.
+     *
+     * @return 'revoked'|'busy'|'kept'|'unknown'|'not_member'|'owner'|'not_delegator_group'|'locked'
+     */
+    public function recheckMember(int $userId, int $groupId): string
+    {
+        if ($userId <= 0 || $groupId <= 0) {
+            return 'not_member';
+        }
+        if (!\BCC\Core\DB\AdvisoryLock::acquire(self::SWEEP_LOCK, 0)) {
+            return 'locked';
+        }
+
+        try {
+            $config = ValidatorGroupRepository::getGateConfig($groupId);
+            if ($config === null) {
+                return 'not_delegator_group';
+            }
+            $status = (string) PeepSoGroupRepository::getMembershipStatus($userId, $groupId);
+            if (!str_starts_with($status, 'member')) {
+                return 'not_member';
+            }
+            if ($status === 'member_owner') {
+                return 'owner';
+            }
+
+            $verdict = $this->verdictForMember($userId, $config, time() + self::RECHECK_SECONDS);
+            if (!$verdict->isIneligible()) {
+                return $verdict->isUnknown() ? 'unknown' : 'kept';
+            }
+            if ($this->revokeMember($userId, $groupId, $config, $verdict, 'wallet_removed')) {
+                return 'revoked';
+            }
+
+            return str_starts_with((string) PeepSoGroupRepository::getMembershipStatus($userId, $groupId), 'member') ? 'busy' : 'not_member';
+        } finally {
+            \BCC\Core\DB\AdvisoryLock::release(self::SWEEP_LOCK);
+        }
+    }
+
+    /**
      * Run one bounded, rotated revoke tick.
      *
-     * The whole tick runs under SWEEP_LOCK. When another tick holds it, this
+     * The whole tick runs under SWEEP_LOCK. When another tick or a check of
+     * one member still holds it after SWEEP_LOCK_WAIT seconds, this
      * one does nothing and reports `skipped_overlap: true`. When the lock
      * primitive itself is missing it also does nothing (fail closed: an
      * unserialized sweep is the bug) and logs an error.
@@ -155,7 +208,7 @@ final class ValidatorGroupRevokeService
             ]);
             return self::emptyStats(true);
         }
-        if (!\BCC\Core\DB\AdvisoryLock::acquire(self::SWEEP_LOCK, 0)) {
+        if (!\BCC\Core\DB\AdvisoryLock::acquire(self::SWEEP_LOCK, self::SWEEP_LOCK_WAIT)) {
             return self::emptyStats(true); // Another tick is running — never overlap.
         }
 
@@ -378,10 +431,10 @@ final class ValidatorGroupRevokeService
      * member's failure can't escape the loop; an unexpected throw is
      * treated as UNKNOWN (skip), never a revoke.
      */
-    private function verdictForMember(int $userId, ValidatorGatedGroupConfig $config): DelegationVerdict
+    private function verdictForMember(int $userId, ValidatorGatedGroupConfig $config, ?int $deadlineAt = null): DelegationVerdict
     {
         try {
-            return $this->eligibility->verdictFor($userId, $config);
+            return $this->eligibility->verdictFor($userId, $config, $deadlineAt);
         } catch (\Throwable $e) {
             \BCC\Core\Log\Logger::warning('[bcc-trust] validator revoke-sweep eligibility check failed', [
                 'user_id'  => $userId,
@@ -404,7 +457,7 @@ final class ValidatorGroupRevokeService
      * already answers false too, and the walk then passes over one member
      * until the next rotation: it counts them as still listed.
      */
-    private function revokeMember(int $userId, int $groupId, ValidatorGatedGroupConfig $config, DelegationVerdict $verdict): bool
+    private function revokeMember(int $userId, int $groupId, ValidatorGatedGroupConfig $config, DelegationVerdict $verdict, string $via = 'revoke_sweep'): bool
     {
         // ⚠ leave() answers true when there was nobody to remove, so it can't
         // tell us this sweep removed anyone. Someone who left or was banned
@@ -435,7 +488,7 @@ final class ValidatorGroupRevokeService
                 'reason'           => $verdict->noWallet ? 'no_wallet_on_chain' : 'reverification_ineligible',
                 'min_stake'        => $config->minStake,
                 'best_known_stake' => $verdict->bestKnownStake,
-                'via'              => 'revoke_sweep',
+                'via'              => $via,
             ],
             'group',
             $userId

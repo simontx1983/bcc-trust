@@ -31,6 +31,7 @@ namespace BCC\Trust\Tests\Unit {
     use BCC\Trust\Onchain\Services\NftHoldingLostListener;
     use BCC\Trust\Onchain\Services\NftHoldingsIndexer;
     use PHPUnit\Framework\Attributes\CoversClass;
+    use PHPUnit\Framework\Attributes\DataProvider;
     use PHPUnit\Framework\Attributes\PreserveGlobalState;
     use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
     use PHPUnit\Framework\TestCase;
@@ -41,8 +42,8 @@ namespace BCC\Trust\Tests\Unit {
      *   - lostHoldings(): exactly the holdings a committed batch REMOVED —
      *     721 deletes and negative 1155 deltas; never a transfer-in.
      *   - the listener schedules ONE re-check per (member, holder group);
-     *     a non-holder collection schedules nothing; a re-check that finds a
-     *     sweep running retries a bounded number of times.
+     *     a non-holder collection schedules nothing; a re-check without an
+     *     answer is made again a bounded number of times.
      */
     #[CoversClass(NftHoldingsIndexer::class)]
     #[CoversClass(NftHoldingLostListener::class)]
@@ -149,20 +150,37 @@ namespace BCC\Trust\Tests\Unit {
             self::assertSame([], $GLOBALS['__bcc_sched']);
         }
 
-        public function testALockedRecheckRetriesABoundedNumberOfTimes(): void
+        /** 'busy': PeepSo did not carry the removal out. */
+        #[DataProvider('noAnswers')]
+        public function testARecheckWithoutAnAnswerIsMadeAgainAFewTimes(string $outcome): void
         {
-            NftHoldingLostListener::$recheck = static fn (int $u, int $g): string => 'locked';
+            NftHoldingLostListener::$recheck = static fn (int $u, int $g): string => $outcome;
 
-            NftHoldingLostListener::runRecheck(501, 9001, 0);
-            NftHoldingLostListener::runRecheck(501, 9001, NftHoldingLostListener::MAX_LOCKED_RETRIES);
+            foreach ([120, 600, 3600] as $attempt => $wait) {
+                $GLOBALS['__bcc_sched'] = [];
+                NftHoldingLostListener::runRecheck(501, 9001, $attempt);
 
-            self::assertCount(1, $GLOBALS['__bcc_sched'], 'one retry from attempt 0; none past the cap');
-            self::assertSame([501, 9001, 1], $GLOBALS['__bcc_sched'][0][2]);
+                self::assertCount(1, $GLOBALS['__bcc_sched']);
+                self::assertSame([501, 9001, $attempt + 1], $GLOBALS['__bcc_sched'][0][2]);
+                self::assertEqualsWithDelta(time() + $wait, $GLOBALS['__bcc_sched'][0][0], 5);
+            }
+
+            $GLOBALS['__bcc_sched'] = [];
+            NftHoldingLostListener::runRecheck(501, 9001, 3);
+            self::assertSame([], $GLOBALS['__bcc_sched'], 'then the regular check has it');
+        }
+
+        /** @return iterable<string, array{string}> */
+        public static function noAnswers(): iterable
+        {
+            foreach (['locked', 'unknown', 'busy'] as $outcome) {
+                yield $outcome => [$outcome];
+            }
         }
 
         public function testAFinishedRecheckSchedulesNothingFurther(): void
         {
-            foreach (['revoked', 'kept', 'unknown', 'owner', 'not_member'] as $outcome) {
+            foreach (['revoked', 'kept', 'awaiting_second_zero', 'stopped', 'unresolved', 'owner', 'not_member'] as $outcome) {
                 NftHoldingLostListener::$recheck = static fn (int $u, int $g): string => $outcome;
                 NftHoldingLostListener::runRecheck(501, 9001, 0);
             }

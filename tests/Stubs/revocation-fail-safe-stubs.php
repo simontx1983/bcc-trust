@@ -84,6 +84,12 @@ namespace {
             /** The count over all communities fails. */
             public static bool $failWideCount = false;
             public static int $wideReads = 0;
+            /** @var (\Closure(): void)|null runs while a provider is asked for evidence */
+            public static ?\Closure $onProviderRead = null;
+            /** The member's communities and statuses can't be read. */
+            public static bool $failMembershipRead = false;
+            /** What the communities need can't be read. */
+            public static bool $failGateRead = false;
             /** @var list<int> members PeepSo refuses to remove */
             public static array $refusedLeaves = [];
             /** @var array<int, int> collection id => chain id, for the wallet rule */
@@ -139,6 +145,8 @@ namespace {
             // ── Gates + membership ──────────────────────────────────────
             /** @var array<int, \BCC\Trust\Onchain\ValueObjects\GatedGroupConfig> */
             public static array $gateConfigs = [];
+            /** @var array<int, int> delegator community => chain */
+            public static array $delegatorChains = [];
             /** @var array<int, \BCC\Trust\Onchain\ValueObjects\GateIdentity> */
             public static array $identities = [];
             /** @var array<int, object> collectionId => row, what the collection read finds */
@@ -151,6 +159,8 @@ namespace {
             public static ?array $notPublished = [];
             /** @var list<string> "groupId:userId" removals, in order */
             public static array $leaves = [];
+            /** @var list<string> "groupId:userId" who was told of a removal from a delegator community */
+            public static array $notices = [];
             /** @var list<string> "groupId:userId" joins */
             public static array $joins = [];
             /** @var list<array<string, mixed>> */
@@ -183,7 +193,9 @@ namespace {
 
             public static function reset(): void
             {
-                self::$onWalletPageRead   = null;
+                self::$onWalletPageRead   = self::$onProviderRead = null;
+                self::$failMembershipRead = self::$failGateRead = false;
+                self::$delegatorChains    = [];
                 self::$failWalletCount    = self::$failWideCount = false;
                 self::$wideReads          = 0;
                 self::$refusedLeaves      = [];
@@ -221,7 +233,7 @@ namespace {
                 self::$gateConfigs = self::$identities = self::$members = [];
                 self::$collections = self::$collectionReads = [];
                 self::$notPublished = [];
-                self::$leaves = self::$joins = self::$audit = [];
+                self::$leaves = self::$joins = self::$audit = self::$notices = [];
                 $GLOBALS['__bcc_sched'] = [];
             }
 
@@ -583,6 +595,21 @@ namespace BCC\Trust\Onchain {
             {
                 return new \BCC\Trust\Onchain\Services\NftGroupGateService();
             }
+
+            public function nftGroupRevokeService(): \BCC\Trust\Onchain\Services\NftGroupRevokeService
+            {
+                return new \BCC\Trust\Onchain\Services\NftGroupRevokeService();
+            }
+
+            public function validatorGroupRevokeService(): \BCC\Trust\Onchain\Services\ValidatorGroupRevokeService
+            {
+                return new \BCC\Trust\Onchain\Services\ValidatorGroupRevokeService(
+                    new \BCC\Trust\Onchain\Services\DelegationEligibilityService(),
+                    static function (int $userId, int $groupId): void {
+                        \BccRevokeWorld::$notices[] = $groupId . ':' . $userId;
+                    }
+                );
+            }
         }
     }
 }
@@ -682,6 +709,27 @@ namespace BCC\Core\Repositories {
                     }
                 }
                 return null;
+            }
+
+            /**
+             * @param list<int> $groupIds
+             * @return array<int, string>|null
+             */
+            public static function findUserMembershipStatuses(int $userId, array $groupIds): ?array
+            {
+                return \BccRevokeWorld::$failMembershipRead ? null : self::findUserMemberships($userId, $groupIds);
+            }
+
+            /** Published communities the member is in. @return list<int>|null */
+            public static function getActiveMemberGroupIdsOrFail(int $userId, int $limit = 200): ?array
+            {
+                if (\BccRevokeWorld::$failMembershipRead || \BccRevokeWorld::$notPublished === null) {
+                    return null;
+                }
+                $all = self::findUserMemberships($userId, array_keys(\BccRevokeWorld::$members));
+                $in  = array_filter($all, static fn (string $role): bool => str_starts_with($role, 'member'));
+
+                return array_slice(array_keys(array_diff_key($in, \BccRevokeWorld::$notPublished)), 0, $limit);
             }
 
             /**
@@ -846,7 +894,7 @@ namespace BCC\Trust\Onchain\Repositories {
                     throw new RepositoryReadFailure(self::class, __FUNCTION__, 'injected fault');
                 }
                 $rows = [];
-                foreach (self::checked() as $groupId => $chainId) {
+                foreach (self::checked($kind) as $groupId => $chainId) {
                     if (!array_key_exists($chainId, $chains)) {
                         continue;
                     }
@@ -863,7 +911,7 @@ namespace BCC\Trust\Onchain\Repositories {
             {
                 $people = [];
                 $all    = [];
-                foreach (self::checked() as $groupId => $chainId) {
+                foreach (self::checked($kind) as $groupId => $chainId) {
                     foreach (self::removable($groupId) as $user) {
                         $people[$chainId][$user] = $all[$user] = true;
                     }
@@ -873,8 +921,12 @@ namespace BCC\Trust\Onchain\Repositories {
             }
 
             /** @return array<int, int> community => chain */
-            private static function checked(): array
+            private static function checked(string $kind): array
             {
+                if ($kind === \BCC\Trust\Onchain\Services\MissingWalletStop::DELEGATORS) {
+                    return \BccRevokeWorld::$delegatorChains;
+                }
+
                 return array_map(static fn (object $config): int => $config->chainId, \BccRevokeWorld::$gateConfigs);
             }
 
@@ -1148,7 +1200,7 @@ namespace BCC\Trust\Onchain\Repositories {
              */
             public static function findManyByGroupIdsOrUnknown(array $groupIds): ?array
             {
-                return self::findManyByGroupIds($groupIds);
+                return \BccRevokeWorld::$failGateRead ? null : self::findManyByGroupIds($groupIds);
             }
         }
     }
@@ -1221,6 +1273,9 @@ namespace BCC\Trust\Onchain\Fetchers {
             private function evidenceAnswer(string $wallet, string $contract): ?\BCC\Trust\Onchain\ValueObjects\HoldingsCount
             {
                 \BccRevokeWorld::$fetcherCalls[] = 'count_holdings_evidence:' . $wallet . '|' . $contract;
+                if (\BccRevokeWorld::$onProviderRead !== null) {
+                    (\BccRevokeWorld::$onProviderRead)();
+                }
                 $answer = \BccRevokeWorld::$answers[$wallet . '|' . $contract] ?? ['unknown'];
 
                 return match ($answer[0]) {

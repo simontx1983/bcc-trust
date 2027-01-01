@@ -36,12 +36,6 @@ final class NftHoldingLostListener
     /** Seconds before the re-check runs (lets the batch's other writes land). */
     public const RECHECK_DELAY = 60;
 
-    /** Seconds before retrying a re-check that found a sweep tick running. */
-    public const LOCKED_RETRY_DELAY = 120;
-
-    /** Bounded retries when the sweep holds the lock; the sweep is the backstop. */
-    public const MAX_LOCKED_RETRIES = 3;
-
     /** @var (\Closure(int): ?int)|null test seam: wallet_link_id → user_id */
     public static ?\Closure $userForWallet = null;
     /** @var (\Closure(int, string): ?int)|null test seam: (chain, contract) → group */
@@ -79,7 +73,7 @@ final class NftHoldingLostListener
         }
     }
 
-    /** The scheduled re-check. A held sweep lock retries a few times, then defers to the sweep. */
+    /** The scheduled re-check. Without an answer it is made again a few times, then left to the sweep. */
     public static function runRecheck(int $userId, int $groupId, int $attempt = 0): void
     {
         if ($userId <= 0 || $groupId <= 0) {
@@ -99,8 +93,9 @@ final class NftHoldingLostListener
             return;
         }
 
-        if ($outcome === 'locked' && $attempt < self::MAX_LOCKED_RETRIES) {
-            self::schedule($userId, $groupId, self::LOCKED_RETRY_DELAY, $attempt + 1);
+        $wait = NftGroupRevokeService::RECHECK_WAIT[$attempt] ?? null;
+        if ($wait !== null && in_array($outcome, NftGroupRevokeService::RECHECK_AGAIN, true)) {
+            self::schedule($userId, $groupId, $wait, $attempt + 1);
         }
     }
 
