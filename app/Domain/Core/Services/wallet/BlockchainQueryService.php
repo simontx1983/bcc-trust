@@ -308,19 +308,33 @@ class BlockchainQueryService {
      * @param ChainRow $chain
      */
     public static function evmContractOwnerVerdict(object $chain, string $wallet, string $contract): string {
-        $w = strtolower(trim($wallet));
-        $c = strtolower(trim($contract));
-        if ((string) ($chain->chain_type ?? '') !== 'evm'
-            || preg_match('/^0x[a-f0-9]{40}$/', $w) !== 1
-            || preg_match('/^0x[a-f0-9]{40}$/', $c) !== 1
-        ) {
+        $w     = strtolower(trim($wallet));
+        $owner = preg_match('/^0x[a-f0-9]{40}$/', $w) === 1 ? self::evmContractOwner($chain, $contract) : null;
+        if ($owner === null) {
             return self::OWNER_VERDICT_UNKNOWN;
+        }
+
+        return hash_equals($owner, $w) ? self::OWNER_VERDICT_OWNER : self::OWNER_VERDICT_NOT_OWNER;
+    }
+
+    /**
+     * The address EVM `$contract`'s owner() names on `$chain`, lowercase, or
+     * null for everything {@see evmContractOwnerVerdict()} calls unknown, the
+     * zero address (renounced) included. One `eth_call`, whatever the number
+     * of wallets the caller compares it with.
+     *
+     * @param ChainRow $chain
+     */
+    public static function evmContractOwner(object $chain, string $contract): ?string {
+        $c = strtolower(trim($contract));
+        if ((string) ($chain->chain_type ?? '') !== 'evm' || preg_match('/^0x[a-f0-9]{40}$/', $c) !== 1) {
+            return null;
         }
 
         try {
             $call = self::$ethCallerFor !== null ? (self::$ethCallerFor)($chain) : self::ethCallerFor($chain);
             if ($call === null) {
-                return self::OWNER_VERDICT_UNKNOWN;
+                return null;
             }
             // owner() — selector 0x8da5cb5b
             $r = $call($c, '0x8da5cb5b');
@@ -329,21 +343,18 @@ class BlockchainQueryService {
                 'chain_id'    => (int) ($chain->id ?? 0),
                 'error_class' => get_class($e),
             ]);
-            return self::OWNER_VERDICT_UNKNOWN;
+            return null;
         }
 
         if (!$r['ok'] || !is_string($r['result'])
             || preg_match('/^0x(0{24})([0-9a-f]{40})$/', strtolower($r['result']), $m) !== 1
         ) {
-            return self::OWNER_VERDICT_UNKNOWN;
+            return null;
         }
 
         $owner = '0x' . $m[2];
-        if ($owner === '0x' . str_repeat('0', 40)) {
-            return self::OWNER_VERDICT_UNKNOWN; // renounced
-        }
 
-        return hash_equals($owner, $w) ? self::OWNER_VERDICT_OWNER : self::OWNER_VERDICT_NOT_OWNER;
+        return $owner === '0x' . str_repeat('0', 40) ? null : $owner; // zero: renounced
     }
 
     /**

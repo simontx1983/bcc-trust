@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
-use BCC\Trust\Core\Services\wallet\BlockchainQueryService;
 use BCC\Trust\Onchain\Services\ClaimReverifySweepService;
 use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Onchain\Support\ProviderRequestBudget;
@@ -134,7 +133,7 @@ final class CreatorClaimSweep extends ClaimReverifySweepService
 
     protected function newBudget(): ProviderRequestBudget
     {
-        return new ProviderRequestBudget(1, 20);
+        return new ProviderRequestBudget(2, 20);
     }
 
     protected function listClaims(int $afterId, int $limit): array
@@ -147,14 +146,17 @@ final class CreatorClaimSweep extends ClaimReverifySweepService
         return [(object) ['wallet_address' => 'claim-wallet', 'chain_id' => '1']];
     }
 
-    protected function ownerVerdict(string $chainSlug, string $wallet, string $contract): string
+    protected function contractOwner(string $chainSlug, string $contract): ?string
     {
-        return $this->stillCreator
-            ? BlockchainQueryService::OWNER_VERDICT_OWNER
-            : BlockchainQueryService::OWNER_VERDICT_NOT_OWNER;
+        return $this->stillCreator ? 'claim-wallet' : 'another-wallet';
     }
 
-    protected function solanaAuthority(string $chainSlug, string $wallet, string $collectionMint): ?bool
+    protected function secondOwner(string $chainSlug, string $contract): array
+    {
+        return ['ok' => true, 'owner' => 'another-wallet'];
+    }
+
+    protected function solanaAuthorityAmong(string $chainSlug, array $wallets, string $collectionMint): ?bool
     {
         return $this->stillCreator;
     }
