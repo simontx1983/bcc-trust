@@ -116,8 +116,9 @@ final class RecoveryEmailEndpoint
             return $refusal;
         }
 
-        // Validate the new email BEFORE the wallet proof consumes the nonce,
-        // so a cheap reject doesn't burn the user's challenge.
+        // Validate the new email's form BEFORE the wallet proof consumes the
+        // nonce, so a typo doesn't burn the user's challenge. Whether the
+        // address is in use is answered AFTER the proof, as in patchEmail.
         $emailRaw = trim((string) $request->get_param('email'));
         if ($emailRaw === '') {
             return ApiResponse::error('bcc_invalid_request', 'A recovery email is required.', 422);
@@ -128,10 +129,6 @@ final class RecoveryEmailEndpoint
         }
         if (AccountRecoveryService::isPlaceholderEmail($email)) {
             return ApiResponse::error('bcc_invalid_request', 'That is not a usable recovery email.', 422);
-        }
-        $existingId = email_exists($email);
-        if ($existingId !== false && (int) $existingId !== $userId) {
-            return ApiResponse::error('bcc_conflict', 'That email is already in use.', 409);
         }
 
         // Prove control of one of the caller's own verified wallets (shared
@@ -144,6 +141,12 @@ final class RecoveryEmailEndpoint
         if ($proofError !== null) {
             return $proofError;
         }
+
+        $existingId = email_exists($email);
+        if ($existingId !== false && (int) $existingId !== $userId) {
+            return ApiResponse::error('bcc_conflict', 'That email is already in use.', 409);
+        }
+
         $chainSlug = strtolower(trim((string) $request->get_param('chain_slug')));
 
         // Stage the pending email + OTP hash in a single transient. user_email

@@ -737,6 +737,103 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_ph']['mail']);
     }
 
+    /** @return iterable<string, array{0: string, 1: string}> each route that takes a new address, and a proof that fails */
+    public static function failedProofs(): iterable
+    {
+        foreach (['recovery', 'change'] as $route) {
+            foreach (['no proof', 'not linked', 'not verified', 'verified too recently', 'no challenge', 'challenge for something else', 'wrong signature'] as $proof) {
+                yield "{$route}: {$proof}" => [$route, $proof];
+            }
+        }
+    }
+
+    /** Whether an address is in use is answered only to a member who has proved it is them. */
+    #[DataProvider('failedProofs')]
+    public function testAFailedProofAnswersTheSameForAFreeAndATakenAddress(string $route, string $proof): void
+    {
+        $answers = [];
+        foreach (['free@example.com', 'taken@example.com'] as $email) {
+            $GLOBALS['__bcc_wc']['challenges'] = [];
+            $answers[$email] = self::askForAddress($route, $email, $proof);
+        }
+
+        self::assertGreaterThanOrEqual(400, $answers['free@example.com'][0], 'precondition: the proof fails');
+        self::assertNotSame(429, $answers['free@example.com'][0], 'precondition: not the limit');
+        self::assertSame($answers['free@example.com'], $answers['taken@example.com']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['mail']);
+        self::assertSame([], $GLOBALS['__bcc_ph']['audit']);
+    }
+
+    public function testAProvenMemberIsToldThatARecoveryEmailIsInUse(): void
+    {
+        [$status, $err] = self::askForAddress('recovery', 'taken@example.com', 'good');
+
+        self::assertSame(409, $status);
+        self::assertSame('bcc_conflict', $err['code']);
+        self::assertSame('That email is already in use.', $err['message']);
+        self::assertFalse(self::challengeIsLive(), 'answered after the proof');
+        self::assertSame([], $GLOBALS['__bcc_ph']['mail'], 'nothing is staged or mailed');
+        self::assertSame([], $GLOBALS['__bcc_ph']['audit']);
+
+        [$status] = self::askForAddress('recovery', 'free@example.com', 'good');
+        self::assertSame(200, $status, 'control: a free address, with a new signature');
+    }
+
+    /** The member's own address, stored but not confirmed yet, is not somebody else's. */
+    public function testTheMembersOwnUnconfirmedAddressIsNotInUse(): void
+    {
+        self::newWalletAccount(600);
+        $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = 'first@example.com';
+        $GLOBALS['__bcc_ph']['meta'][self::USER]['_bcc_email_verified'] = '0';
+
+        [$status] = self::addRecoveryEmail();
+
+        self::assertSame(200, $status);
+    }
+
+    /** A typing mistake is still answered before the signature is spent. */
+    public function testAnUnusableRecoveryEmailDoesNotSpendTheChallenge(): void
+    {
+        foreach (['', 'not-an-address', self::PLACEHOLDER] as $email) {
+            [$status] = self::askForAddress('recovery', $email, 'good');
+            self::assertSame(422, $status, $email);
+            self::assertTrue(self::challengeIsLive(), $email);
+        }
+    }
+
+    /**
+     * Ask one of the two routes for $email with the named kind of proof.
+     *
+     * @return array{0: int, 1: array<string, mixed>}
+     */
+    private static function askForAddress(string $route, string $email, string $proof): array
+    {
+        $recovery = $route === 'recovery';
+        $GLOBALS['__bcc_ph']['users'][self::OTHER] = ['email' => 'taken@example.com', 'login' => 'u71', 'display' => 'User 71'];
+        // Neither account has a password, so both routes take the wallet proof.
+        $GLOBALS['__bcc_ph']['meta'][self::USER][AccountRecoveryService::META_HAS_PASSWORD] = '0';
+        if ($recovery) {
+            $GLOBALS['__bcc_ph']['users'][self::USER]['email'] = self::PLACEHOLDER;
+        }
+        if ($proof === 'verified too recently') {
+            self::verifiedAgo(1, 3600);
+        }
+
+        $address = ['not linked' => self::FOREIGN, 'not verified' => self::UNVERIFIED][$proof] ?? self::WALLET;
+        $purpose = $recovery === ($proof === 'challenge for something else')
+            ? WalletChallenge::PURPOSE_CONFIRM_EMAIL_CHANGE
+            : WalletChallenge::PURPOSE_VERIFY;
+        $sig = $proof === 'no challenge' ? 'sig-of:nothing' : self::sign($purpose, $address);
+        if ($proof === 'wrong signature') {
+            $sig = 'not-a-signature';
+        }
+
+        return self::call(
+            $recovery ? [new RecoveryEmailEndpoint(), 'requestRecoveryEmail'] : [new MyAccountEndpoint(), 'patchEmail'],
+            ['email' => $email] + ($proof === 'no proof' ? [] : self::walletProof($sig, $address))
+        );
+    }
+
     /**
      * The "proven" mark can't be read: "try again", not "you already have an
      * email address", and nothing is spent or changed.
