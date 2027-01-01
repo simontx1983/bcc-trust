@@ -786,6 +786,8 @@ bcc_trust_create_feedback_table();
 // Requests to remove a picture.
 require_once dirname(__DIR__, 2) . '/includes/database/schema-removal-requests.php';
 bcc_trust_create_removal_requests_table();
+require_once dirname(__DIR__, 2) . '/includes/database/schema-blocked-files.php';
+bcc_trust_create_blocked_files_table();
 
 // WordPress core wp_options (the rate limiter is option-backed via $wpdb->options).
 $GLOBALS['wpdb']->query(
