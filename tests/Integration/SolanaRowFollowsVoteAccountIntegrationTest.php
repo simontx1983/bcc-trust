@@ -688,6 +688,7 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertSame('running', SolanaIdentityChange::confirm($id, self::a('N')));
         self::assertSame('J', $this->row($id)[0]);
 
+        $other->query("SELECT RELEASE_LOCK('{$lock}')");
         $other->close();
         self::assertSame('changed', SolanaIdentityChange::confirm($id, self::a('N')));
         self::assertTrue(AdvisoryLock::acquire(ChainRefreshService::INDEX_VALIDATORS_LOCK, 0), 'and gives the lock back');

@@ -358,6 +358,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([4.0, 0.0, 0.0], $this->bonuses());
         self::assertSame([self::NEWER], array_keys(get_option(self::OPTION, [])));
 
+        $other->query("SELECT RELEASE_LOCK('bcc_onchain_bonus_" . self::NEWER . "')");
         $other->close();
         BonusRetryService::processAll();
         self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
@@ -528,6 +529,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         $other = $this->otherConnection();
         self::assertSame('1', $other->query("SELECT GET_LOCK('bcc_bonus_retry', 0)")->fetch_row()[0]);
         self::assertSame(BonusService::FAILED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        $other->query("SELECT RELEASE_LOCK('bcc_bonus_retry')");
         $other->close();
 
         $wpdb->clearFaultInjection();
