@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Log\Logger;
+use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\RemovalRequestRepository;
 use BCC\Trust\Core\Security\TurnstileVerifier;
@@ -20,7 +21,8 @@ if (!defined('ABSPATH')) {
  *
  * Saving comes first, and nothing behind it can undo it: not the bot check,
  * not the mail. There is no limit on the number of requests. The bot check
- * only sorts them.
+ * only sorts them, and above CHECKS_PER_MINUTE a request is saved without one:
+ * a check waits for another company's server.
  *
  * Refused is only what nobody could act on: no place named, a kind this form
  * doesn't know, a text longer than its field. A missing contact, name or
@@ -33,6 +35,9 @@ if (!defined('ABSPATH')) {
 final class RemovalRequestService
 {
     public const KINDS = ['intimate_picture', 'child_abuse'];
+
+    /** For the whole site. */
+    public const CHECKS_PER_MINUTE = 20;
 
     /** The form's text fields, and how many characters each takes. */
     private const LENGTHS = ['place' => 2000, 'words' => 2000, 'contact' => 320, 'name' => 200];
@@ -106,11 +111,15 @@ final class RemovalRequestService
      */
     private static function botCheck(mixed $token): string
     {
-        if (!TurnstileVerifier::isConfigured()) {
+        $token = is_string($token) ? trim($token) : '';
+        if (
+            !TurnstileVerifier::isConfigured()
+            || ($token !== '' && !Throttle::allow('removal_check', self::CHECKS_PER_MINUTE, MINUTE_IN_SECONDS, 'removal_check:all', countDenied: false))
+        ) {
             return TurnstileVerifier::UNAVAILABLE;
         }
 
-        return TurnstileVerifier::verify(is_string($token) ? $token : '', '', TurnstileVerifier::ACTION_REMOVAL_REQUEST);
+        return TurnstileVerifier::verify($token, '', TurnstileVerifier::ACTION_REMOVAL_REQUEST);
     }
 
     /** The form's own id for this request. Without a usable one, the request is taken as a new one. */

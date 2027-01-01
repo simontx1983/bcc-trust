@@ -122,7 +122,7 @@ final class RemovalRequestRepository
         )) === 1;
     }
 
-    /** The mail did not go out: the row waits again. */
+    /** The mail did not go out, so the row doesn't say it did. */
     public function giveBackMail(int $id, string $at): void
     {
         global $wpdb;

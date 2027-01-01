@@ -23,8 +23,8 @@ use BCC\Trust\Core\Support\FrontendOrigin;
  *
  * verify() never throws and answers one of three verdicts:
  *   - PASS        — Turnstile accepted the token, and it was solved on our
- *                   frontend's /auth/login widget (action `login`, hostname
- *                   ours; see solvedHere());
+ *                   frontend's widget for the asked action (`login` for
+ *                   /auth/login), hostname ours; see solvedHere();
  *   - FAIL        — the token is missing, malformed, invalid, expired or
  *                   already used (and anything Turnstile rejects for a reason
  *                   we can't attribute to ourselves: unknown error codes fail
@@ -151,13 +151,13 @@ final class TurnstileVerifier
     }
 
     /**
-     * A valid token only counts if OUR /auth/login widget produced it.
+     * A valid token only counts if OUR widget for this action produced it.
      * Turnstile reports where it was solved (`hostname`) and for which widget
      * (`action`, the widget's data-action). This is defence in depth behind
      * the Cloudflare dashboard's hostname list (security review of #715):
      *   - a token solved on another site that renders our public site key
      *     (a key can be allowed on several domains) is refused;
-     *   - so is a token from one of our other widgets, should we add any.
+     *   - so is a token from another one of our widgets.
      *
      * Our sites: the hosts of BCC_FRONTEND_ORIGIN's exact entries (any
      * scheme or port, so local dev works), plus the one Vercel preview shape
@@ -176,7 +176,8 @@ final class TurnstileVerifier
         if ($action === $expected && $hostname !== '' && self::isOurHost($hostname)) {
             return true;
         }
-        Logger::warning('[bcc-trust] Turnstile token not from our /auth/login widget; refused', [
+        Logger::warning('[bcc-trust] Turnstile token not from our widget for this action; refused', [
+            'expected' => $expected,
             'action'   => is_string($action) ? substr($action, 0, 64) : gettype($action),
             'hostname' => substr($hostname, 0, 255),
         ]);

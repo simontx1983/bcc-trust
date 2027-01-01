@@ -237,6 +237,19 @@ final class RemovalRequestIntegrationTest extends TestCase
         self::assertSame([['secret' => 'secret', 'response' => 'token-of-the-widget', 'saved' => 1]], $GLOBALS['__rr']['asked'], 'asked after saving, and without an IP address');
     }
 
+    public function testAboveTheLimitOfChecksARequestIsSavedWithoutOne(): void
+    {
+        $GLOBALS['__rr']['used']['removal_check:all'] = RemovalRequestService::CHECKS_PER_MINUTE - 1;
+
+        self::send(['client_key' => null, 'captcha_token' => '']);
+        self::send(['client_key' => null]);
+        $last = self::send(['client_key' => null]);
+
+        self::assertSame(['0', '1', null], array_column(self::rows(), 'checked'), 'without a token nobody is asked, so it costs no check');
+        self::assertCount(1, $GLOBALS['__rr']['asked']);
+        self::assertSame([201, ['number' => self::rows()[2]['number']]], [$last->status, $last->data['data']]);
+    }
+
     // ── the confirmation ─────────────────────────────────────────────
 
     public function testTheConfirmationHoldsTheNumberAndNothingTyped(): void

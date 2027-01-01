@@ -23,7 +23,8 @@ if (!defined('ABSPATH')) {
  *
  * The address is not proven to belong to the person who typed it, so one
  * address gets PER_ADDRESS mails a day and all together PER_DAY. Only the
- * mails are limited, never the requests: the page shows the number too.
+ * mails are limited, never the requests. A mail that was left out or failed is
+ * not tried again: the page has shown the number.
  */
 final class RemovalRequestMailer
 {
