@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Application\ScoreReadService;
 use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
@@ -341,11 +342,7 @@ final class PagePostsIntegrationTest extends TestCase
         global $wpdb;
         $actId   = $this->postedActId(self::OPERATOR, self::PAGE_A);
         $readers = [0, self::STRANGER, self::OPERATOR];
-        $switch  = static function (string $value) use ($wpdb): void {
-            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = 'bcc_show_operator_on_profile'", self::OPERATOR));
-            self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => self::OPERATOR, 'meta_key' => 'bcc_show_operator_on_profile', 'meta_value' => $value]));
-            UserMetaRepository::forget(self::OPERATOR);
-        };
+        $switch  = $this->pagesYouRunIs(...);
         try {
             foreach ($readers as $viewerId) {
                 self::assertSame([true, 'Operator of Live Moniker A'], $this->markAndLine($actId, $viewerId), "control, viewer {$viewerId}");
@@ -574,6 +571,132 @@ final class PagePostsIntegrationTest extends TestCase
         }
     }
 
+    /**
+     * With the author's "Pages you run" off, the card is on no list and its
+     * link is a 404, for every reader, until the switch is on again. Other
+     * posts stay, and so does the announcement on its page, where its comments
+     * ask mayViewerSeeRow().
+     */
+    public function testAnAnnouncementFollowsPagesYouRunOnEverySurface(): void
+    {
+        global $wpdb;
+        $this->announcementsAre(true);
+        $post   = 'feed_' . $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $actId  = $this->announcementFixture(self::PAGE_A);
+        $notice = 'feed_' . $actId;
+        $row    = (object) ['act_module_id' => '205', 'act_external_id' => $this->externalId($actId)];
+        $check  = function (bool $shown, string $when) use ($actId, $notice, $post, $row): void {
+            foreach ([0, self::STRANGER, self::OPERATOR, self::OPERATOR_B] as $viewerId) {
+                $GLOBALS['__bcc_current_user'] = $viewerId;
+                foreach ($this->announcementSurfaces($actId, $viewerId) as $name => $read) {
+                    $ids = array_column($read(), 'id');
+                    $at  = "{$when}, {$name}, viewer {$viewerId}";
+                    self::assertSame($shown, in_array($notice, $ids, true), $at);
+                    if ($name !== 'by its link') {
+                        self::assertContains($post, $ids, $at . ': the ordinary post stays');
+                    }
+                }
+                self::assertTrue(AnnouncementPageAccess::mayViewerSeeRow($row, $viewerId), "{$when}: on its page, viewer {$viewerId}");
+                self::assertSame($shown, Plugin::instance()->feedRankingService()->canView($actId, $viewerId), "{$when}: a bell to the link, viewer {$viewerId}");
+            }
+        };
+        $GLOBALS['__bcc_site_admins'] = [self::OPERATOR_B];
+        try {
+            $check(true, 'never touched');
+            $this->pagesYouRunIs('0');
+            $check(false, 'off');
+            $this->pagesYouRunIs('1');
+            $check(true, 'on again');
+
+            UserMetaRepository::forget(self::OPERATOR);
+            $wpdb->failQueriesMatching = '/bcc_show_operator_on_profile/';
+            $check(false, 'unreadable');
+            self::assertGreaterThan(0, $wpdb->injectedFailures);
+        } finally {
+            $wpdb->failQueriesMatching = null;
+            unset($GLOBALS['__bcc_site_admins']);
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d", self::OPERATOR));
+            UserMetaRepository::forget(self::OPERATOR);
+        }
+    }
+
+    /** The line beside a member's name in the starter list: what they did before it, or the neutral one. */
+    public function testTheStarterListFollowsPagesYouRunToo(): void
+    {
+        $this->announcementsAre(true);
+        $this->announcementFixture(self::PAGE_A);
+        $read = new \ReflectionMethod(\BCC\Trust\Core\Services\FeedColdStartService::class, 'recentActions');
+        $line = static fn (): string => $read->invoke(Plugin::instance()->feedColdStartService(), [self::OPERATOR], 0)[self::OPERATOR];
+        try {
+            self::assertSame('POSTED an announcement', $line());
+            $this->pagesYouRunIs('0');
+            self::assertSame('Recently on the floor.', $line());
+            $this->postedActId(self::OPERATOR);
+            self::assertSame('POSTED a status', $line());
+        } finally {
+            $GLOBALS['wpdb']->query($GLOBALS['wpdb']->prepare("DELETE FROM {$GLOBALS['wpdb']->usermeta} WHERE user_id = %d", self::OPERATOR));
+            UserMetaRepository::forget(self::OPERATOR);
+        }
+    }
+
+    /**
+     * The rule over one page of a stored list: one read for all authors, none
+     * without an announcement, and a repost goes with its original.
+     */
+    public function testOneReadAnswersForAllAuthorsAndAnOriginalCounts(): void
+    {
+        global $wpdb;
+        $keep   = new \ReflectionMethod(FeedRankingService::class, 'keepAnnouncementsOfShownOperators');
+        $notice = static fn (string $id, mixed $author): array => ['id' => $id, 'post_kind' => 'announcement', 'author' => ['id' => $author]];
+        $repost = static fn (string $id, string $text, array $root): array => ['id' => $id, 'post_kind' => 'status', 'author' => ['id' => self::STRANGER], 'body' => ['text' => $text], 'repost_of' => $root];
+        $status = ['id' => 'status', 'post_kind' => 'status', 'author' => ['id' => self::OPERATOR]];
+        $page   = [
+            $notice('off', self::OPERATOR),
+            $notice('off, as text', (string) self::OPERATOR),
+            $notice('on', self::OPERATOR_B),
+            $notice('nobody', null),
+            $status,
+            $repost('repost', '', $notice('root', self::OPERATOR)),
+            $repost('quote', 'Look', $notice('root', self::OPERATOR)),
+            $repost('repost of a shown one', '', $notice('root', self::OPERATOR_B)),
+        ];
+        $reads = static function (array $items) use ($keep, $wpdb): array {
+            foreach ([self::OPERATOR, self::OPERATOR_B] as $userId) {
+                UserMetaRepository::forget($userId);
+            }
+            $wpdb->failQueriesMatching = '/bcc_show_operator_on_profile/'; // counts them
+            $before                    = $wpdb->injectedFailures;
+            $kept                      = $keep->invoke(null, $items);
+            $wpdb->failQueriesMatching = null;
+
+            return [array_column($kept, 'id'), $wpdb->injectedFailures - $before];
+        };
+        try {
+            $this->pagesYouRunIs('0');
+            $kept = $keep->invoke(null, $page);
+            self::assertSame(['on', 'status', 'quote', 'repost of a shown one'], array_column($kept, 'id'));
+            self::assertNull($kept[2]['repost_of']);
+            self::assertTrue($kept[2]['repost_of_unavailable']);
+            self::assertSame('root', $kept[3]['repost_of']['id']);
+
+            self::assertSame([['status', 'quote'], 1], $reads(array_slice($page, 0, 7)), 'one read for both authors, and it failed');
+            self::assertSame([['status'], 0], $reads([$status]), 'no announcement, no read');
+        } finally {
+            $wpdb->failQueriesMatching = null;
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d", self::OPERATOR));
+            UserMetaRepository::forget(self::OPERATOR);
+        }
+    }
+
+    /** Stores the operator's "Pages you run" switch. */
+    private function pagesYouRunIs(string $value): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE user_id = %d AND meta_key = 'bcc_show_operator_on_profile'", self::OPERATOR));
+        self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => self::OPERATOR, 'meta_key' => 'bcc_show_operator_on_profile', 'meta_value' => $value]));
+        UserMetaRepository::forget(self::OPERATOR);
+    }
+
     public function testAnEditShowsOnTheCardWithoutMovingIt(): void
     {
         global $wpdb;
@@ -636,15 +759,15 @@ final class PagePostsIntegrationTest extends TestCase
      *
      * @return array<string, callable(): list<array<string, mixed>>>
      */
-    private function announcementSurfaces(int $actId): array
+    private function announcementSurfaces(int $actId, int $viewerId = 0): array
     {
         $ranking = Plugin::instance()->feedRankingService();
 
         return [
-            'the wall'    => static fn (): array => $ranking->getActivityForAuthor(self::OPERATOR, 0)['items'],
-            'the floor'   => static fn (): array => $ranking->getFeed(self::STRANGER, 'for_you')['items'],
-            'signed out'  => static fn (): array => $ranking->getHotFeed()['items'],
-            'by its link' => static function () use ($actId): array {
+            'the wall'     => static fn (): array => $ranking->getActivityForAuthor(self::OPERATOR, $viewerId)['items'],
+            'the floor'    => static fn (): array => $ranking->getFeed($viewerId > 0 ? $viewerId : self::STRANGER, 'for_you')['items'],
+            'the hot list' => static fn (): array => $ranking->getHotFeed(null, 20, $viewerId)['items'],
+            'by its link'  => static function () use ($actId): array {
                 $response = (new FeedEndpoint())->feedItem(new \WP_REST_Request(['id' => $actId]));
 
                 return $response->get_status() === 200 ? [$response->get_data()['data']] : [];

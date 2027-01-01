@@ -2269,6 +2269,9 @@ final class FeedRankingService
             // An automatic watch post, and a repost of one, follows its
             // author's "Hide my watchlist" switch.
             self::keepVisibleWatchPosts(...),
+            // An announcement, and a repost of one, follows its author's
+            // "Pages you run" switch.
+            self::keepAnnouncementsOfShownOperators(...),
         ];
     }
 
@@ -2281,6 +2284,59 @@ final class FeedRankingService
     private static function keepVisibleWatchPosts(array $items, int $viewerId): array
     {
         return WatchPostVisibility::keepVisible($items, $viewerId, self::withoutRepostRoot(...));
+    }
+
+    /**
+     * An announcement's card follows its author's "Pages you run" switch
+     * (contract §4.32.8), the same for every reader, like the OPERATOR mark.
+     * The announcement stays on its page, comments too: those readers ask
+     * {@see AnnouncementPageAccess}, which doesn't know this rule.
+     *
+     * One read for all authors, and none without an announcement. A switch
+     * that can't be read counts as off, for the announcements only.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function keepAnnouncementsOfShownOperators(array $items): array
+    {
+        $rootOf   = static fn (array $item): array => is_array($item['repost_of'] ?? null) ? $item['repost_of'] : [];
+        $isNotice = static fn (array $post): bool => ($post['post_kind'] ?? null) === AnnouncementPageAccess::POST_KIND;
+
+        $authors = [];
+        foreach ($items as $item) {
+            foreach ([$item, $rootOf($item)] as $post) {
+                if ($isNotice($post)) {
+                    $authors[self::authorIdOf($post)] = true;
+                }
+            }
+        }
+        if ($authors === []) {
+            return $items;
+        }
+
+        // An author nobody can name (0) is off: nobody can say what they chose.
+        $known = array_values(array_filter(array_keys($authors), static fn (int $id): bool => $id > 0));
+        $off   = array_fill_keys(
+            [0, ...(ProfileSectionVisibility::switchedOffAmongOrUnknown(ProfileSectionVisibility::SECTION_OPERATOR, $known) ?? $known)],
+            true
+        );
+        $isOff = static fn (array $post): bool => $isNotice($post) && isset($off[self::authorIdOf($post)]);
+
+        $kept = [];
+        foreach ($items as $item) {
+            if ($isOff($item)) {
+                continue;
+            }
+            if ($isOff($rootOf($item))) {
+                $item = self::withoutRepostRoot($item);
+            }
+            if ($item !== null) {
+                $kept[] = $item;
+            }
+        }
+
+        return $kept;
     }
 
     /**
