@@ -209,9 +209,13 @@ final class HomeHallPublishedHallsOnlyIntegrationTest extends TestCase
         }
     }
 
+    /** An active member whose home Hall this is: a home Hall needs both. */
     private function pointer(int $userId, int $groupId): void
     {
         global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_group_members', [
+            'gm_user_id' => $userId, 'gm_group_id' => $groupId, 'gm_user_status' => 'member',
+        ]), $wpdb->last_error);
         self::assertNotFalse($wpdb->insert($wpdb->usermeta, ['user_id' => $userId, 'meta_key' => self::POINTER, 'meta_value' => (string) $groupId]), $wpdb->last_error);
     }
 
@@ -220,7 +224,7 @@ final class HomeHallPublishedHallsOnlyIntegrationTest extends TestCase
         global $wpdb;
         $wpdb->query("DELETE FROM {$wpdb->postmeta}");
         $wpdb->query("DELETE FROM {$wpdb->posts}");
-        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_user_id = %d", self::MEMBER));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_user_id BETWEEN %d AND %d", 996500, 996799));
         $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->usermeta}` WHERE meta_key = %s AND user_id BETWEEN %d AND %d", self::POINTER, 996500, 996799));
     }
 

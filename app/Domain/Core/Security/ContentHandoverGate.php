@@ -24,6 +24,10 @@ if (!defined('ABSPATH')) {
  * All three end in wp_delete_user(), which fires `delete_user` before it
  * reads or writes anything. The Users screen deletes several accounts one
  * after the other, so there the whole selection is looked at first.
+ *
+ * ⚠ That screen's form is WordPress's own and changes: up to 7.0 it sends one
+ * choice for all accounts, from 7.1 on one for each. A choice that is neither
+ * of its two words, or not there, deletes nobody.
  */
 final class ContentHandoverGate
 {
@@ -54,12 +58,24 @@ final class ContentHandoverGate
     public static function onUsersScreen(): void
     {
         // Reads only. Who may not delete accounts gets WordPress's own answer.
-        if (($_REQUEST['action'] ?? '') === 'dodelete'
-            && ($_REQUEST['delete_option'] ?? '') === 'reassign'
-            && current_user_can('delete_users')
-        ) {
-            self::check(array_map('intval', (array) ($_REQUEST['users'] ?? [])));
+        if (($_REQUEST['action'] ?? '') !== 'dodelete' || !current_user_can('delete_users')) {
+            return;
         }
+
+        $sent       = $_REQUEST['delete_option'] ?? null;
+        $handedOver = [];
+        foreach (array_map('intval', (array) ($_REQUEST['users'] ?? [])) as $userId) {
+            $choice = is_array($sent) ? ($sent[$userId] ?? null) : $sent;
+            if ($choice === 'reassign') {
+                $handedOver[] = $userId;
+            } elseif ($choice !== 'delete') {
+                Logger::error('[bcc-trust] no account was deleted: the Users screen sent a choice that is not known here');
+                self::stop(self::UNKNOWN, self::UNKNOWN, 400);
+
+                return;
+            }
+        }
+        self::check($handedOver);
     }
 
     /** @param array<int> $userIds */
