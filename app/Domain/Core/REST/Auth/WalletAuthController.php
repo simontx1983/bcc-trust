@@ -29,6 +29,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\HandleService;
+use BCC\Trust\Core\Services\TermsConfirmation;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\JwtToken;
 use BCC\Trust\Core\Support\WalletAddressValidator;
@@ -671,6 +672,7 @@ final class WalletAuthController
             // the suspension notice from this flag. Every write gate refuses.
             'suspended'        => AuthSupport::resolveSuspended($userId),
             'can_moderate'     => AuthSupport::resolveCanModerate($userId),
+            ...AuthSupport::termsPendingFlag($userId),
         ]);
         $response->header('Cache-Control', 'no-store');
 
@@ -681,6 +683,12 @@ final class WalletAuthController
     {
         if (!\BCC\Core\Security\Throttle::allow('wallet_signup', AuthSupport::WALLET_SIGNUP_RATE_LIMIT, 60)) {
             return ApiResponse::error('bcc_rate_limited', 'Too many signups. Please wait.', 429);
+        }
+
+        // Before anything is stored or used up.
+        $refusal = TermsConfirmation::signUpRefusal($request);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $walletAddress = (string) $request->get_param('wallet_address');
@@ -840,7 +848,7 @@ final class WalletAuthController
             'meta_input'   => [
                 HandleService::META_HANDLE => $handle,
             ],
-        ], false); // the password above is random and never shown
+        ], false, TermsConfirmation::shownIn($request)); // the password above is random and never shown
 
         if (is_wp_error($userId)) {
             $code = $userId->get_error_code();
@@ -969,6 +977,7 @@ final class WalletAuthController
             // the suspension notice from this flag. Every write gate refuses.
             'suspended'        => AuthSupport::resolveSuspended($userIdInt),
             'can_moderate'     => AuthSupport::resolveCanModerate($userIdInt),
+            ...AuthSupport::termsPendingFlag($userIdInt),
         ], 201);
         $response->header('Cache-Control', 'no-store');
 

@@ -15,6 +15,7 @@
                  the fail-on-skipped flag would fail the job. Run it by path with BCC_TEST_WP_ROOT and
                  BCC_TEST_WP_DB set. -->
             <exclude>tests/Integration/WordPressHasPasswordRecordTest.php</exclude>
+            <exclude>tests/Integration/WordPressTermsConfirmationTest.php</exclude>
         </testsuite>
     </testsuites>
     <source>

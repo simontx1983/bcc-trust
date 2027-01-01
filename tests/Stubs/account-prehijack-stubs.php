@@ -613,6 +613,13 @@ namespace {
             return $GLOBALS['__bcc_ph']['options'][$key] ?? $default;
         }
     }
+    if (!function_exists('wp_json_encode')) {
+        /** @param mixed $value */
+        function wp_json_encode($value): string|false
+        {
+            return json_encode($value);
+        }
+    }
     if (!function_exists('get_bloginfo')) {
         function get_bloginfo(string $show = ''): string
         {

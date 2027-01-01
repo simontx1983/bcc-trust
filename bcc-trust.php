@@ -1831,6 +1831,12 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // (auth, appeal, prefs, push unsubscribe, blocks, password change); see
 // SuspendedWriteGate.
 \BCC\Trust\Core\Security\SuspendedWriteGate::register();
+
+// The 18-or-older and Terms answer: its record is written by one class only,
+// and while members are asked for it, one who has not answered reads and does
+// not write. Off until an operator turns it on; see TermsConfirmation.
+\BCC\Trust\Core\Services\TermsConfirmation::register();
+\BCC\Trust\Core\Security\TermsConfirmationGate::register();
 \BCC\Trust\Core\Integration\PeepSoBanListener::register(); // a ban in PeepSo counts as a suspension
 
 // Security review 2026-11-18: non-admins may call BCC's own REST namespaces

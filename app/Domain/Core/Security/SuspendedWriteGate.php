@@ -36,6 +36,8 @@ if (!defined('ABSPATH')) {
  *   - DELETE /me/push-subscriptions/:id   unsubscribe (subscribing is a write)
  *   - /me/blocks, /me/blocks/:id       block / unblock (safety)
  *   - /me/account/password             password change (user decision)
+ *   - /me/terms-confirmation           the answer to the 18-or-older and
+ *                                      Terms question; it lifts nothing
  *
  * Account identity (classify() → ACCOUNT): email change and its verify
  * step, the recovery email and its verify step, linking a wallet
@@ -190,6 +192,27 @@ final class SuspendedWriteGate
     }
 
     /**
+     * The path of a BCC route below its namespace, in lower case, or null for
+     * any other route.
+     *
+     * WordPress matches routes case-INSENSITIVELY (WP_REST_Server::
+     * match_request_to_handler, '@^…$@i'), so POST /BCC/v1/posts reaches the
+     * bcc/v1 handler. Compare lowercased, or a capital letter skips the gate.
+     * Batch sub-requests pass through rest_pre_dispatch too.
+     */
+    public static function bccPath(string $route): ?string
+    {
+        $route = strtolower($route);
+        foreach (self::NAMESPACES as $ns) {
+            if (str_starts_with($route, $ns)) {
+                return rtrim('/' . substr($route, strlen($ns)), '/');
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Which rule applies to a request, from its method and route alone.
      *
      * @return self::ALLOW|self::ACCOUNT|self::GATE|self::NONE
@@ -201,23 +224,10 @@ final class SuspendedWriteGate
             return self::NONE;
         }
 
-        // WordPress matches routes case-INSENSITIVELY (WP_REST_Server::
-        // match_request_to_handler, '@^…$@i'), so POST /BCC/v1/posts reaches
-        // the bcc/v1 handler. Compare lowercased, or a capital letter skips
-        // the gate. Batch sub-requests pass through rest_pre_dispatch too.
-        $route = strtolower($route);
-
-        $path = null;
-        foreach (self::NAMESPACES as $ns) {
-            if (str_starts_with($route, $ns)) {
-                $path = '/' . substr($route, strlen($ns));
-                break;
-            }
-        }
+        $path = self::bccPath($route);
         if ($path === null) {
             return self::NONE; // not a BCC route
         }
-        $path = rtrim($path, '/');
 
         if (in_array($path, self::AUTH_ALLOWED, true)) {
             return self::ALLOW;
@@ -236,7 +246,7 @@ final class SuspendedWriteGate
         if ($path === '/me/blocks' || preg_match('#^/me/blocks/\d+$#', $path) === 1) {
             return self::ALLOW;
         }
-        if ($path === '/me/account/password') {
+        if ($path === '/me/account/password' || $path === '/me/terms-confirmation') {
             return self::ALLOW;
         }
 

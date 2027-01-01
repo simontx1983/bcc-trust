@@ -78,6 +78,7 @@ final class SuspendedWriteGateTest extends TestCase
             'block'              => ['POST', '/bcc/v1/me/blocks'],
             'unblock'            => ['DELETE', '/bcc/v1/me/blocks/71'],
             'password change'    => ['PATCH', '/bcc/v1/me/account/password'],
+            'the Terms question' => ['POST', '/bcc/v1/me/terms-confirmation'],
         ];
     }
 
