@@ -24,6 +24,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Stubs;
 
+use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Rank\Repositories\BallotRepository;
 use BCC\Trust\Rank\Repositories\ClusterFindingsRepository;
 use BCC\Trust\Rank\Repositories\PollRepository;
@@ -100,6 +101,17 @@ class InMemoryPollRepository extends PollRepository
             }
         }
         return $latest;
+    }
+
+    /** Set to make the fail-closed read fail. */
+    public bool $latestReadFails = false;
+
+    public function getLatestBySubjectOrFail(string $pollType, string $subjectType, int $subjectId): ?object
+    {
+        if ($this->latestReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'test: the poll could not be read');
+        }
+        return $this->getLatestBySubject($pollType, $subjectType, $subjectId);
     }
 
     public function listOpenPastBinding(string $nowSql, int $limit): array
@@ -201,8 +213,14 @@ class InMemoryBallotRepository extends BallotRepository
         return null;
     }
 
+    /** Set to make getLatestForVoter() fail, as a failed SELECT does. */
+    public bool $latestReadFails = false;
+
     public function getLatestForVoter(int $pollId, int $voterId): ?object
     {
+        if ($this->latestReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+        }
         $latest = null;
         foreach ($this->rows as $row) {
             if ((int) $row->poll_id === $pollId && (int) $row->voter_user_id === $voterId) {
@@ -258,6 +276,19 @@ class InMemoryBallotRepository extends BallotRepository
             throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
         }
         return $this->listActiveForPoll($pollId);
+    }
+
+    /** Set to make votersAmongOrFail() fail, as a failed SELECT does. */
+    public bool $votersReadFails = false;
+
+    /** The tests keep one dispute per poll, so the subject is not looked up. */
+    public function votersAmongOrFail(string $pollType, string $subjectType, int $subjectId, array $userIds): array
+    {
+        if ($this->votersReadFails) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'simulated');
+        }
+        $voters = array_map(static fn (object $row): int => (int) $row->voter_user_id, $this->rows);
+        return array_values(array_unique(array_intersect($voters, $userIds)));
     }
 
     public function recordClosureAudit(
@@ -334,6 +365,29 @@ class StubClusterFindingsRepository extends ClusterFindingsRepository
             }
         }
         return $map;
+    }
+}
+
+/** Who is suspended when a vote is counted. */
+class StubSuspensions extends UserInfoRepository
+{
+    /** @var list<int> */
+    public array $suspended = [];
+
+    public bool $unreadable = false;
+
+    /** @var list<list<int>> the ids of every read */
+    public array $reads = [];
+
+    public function __construct()
+    {
+    }
+
+    public function suspendedAmongOrUnknown(array $userIds): ?array
+    {
+        $this->reads[] = $userIds;
+
+        return $this->unreadable ? null : array_values(array_intersect($userIds, $this->suspended));
     }
 }
 

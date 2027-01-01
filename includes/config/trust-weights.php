@@ -16,6 +16,10 @@ define('BCC_TRUST_WEIGHT_RISKY', 0.03);
 define('BCC_TRUST_MIN_VOTE_WEIGHT', 0.1);
 define('BCC_TRUST_MAX_VOTE_WEIGHT', 0.6);
 
+// Points a member needs, earned on BCC, for a downvote or a dispute vote. One
+// number for both. 0 would switch the rule off. (VotingPoints)
+define('BCC_TRUST_MIN_POINTS_TO_VOTE', 3.0);
+
 // NOTE: the legacy ENDORSEMENT WEIGHT TIERS block
 // (BCC_TRUST_ENDORSE_ELITE/TRUSTED/NEUTRAL/CAUTION/RISKY,
 // BCC_TRUST_MAX_ENDORSE_WEIGHT, BCC_TRUST_VOUCH_WEIGHT) was deleted in

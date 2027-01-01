@@ -1249,6 +1249,8 @@ final class AttestationRepository
      *   per_page?: int
      * } $options
      * @return list<object>
+     * @throws RepositoryReadFailure when the read did not run, so an empty
+     *         list always means "nobody", never "could not look"
      */
     public function listByTarget(
         string $targetKind,
@@ -1357,18 +1359,7 @@ final class AttestationRepository
             return [];
         }
 
-        $rows = $wpdb->get_results($prepared);
-        if (!is_array($rows)) {
-            return [];
-        }
-
-        $out = [];
-        foreach ($rows as $row) {
-            if (is_object($row)) {
-                $out[] = $row;
-            }
-        }
-        return $out;
+        return self::runRead($prepared, __FUNCTION__, true);
     }
 
     /**
@@ -1521,9 +1512,13 @@ final class AttestationRepository
      * Bounded by $limit (default 5000 — a single operator's lifetime active
      * cast count is realistically dozens to low hundreds).
      *
+     * A failed read looks like "no attestations" unless $throwOnReadFailure
+     * is set; the nightly reliability sweep sets it, because it saves the result.
+     *
      * @return list<object{id: int, target_kind: string, target_id: int, kind: string, attestation_order_in_target: int, created_at: string}>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
-    public function listActiveByAttestor(int $attestorUserId, int $limit = 5000): array
+    public function listActiveByAttestor(int $attestorUserId, int $limit = 5000, bool $throwOnReadFailure = false): array
     {
         if ($attestorUserId <= 0) {
             return [];
@@ -1547,10 +1542,7 @@ final class AttestationRepository
             return [];
         }
 
-        $rows = $wpdb->get_results($prepared);
-        if (!is_array($rows)) {
-            return [];
-        }
+        $rows = self::runRead($prepared, __FUNCTION__, $throwOnReadFailure);
 
         $out = [];
         foreach ($rows as $row) {
@@ -2001,18 +1993,20 @@ final class AttestationRepository
     }
 
     /**
-     * Cursor-paged list of DISTINCT attestor user ids drawn from ACTIVE
-     * attestations, for ids strictly greater than $afterUserId, ascending.
-     * The work-list source for the Slice 3 nightly reliability sweep:
-     * the cron pages forward by attestor user_id, recomputing each
-     * operator's reliability cache row.
+     * Cursor-paged list of DISTINCT user ids for the nightly reliability
+     * sweep, strictly greater than $afterUserId, ascending:
+     *   - everybody with an ACTIVE attestation;
+     *   - everybody whose saved reliability row isn't settled: it still
+     *     counts attestations, or its trend isn't steady. A member who
+     *     withdrew everything would otherwise keep that row for good. Once
+     *     the row says none and steady, they are no longer listed.
      *
-     * Bounded (§4) by $limit; deterministic ASC order so the cursor wraps
-     * cleanly on a short final batch. Revoked-only operators are excluded
-     * (revoked_at IS NULL) — an operator with no active casts has nothing
-     * to recompute.
+     * Bounded (§4) by $limit, and each half too; deterministic ASC order so
+     * the cursor wraps cleanly on a short final batch.
      *
      * @return list<int>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *     read did not run: an empty list means the sweep has reached its end
      */
     public function listDistinctAttestorIdsAfter(int $afterUserId, int $limit): array
     {
@@ -2022,25 +2016,32 @@ final class AttestationRepository
         /** @var wpdb $wpdb */
         global $wpdb;
         $table = TableRegistry::trustAttestations();
+        $saved = TableRegistry::attestorReliabilityCache();
 
-        $sql = "SELECT DISTINCT attestor_user_id"
+        $sql = "(SELECT DISTINCT attestor_user_id AS user_id"
             . " FROM `{$table}`"
             . ' WHERE attestor_user_id > %d'
             . ' AND revoked_at IS NULL'
             . ' ORDER BY attestor_user_id ASC'
+            . ' LIMIT %d)'
+            . ' UNION'
+            . " (SELECT user_id FROM `{$saved}`"
+            . ' WHERE user_id > %d'
+            . " AND (attestation_count > 0 OR trend <> 'steady')"
+            . ' ORDER BY user_id ASC'
+            . ' LIMIT %d)'
+            . ' ORDER BY user_id ASC'
             . ' LIMIT %d';
 
         /** @phpstan-ignore-next-line argument.type */
-        $prepared = $wpdb->prepare($sql, $afterUserId, $limit);
+        $prepared = $wpdb->prepare($sql, $afterUserId, $limit, $afterUserId, $limit, $limit);
         if (!is_string($prepared)) {
             return [];
         }
 
-        $rows = $wpdb->get_col($prepared);
-
         $out = [];
-        foreach ($rows as $id) {
-            $intId = (int) $id;
+        foreach (self::runRead($prepared, __FUNCTION__, true) as $row) {
+            $intId = isset($row->user_id) ? (int) $row->user_id : 0;
             if ($intId > 0) {
                 $out[] = $intId;
             }
@@ -2063,12 +2064,16 @@ final class AttestationRepository
      * realistically dozens; the cap is a runaway-dataset fence.
      *
      * @param string $sinceMysqlUtc UTC datetime "YYYY-MM-DD HH:MM:SS".
+     * @param bool $throwOnReadFailure false: a failed read counts 0. The
+     *     nightly reliability sweep passes true, because it saves the result.
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
     public function countDistinctAttestorsOnTargetSince(
         string $targetKind,
         int $targetId,
         int $excludeUserId,
-        string $sinceMysqlUtc
+        string $sinceMysqlUtc,
+        bool $throwOnReadFailure = false
     ): int {
         if (!in_array($targetKind, self::TARGET_KINDS, true)) {
             return 0;
@@ -2095,7 +2100,7 @@ final class AttestationRepository
             return 0;
         }
 
-        $raw = $wpdb->get_var($prepared);
+        $raw = self::runReadVar($prepared, __FUNCTION__, $throwOnReadFailure);
         return is_numeric($raw) ? (int) $raw : 0;
     }
 

@@ -6,6 +6,7 @@ namespace BCC\Trust\Tests\Support;
 
 use BCC\Trust\Core\Services\Capability\CapabilityResolver;
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Core\ValueObjects\CapabilityDecision;
 use ReflectionClass;
 use ReflectionObject;
@@ -76,6 +77,12 @@ trait PageListCardHarness
 
         if ($viewerId > 0) {
             require_once dirname(__DIR__) . '/Stubs/card-signed-in-viewer-stubs.php';
+
+            // The card asks the real resolver who owns the page: whoever the
+            // case made its author, and nobody when that is 0.
+            require_once CoreSibling::require('src/Contracts/PageOwnerResolverInterface.php');
+            $author = (int) get_post($pageId)->post_author;
+            (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [$pageId => $author > 0 ? [$author] : []]);
         }
 
         // Only a signed-in viewer's card asks it (may this member review?).
@@ -123,6 +130,7 @@ trait PageListCardHarness
             'dispute_active_counts'      => [],
             'attestation_active_counts'  => [],
             'attestation_revoked_counts' => [],
+            'caution_review_pages'       => [],
         ]);
 
         self::assertIsArray($card, 'the harness did not produce a page card at all');

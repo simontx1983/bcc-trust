@@ -7,7 +7,9 @@ namespace BCC\Trust\Core\Tests\Unit;
 use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\Capability\CapabilityResolver;
 use BCC\Trust\Core\Services\CardViewService;
+use BCC\Trust\Core\Services\PageOwnerResolver;
 use BCC\Trust\Core\ValueObjects\CapabilityDecision;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -34,7 +36,11 @@ final class PageReviewPermissionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        require_once CoreSibling::require('src/Contracts/PageOwnerResolverInterface.php');
         require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
+        if (!function_exists('get_post')) {
+            eval('function get_post(int $id): mixed { return null; }'); // who owns the page comes from its records, see permissions()
+        }
     }
 
     /** @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}> */
@@ -55,6 +61,8 @@ final class PageReviewPermissionTest extends TestCase
                 return $this->standing;
             }
         };
+        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [self::PAGE => $ownerId > 0 ? [$ownerId] : []]);
+
         $card = (new \ReflectionClass(CardViewService::class))->newInstanceWithoutConstructor();
         $o    = new ReflectionObject($card);
         $o->getProperty('attestationService')->setValue($card, $attestation);

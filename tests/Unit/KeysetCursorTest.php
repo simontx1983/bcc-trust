@@ -520,7 +520,7 @@ final class KeysetCursorTest extends TestCase
      * distinct. The rotator is absent on purpose: §4.32.4 caps it at 5 and
      * its `pagination` is inert, so it mints no cursor.
      */
-    public function testEveryPaginatedAnnouncementCollectionHasADistinctTag(): void
+    public function testEveryPaginatedCollectionHasADistinctTag(): void
     {
         $s = Cursor::knownSurfaces();
 
@@ -530,6 +530,7 @@ final class KeysetCursorTest extends TestCase
             Cursor::SURFACE_ANNOUNCEMENTS_ARCHIVED,
             Cursor::SURFACE_ANNOUNCEMENTS_OWNER,
             Cursor::SURFACE_ANNOUNCEMENT_COMMENTS,
+            Cursor::SURFACE_DISPUTE_ROOM,
         ], $s);
 
         // ⚠ The active and archived lists are the pair most likely to be

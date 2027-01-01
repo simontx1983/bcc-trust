@@ -20,7 +20,7 @@
  *                     fraud-clear + self-target)
  *     stand_behind  → same as vouch (the transactional slot check stays
  *                     inside cast() — race-correct there)
- *     open_dispute  → Permissions::is_not_suspended + owns_page
+ *     open_dispute  → Permissions::is_not_suspended + PageOwnerResolver::isOwner
  *                     (the DisputeController chain; rank never blocks
  *                     opening, §20.4)
  *

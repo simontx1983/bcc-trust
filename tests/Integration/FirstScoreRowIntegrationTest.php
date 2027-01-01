@@ -19,6 +19,7 @@ use BCC\Trust\Core\Services\Vote\VoteWeightCalculator;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\ValueObjects\PageScore;
 use BCC\Trust\Core\ValueObjects\VoteWeight;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Rank\Support\RankScoringConfig;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -68,12 +69,16 @@ final class FirstScoreRowIntegrationTest extends TestCase
             require_once dirname(__DIR__, 2) . '/includes/database/schema-trust-attestations.php';
             bcc_trust_create_trust_attestations_table();
         }
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install(); // A review asks for disputes about it.
         $this->purge();
 
         $GLOBALS['__bcc_test_object_cache']     = [];
         $GLOBALS['__bcc_test_ext_object_cache'] = true;
         (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))
-            ->setValue(null, [self::PAGE => self::OWNER, self::NOBODY => 0]);
+            ->setValue(null, [self::PAGE => [self::OWNER], self::NOBODY => []]);
 
         // Somebody looked at both pages before: "no row" is remembered.
         foreach ([self::PAGE, self::NOBODY] as $pageId) {

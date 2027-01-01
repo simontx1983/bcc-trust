@@ -25,7 +25,7 @@ final class BellKeepsItsSentenceTest extends TestCase
     protected function setUp(): void
     {
         require_once __DIR__ . '/../Stubs/bell-sentence-stubs.php';
-        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [501 => 11]);
+        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [501 => [11]]);
         $GLOBALS['__bcc_rung'] = $GLOBALS['__bcc_refused'] = $GLOBALS['__bcc_told'] = [];
         $GLOBALS['__bcc_mna']  = ['meta' => [7 => ['bcc_handle' => 'author']], 'transients' => [], 'bells' => [], 'pushes' => [], 'logs' => []];
         foreach ([11, 12] as $id) {

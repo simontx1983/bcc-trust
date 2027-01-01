@@ -11,9 +11,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * F-103 (user decision): the admin "Reset fraud score" clears BOTH the
- * current score and the peak. The peak is the anti-oscillation floor — the
- * daily decay never goes below half of it — so a reset that left the peak
- * would be undone by the very next decay pass. Real MySQL.
+ * current score and the peak, staff's record of the highest score. Real MySQL.
  */
 #[Group('integration')]
 #[CoversClass(UserInfoRepository::class)]
@@ -59,7 +57,7 @@ final class FraudScoreResetIntegrationTest extends TestCase
         $previous = (new UserInfoRepository())->resetFraudScore(self::USER);
 
         self::assertSame(['fraud_score' => 42, 'peak_fraud_score' => 66], $previous, 'the audit trail gets the replaced values');
-        self::assertSame([0, 0], $this->scores(), 'peak cleared too, or the decay floor would restore half of it');
+        self::assertSame([0, 0], $this->scores(), 'peak cleared too');
     }
 
     public function testResettingAnUnknownUserReportsNothingToReset(): void

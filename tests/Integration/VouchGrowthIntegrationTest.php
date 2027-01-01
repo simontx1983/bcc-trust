@@ -70,7 +70,7 @@ final class VouchGrowthIntegrationTest extends TestCase
         }
         $this->purge();
         delete_option(AttestationScoreSynthesis::DECAY_CURSOR_OPTION);
-        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [self::PAGE => self::OWNER, self::OTHER => self::OWNER]);
+        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [self::PAGE => [self::OWNER], self::OTHER => [self::OWNER]]);
         foreach ([self::PAGE, self::OTHER, MemberSelfPageService::selfPageId(self::MEMBER)] as $pageId) {
             self::assertNotFalse($wpdb->insert(TableRegistry::scores(), ['page_id' => $pageId, 'category_id' => 0, 'page_owner_id' => self::OWNER, 'total_score' => 50]), $wpdb->last_error);
         }
