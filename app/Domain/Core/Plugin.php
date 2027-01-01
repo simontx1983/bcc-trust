@@ -1181,6 +1181,18 @@ final class Plugin
         );
     }
 
+    /** Tells administrators that something was reported. */
+    private ?Services\ContentReportBellService $contentReportBellService = null;
+    public function contentReportBellService(): Services\ContentReportBellService
+    {
+        return $this->contentReportBellService ??= new Services\ContentReportBellService(
+            $this->contentReportRepository(),
+            $this->notificationRepository(),
+            $this->commentRepository(),
+            $this->notificationDispatcher()
+        );
+    }
+
     /** §K1 Phase C — admin queue read + resolve actions. */
     private ?Services\ModerationQueueService $moderationQueueService = null;
     public function moderationQueueService(): Services\ModerationQueueService
@@ -2760,6 +2772,8 @@ final class Plugin
             30,
             5
         );
+
+        Services\ContentReportBellService::register(); // the administrators' bell, after the auto-hide
 
         // ── §K1 Phase C — auto-hide audit trail ──────────────────────────
         //
