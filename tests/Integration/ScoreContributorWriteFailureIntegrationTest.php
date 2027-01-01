@@ -35,6 +35,9 @@ final class ScoreContributorWriteFailureIntegrationTest extends TestCase
     /** The bonus column write in ScoreRepository::applyBonusColumn(). */
     private const BONUS_WRITE = '/^UPDATE\s+\S*bcc_trust_page_scores\s+SET onchain_bonus\s*=/';
 
+    /** The read that tells "already there" from "no row" (holdsBonus()). */
+    private const BONUS_CHECK = '/^SELECT MIN\(onchain_bonus = /';
+
     private int $pageId;
 
     protected function setUp(): void
@@ -103,6 +106,59 @@ final class ScoreContributorWriteFailureIntegrationTest extends TestCase
         ));
         self::assertCount(1, $errors, 'the failure is logged once, at ERROR');
         self::assertSame($this->pageId, $errors[0]['context']['page_id']);
+    }
+
+    /** The same bonus written twice within one second changes no row the second time, and is still written. */
+    public function testTheSameBonusTwiceInOneSecondIsWritten(): void
+    {
+        self::assertSame([true, true], $this->writeTwiceInOneSecond(1.5));
+        self::assertEqualsWithDelta(1.5, $this->onchainBonus(), 0.0001);
+    }
+
+    public function testABonusForAPageWithoutAScoreRowIsNotWritten(): void
+    {
+        self::assertFalse((new ScoreRepository())->applyBonusColumn($this->pageId + 1, 'onchain_bonus', 1.5));
+        self::assertFalse((new ScoreRepository())->applyBonusColumn($this->pageId + 1, 'onchain_bonus', 0.0));
+    }
+
+    /** No row changed and the check could not be read: not known to be written. */
+    public function testAnUnreadableCheckIsAFailure(): void
+    {
+        self::assertSame([true, false], $this->writeTwiceInOneSecond(1.5, self::BONUS_CHECK));
+    }
+
+    /**
+     * The clock is only read, so a second that ends in between is tried again.
+     *
+     * @return array{0: bool, 1: bool} the two answers
+     */
+    private function writeTwiceInOneSecond(float $value, ?string $failSecond = null): array
+    {
+        $wpdb  = $GLOBALS['wpdb'];
+        $store = new ScoreRepository();
+        for ($try = 0; $try < 5; $try++) {
+            $first = $store->applyBonusColumn($this->pageId, 'onchain_bonus', $value);
+            $at    = $this->calculatedAt();
+
+            $wpdb->failQueriesMatching = $failSecond;
+            $second = $store->applyBonusColumn($this->pageId, 'onchain_bonus', $value);
+            $hits   = $wpdb->injectedFailures;
+            $wpdb->clearFaultInjection();
+
+            if ($this->calculatedAt() === $at && ($failSecond === null || $hits > 0)) {
+                return [$first, $second];
+            }
+        }
+        self::fail('no two writes fell within one second');
+    }
+
+    private function calculatedAt(): string
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        return (string) $wpdb->get_var($wpdb->prepare(
+            'SELECT last_calculated_at FROM `' . $wpdb->prefix . 'bcc_trust_page_scores` WHERE page_id = %d AND category_id = 0',
+            $this->pageId
+        ));
     }
 
     public function testControlAWorkingWriteStillReturnsTrue(): void

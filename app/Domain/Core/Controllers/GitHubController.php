@@ -58,10 +58,12 @@ class GitHubController {
             ],
         ]);
 
+        // Open while suspended: the member's own connection, read only.
+        // `/github/auth` is a GET too, but it starts a connection.
         register_rest_route('bcc-trust/v1', '/github/status', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'getStatus'],
-            'permission_callback' => [self::class, 'permission_check'],
+            'permission_callback' => 'is_user_logged_in',
         ]);
 
         register_rest_route('bcc-trust/v1', '/github/disconnect', [

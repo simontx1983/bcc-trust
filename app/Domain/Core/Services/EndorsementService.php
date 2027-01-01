@@ -115,10 +115,10 @@ class EndorsementService {
 
     /**
      * The viewer-level (page-independent) endorse gate, now vouch-aligned:
-     * delegates to the same Neutral-standing tier gate the byline Vouch
-     * toggle uses (AttestationService::getViewerActionPermissions, with
-     * target 0 so only the viewer tier gate applies). Returns the failing
-     * Permission shape, or null when the viewer may endorse (including
+     * delegates to the same gate the byline Vouch toggle uses
+     * (AttestationService::getViewerActionPermissions, with target 0 so only
+     * the viewer's own gates apply: suspension, rank, standing) and passes its
+     * reason on. Returns the failing Permission shape, or null when the viewer may endorse (including
      * BCC_TRUST_TEST_MODE, which skips the gate).
      *
      * Page-level gates (auth, self-endorse) stay with the callers — this
@@ -138,8 +138,8 @@ class EndorsementService {
         if (!$canVouch['allowed']) {
             return [
                 'allowed' => false,
-                'unlock_hint' => 'Reach Neutral standing to vouch.',
-                'reason_code' => 'tier_too_low',
+                'unlock_hint' => $canVouch['unlock_hint'],
+                'reason_code' => 'feature_locked',
             ];
         }
 

@@ -65,6 +65,7 @@ use Throwable;
 
 final class AttestationService
 {
+    private const STANDING_NOT_CHECKED = 'Your standing could not be checked right now. Please try again.';
 
     /**
      * Reputation tiers that satisfy the Dispute gate per §J.1
@@ -233,6 +234,9 @@ final class AttestationService
      * Tier gates: anon → "Sign in to <verb>." Below threshold →
      * "Reach <Tier> standing to <verb>." Threshold reached → allowed.
      *
+     * Vouch and Back also ask {@see self::attestorRefusal()}, the rule the
+     * write asks, and give its reason before the press. Report doesn't.
+     *
      * Backing in Phase 1 Slice B uses the same gate as Vouch.
      * Bandwidth slot enforcement lands in Slice C alongside mutation
      * endpoints; until then, eligible operators see plain "BACK"
@@ -318,7 +322,7 @@ final class AttestationService
         // not presented as "below Neutral" either: the hint says so.
         $viewerTier = $this->reputationRepo->getTierOrUnknown($viewerUserId);
         if ($viewerTier === null) {
-            $unknown = ['allowed' => false, 'unlock_hint' => 'Your standing could not be checked right now. Please try again.'];
+            $unknown = ['allowed' => false, 'unlock_hint' => self::STANDING_NOT_CHECKED];
             return [
                 'can_vouch'        => $unknown,
                 'can_stand_behind' => $unknown,
@@ -327,13 +331,23 @@ final class AttestationService
         }
         $isNeutralPlus = in_array($viewerTier, UserViewService::GOOD_STANDING_TIERS, true);
 
+        // Suspended or a New Member: neither may vouch or back. First, as in
+        // the write, so both name the same reason.
+        $refusal = $this->viewerAttestorRefusal($viewerUserId);
+        $locked  = $refusal === null ? null : [
+            'allowed'     => false,
+            'unlock_hint' => $refusal === false
+                ? self::STANDING_NOT_CHECKED
+                : $refusal,
+        ];
+
         if (!$isNeutralPlus) {
             return [
-                'can_vouch' => [
+                'can_vouch' => $locked ?? [
                     'allowed'     => false,
                     'unlock_hint' => 'Reach Neutral standing to vouch.',
                 ],
-                'can_stand_behind' => [
+                'can_stand_behind' => $locked ?? [
                     'allowed'     => false,
                     'unlock_hint' => 'Reach Neutral standing to back operators.',
                 ],
@@ -351,10 +365,31 @@ final class AttestationService
         // the slot fields aren't yet supplied).
         $allowed = ['allowed' => true, 'unlock_hint' => null];
         return [
-            'can_vouch'        => $allowed,
-            'can_stand_behind' => $allowed,
+            'can_vouch'        => $locked ?? $allowed,
+            'can_stand_behind' => $locked ?? $allowed,
             'can_report'       => $allowed,
         ];
+    }
+
+    /** @var array<int, string|null> viewer id => {@see self::attestorRefusal()}, for this request */
+    private array $attestorRefusals = [];
+
+    /**
+     * {@see self::attestorRefusal()} for the permissions, read once per viewer
+     * and request however many targets a list has. An answer that could not be
+     * read is not kept. The write never comes through here.
+     */
+    private function viewerAttestorRefusal(int $viewerUserId): string|false|null
+    {
+        if (array_key_exists($viewerUserId, $this->attestorRefusals)) {
+            return $this->attestorRefusals[$viewerUserId];
+        }
+        $refusal = self::attestorRefusal($viewerUserId);
+        if ($refusal !== false) {
+            $this->attestorRefusals[$viewerUserId] = $refusal;
+        }
+
+        return $refusal;
     }
 
     /**
@@ -364,8 +399,8 @@ final class AttestationService
      * One bounded IN-list query resolves the viewer's active attestations
      * across every distinct author on the page (the §4 no-N+1 guarantee);
      * `can_vouch` reuses the per-request-memoised permission resolver, whose
-     * only DB read is the VIEWER's tier — resolved once and shared across all
-     * authors. Self-target authors come back with `can_vouch.allowed=false`
+     * only DB reads are the VIEWER's tier and rank — resolved once and shared
+     * across all authors. Self-target authors come back with `can_vouch.allowed=false`
      * (the FE omits the slot — you cannot vouch yourself).
      *
      * Anon viewers (id ≤ 0) get an EMPTY map — zero queries, and the author
@@ -409,7 +444,7 @@ final class AttestationService
             $grouped = $rowsByTarget[$authorId] ?? ['vouch' => null, 'stand_behind' => null];
             $out[$authorId] = [
                 'viewer_attestation' => $this->shapeViewerAttestationFromRows($grouped),
-                // Memoised; the viewer tier is read once and reused for all authors.
+                // Memoised; the viewer's tier and rank are read once and reused for all authors.
                 'can_vouch'          => $this->getViewerActionPermissions($viewerUserId, $authorId)['can_vouch'],
             ];
         }
@@ -1084,11 +1119,7 @@ final class AttestationService
         // be read is unavailable, never the neutral baseline.
         $tier = $this->reputationRepo->getTierOrUnknown($attestorUserId);
         if ($tier === null) {
-            throw new AttestationException(
-                AttestationException::CODE_UNAVAILABLE,
-                'We could not complete this right now. Please try again.',
-                503
-            );
+            throw self::standingNotChecked();
         }
         $baseline  = self::standBehindBaselineFor($tier);
         $graduated = $this->resolveGraduatedSlots($attestorUserId); // §J.1 (Slice 4)
@@ -1896,11 +1927,7 @@ final class AttestationService
         // never the neutral default and never "Reach Neutral" either.
         $attestorTier = $this->reputationRepo->getTierOrUnknown($attestorUserId);
         if ($attestorTier === null) {
-            throw new AttestationException(
-                AttestationException::CODE_UNAVAILABLE,
-                'We could not complete this right now. Please try again.',
-                503
-            );
+            throw self::standingNotChecked();
         }
         if (!in_array($attestorTier, UserViewService::GOOD_STANDING_TIERS, true)) {
             $verb = $kind === 'vouch'
@@ -1948,39 +1975,69 @@ final class AttestationService
     // ──────────────────────────────────────────────────────────────────
 
     /**
-     * May this member attest at all? The attestor step cast() and reaffirm()
-     * share, so the two can never disagree.
+     * May this member attest at all? The one rule for cast(), reaffirm() and
+     * the permissions, so a button and its write can never disagree. Null
+     * when they may, else the reason as they read it; false when it could not
+     * be read, which refuses too.
      *
      *   - Participation paths opt out of the suspension admin-bypass
      *     (Permissions::is_not_suspended intent, §M / SuspensionGateParity):
      *     a suspended member, admin included, cannot vouch or back — nor
-     *     renew one. Mirrors DisputeVoteService's inline gate. An UNKNOWN
-     *     suspension state refuses here too, where the REST gate may pass.
+     *     renew one. Mirrors DisputeVoteService's inline gate.
      *   - Rank Phase 5 final policy: New Members (no rank_state row) cannot
      *     perform reputation-bearing actions (§5.3). Apprentice or higher
      *     suffices — Journeyman is never required (§20.1).
+     */
+    private static function attestorRefusal(int $attestorUserId): string|false|null
+    {
+        $suspended = \BCC\Core\Permissions\Permissions::suspensionState($attestorUserId, false);
+        if ($suspended === null) {
+            return false;
+        }
+        if ($suspended) {
+            return 'Your account is suspended.';
+        }
+
+        try {
+            $rank = \BCC\Trust\Core\Plugin::instance()->rankStateRepository()->getForUserOrFail($attestorUserId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            return false;
+        }
+
+        return $rank === null
+            ? 'Become an Apprentice to do this — post or comment, then keep it up for a day.'
+            : null;
+    }
+
+    /** The attestor's suspension, rank or standing could not be read: retryable, worded as on the button. */
+    private static function standingNotChecked(): AttestationException
+    {
+        return new AttestationException(
+            AttestationException::CODE_UNAVAILABLE,
+            self::STANDING_NOT_CHECKED,
+            503,
+            ['unlock_hint' => self::STANDING_NOT_CHECKED]
+        );
+    }
+
+    /**
+     * {@see self::attestorRefusal()} for a write, read fresh every time. One
+     * that could not be read is a retryable 503, never an admit.
      *
      * @throws AttestationException
      */
     private static function assertAttestorMayAttest(int $attestorUserId): void
     {
-        if (!\BCC\Core\Permissions\Permissions::is_not_suspended($attestorUserId, false)) {
-            $hint = 'Your account is suspended.';
-            throw new AttestationException(
-                AttestationException::CODE_INELIGIBLE,
-                $hint,
-                403,
-                ['unlock_hint' => $hint]
-            );
+        $refusal = self::attestorRefusal($attestorUserId);
+        if ($refusal === false) {
+            throw self::standingNotChecked();
         }
-
-        if (\BCC\Trust\Core\Plugin::instance()->rankStateRepository()->getForUser($attestorUserId) === null) {
-            $hint = 'Become an Apprentice to do this — post or comment, then keep it up for a day.';
+        if ($refusal !== null) {
             throw new AttestationException(
                 AttestationException::CODE_INELIGIBLE,
-                $hint,
+                $refusal,
                 403,
-                ['unlock_hint' => $hint]
+                ['unlock_hint' => $refusal]
             );
         }
     }

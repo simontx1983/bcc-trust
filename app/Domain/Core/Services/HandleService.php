@@ -26,6 +26,8 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Trust\Core\Support\ReservedWords;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -67,12 +69,15 @@ final class HandleService
      * so admins can extend without a code change. Lowercase only —
      * comparison is exact-match on the already-lowercased handle.
      *
+     * "admin" and "support" are not listed: ReservedWords refuses them
+     * anywhere in a handle.
+     *
      * @var list<string>
      */
     private const RESERVED = [
-        'admin', 'administrator', 'root', 'owner',
+        'root', 'owner',
         'bcc', 'blue-collar', 'blue-collar-crypto',
-        'support', 'help', 'contact',
+        'help', 'contact',
         'system', 'api', 'null', 'undefined',
         'moderator', 'mod',
         'login', 'signup', 'signin', 'register', 'logout',
@@ -139,7 +144,7 @@ final class HandleService
     {
         /** @var list<string> $reserved */
         $reserved = (array) apply_filters('bcc_reserved_handles', self::RESERVED);
-        return in_array($handle, $reserved, true);
+        return in_array($handle, $reserved, true) || ReservedWords::inHandle($handle);
     }
 
     /**

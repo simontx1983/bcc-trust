@@ -229,8 +229,24 @@ final class HiddenActivityRepository
      */
     public function getAllHiddenIds(): array
     {
-        $genKey = self::cacheGenerationKey();
-        $cached = wp_cache_get($genKey, self::CACHE_GROUP);
+        return $this->allHiddenIdsOrUnknown() ?? self::serveLastGood();
+    }
+
+    /**
+     * The same list, or NULL when it could not be READ: never the
+     * last-known-good copy, which getAllHiddenIds() serves without telling
+     * its caller. For a caller that stores what it computes from the list
+     * and can keep its previous result instead (the trending count).
+     *
+     * @param bool $fresh true = from the database, past the cached list and
+     *        leaving it alone. The cached one may be this request's own copy,
+     *        from before another request's hide.
+     * @return list<int>|null
+     */
+    public function allHiddenIdsOrUnknown(bool $fresh = false): ?array
+    {
+        $genKey = $fresh ? null : self::cacheGenerationKey();
+        $cached = $genKey === null ? false : wp_cache_get($genKey, self::CACHE_GROUP);
         if (is_array($cached)) {
             /** @var list<int> $cached */
             return $cached;
@@ -239,10 +255,12 @@ final class HiddenActivityRepository
         $readStartedAt = microtime(true);
         $ids = $this->readAllHiddenIds();
         if ($ids === null) {
-            return self::serveLastGood();
+            return null;
         }
 
-        wp_cache_set($genKey, $ids, self::CACHE_GROUP, self::CACHE_TTL);
+        if ($genKey !== null) {
+            wp_cache_set($genKey, $ids, self::CACHE_GROUP, self::CACHE_TTL);
+        }
         self::rememberLastGood($ids, $readStartedAt);
         return $ids;
     }

@@ -54,7 +54,8 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
         \BccSolanaWire::route('helius-rpc.test', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
         \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE));
 
-        self::assertSame(['ok' => true, 'withdrawer' => self::OWNER, 'node' => self::NODE], self::fetch());
+        $history = [[898, 4000, 3000], [899, 5000, 4000], [900, 5400, 5000]];
+        self::assertSame(['ok' => true, 'withdrawer' => self::OWNER, 'node' => self::NODE, 'histories' => [$history, $history]], self::fetch());
 
         self::assertCount(2, \BccSolanaWire::$bodies);
         foreach (\BccSolanaWire::$bodies as [, $body]) {
@@ -62,6 +63,24 @@ final class SolanaVoteAuthorityFetcherTest extends TestCase
             self::assertSame('getAccountInfo', $request['method'] ?? null);
             self::assertSame([self::VOTE, ['encoding' => 'jsonParsed', 'commitment' => 'finalized']], $request['params'] ?? null);
         }
+    }
+
+    /**
+     * Each endpoint's credit history is its own answer: the running epoch
+     * moves between two reads, so a difference is no disagreement, and an
+     * answer without a readable one says so instead of borrowing the other's.
+     */
+    public function testEachEndpointsOwnCreditHistoryIsHandedOver(): void
+    {
+        \BccSolanaWire::route('helius-rpc.test', \BccSolanaWire::voteAccount(self::OWNER, self::NODE, credits: [['epoch' => 900, 'credits' => '5400', 'previousCredits' => '5000']]));
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE, credits: [['epoch' => 900, 'credits' => '5416', 'previousCredits' => '5000']]));
+        self::assertSame([[[900, 5400, 5000]], [[900, 5416, 5000]]], self::fetch()['histories'] ?? null);
+
+        \BccSolanaWire::reset();
+        \BccSolanaWire::route('helius-rpc.test', \BccSolanaWire::voteAccount(self::OWNER, self::NODE, credits: null));
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE, credits: []));
+        self::assertSame([null, []], self::fetch()['histories'] ?? null, 'unreadable is not the same as empty');
+        self::assertSame([], \BCC\Core\Observability\DegradationMetrics::$records);
     }
 
     public function testEndpointsThatDisagreeOnTheWithdrawerRefuse(): void

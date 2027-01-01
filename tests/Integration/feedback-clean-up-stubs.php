@@ -9,12 +9,31 @@
 declare(strict_types=1);
 
 namespace BCC\Trust\Core {
-    /** Hands out the same quiet stand-in for every service. */
+    use BCC\Trust\Core\Repositories\UserInfoRepository;
+
+    /** Hands out the same quiet stand-in for every service but one. */
     final class Plugin
     {
         public static function instance(): self
         {
             return new self();
+        }
+
+        /** Of the real type, for a step that asks for it, and without anybody to lower. */
+        public function userInfoRepository(): UserInfoRepository
+        {
+            return new class () extends UserInfoRepository {
+                public function tableExists(): bool
+                {
+                    return false;
+                }
+
+                /** @return array<int, int> */
+                public function getDecayCandidates(int $afterUserId, int $limit): array
+                {
+                    return [];
+                }
+            };
         }
 
         /** @param array<int, mixed> $args */

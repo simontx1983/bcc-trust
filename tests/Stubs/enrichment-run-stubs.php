@@ -41,6 +41,10 @@ namespace {
         public static int $logoBatches = 0;
         /** Another run holds the lock. */
         public static bool $lockHeld = false;
+        /** @var array<int, true> Solana rows that take nothing for now */
+        public static array $held = [];
+        /** How many times they were read. */
+        public static int $heldReads = 0;
         /** Called after each read. */
         public static ?\Closure $onRead = null;
     }
@@ -127,6 +131,17 @@ namespace BCC\Trust\Onchain\Factories {
 }
 
 namespace BCC\Trust\Onchain\Repositories {
+    final class SolanaVoteRepository
+    {
+        /** @return array<int, true> */
+        public static function blockedIds(): array
+        {
+            \EnrichmentRun::$heldReads++;
+
+            return \EnrichmentRun::$held;
+        }
+    }
+
     final class ChainRepository
     {
         /** @return list<object> */

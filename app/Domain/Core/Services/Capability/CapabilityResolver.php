@@ -413,9 +413,15 @@ class CapabilityResolver
         // asymmetry (enforced instead at the REST layer, §20.1) is
         // unchanged by the atom consolidation.
         //
-        // F-469: NULL when the tier could not be read (can() answers
-        // `unavailable`). A New Member is refused before the tier is read.
-        if (!$this->hasRankState($userId)) {
+        // F-469: NULL when the rank or the tier could not be read (can()
+        // answers `unavailable`). A New Member is refused before the tier
+        // is read.
+        try {
+            $rank = \BCC\Trust\Core\Plugin::instance()->rankStateRepository()->getForUserOrFail($userId);
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            return null;
+        }
+        if ($rank === null) {
             return false;
         }
 

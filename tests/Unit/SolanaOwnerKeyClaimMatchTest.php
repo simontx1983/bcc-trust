@@ -24,7 +24,10 @@ use ReflectionMethod;
  *  - a linked wallet equal to the identity is never a candidate (R5), and
  *    with no candidate nothing is limited or read;
  *  - an answer the endpoints cannot settle is "not now", never "your wallet
- *    does not match".
+ *    does not match";
+ *  - so is everything that leaves open whether the vote account is still the
+ *    one BCC stored: both endpoints must show its stored credit history going
+ *    on, also when the answer comes from the cache.
  *
  * Separate processes: the Throttle stub and the endpoint constant must not leak.
  */
@@ -67,6 +70,26 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
         $GLOBALS['__throttle_n']    = [];
         $GLOBALS['__throttle_deny'] = [];
         $GLOBALS['__cache_sets']    = [];
+        $GLOBALS['wpdb']            = new \BccSolanaVoteDb();
+        self::stored();
+    }
+
+    /**
+     * What is stored for the validator: a history that BccSolanaWire::CREDITS
+     * goes on from, unless a test says otherwise.
+     *
+     * @param array<string, mixed> $columns
+     */
+    private static function stored(array $columns = []): void
+    {
+        /** @var \BccSolanaVoteDb $db */
+        $db      = $GLOBALS['wpdb'];
+        $db->row = array_replace([
+            'id' => '9', 'operator_address' => self::NODE, 'vote_account' => self::VOTE, 'last_indexed_at' => '2026-11-23 12:00:00',
+            's_vote_account' => self::VOTE, 'epoch' => '899', 'credits' => '5000', 'case_kind' => null, 'case_state' => null,
+            'seen_identity' => null, 'seen_vote' => null, 'case_since' => null, 'unclear_since' => null,
+            'checked_at' => '2026-11-23 12:00:00', 'keep_name' => '0',
+        ], $columns);
     }
 
     /** Both endpoints answer the vote account with $withdrawer and $node. */
@@ -130,7 +153,7 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
 
         $result = self::match([[self::OTHER, self::CHAIN], [self::OWNER, self::CHAIN]]);
 
-        self::assertSame(['match' => ['wallet_address' => self::OWNER, 'chain_id' => self::CHAIN, 'role' => 'operator', 'owner_key' => true]], $result);
+        self::assertSame(['match' => ['wallet_address' => self::OWNER, 'chain_id' => self::CHAIN, 'role' => 'operator', 'owner_key' => true, 'proven' => ['vote_account' => self::VOTE, 'identity' => self::NODE]]], $result);
         self::assertSame(self::expectedLimits(), $GLOBALS['__throttle'], 'the member and the validator, each limited once');
     }
 
@@ -228,8 +251,8 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
         }
 
         self::assertSame(
-            ['match' => ['wallet_address' => self::OWNER, 'chain_id' => self::CHAIN, 'role' => 'operator', 'owner_key' => true]],
-            self::match([[self::OWNER, self::CHAIN]])
+            self::OWNER,
+            self::match([[self::OWNER, self::CHAIN]])['match']['wallet_address'] ?? null
         );
         self::assertSame(1, self::validatorCharges(), 'only the one read was charged');
         self::assertCount(2, \BccSolanaWire::$bodies, 'one read, one request per endpoint');
@@ -323,9 +346,11 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
         self::match([[self::OWNER, self::CHAIN]]);
         self::assertCount(2, \BccSolanaWire::$bodies);
 
+        self::stored(['s_vote_account' => 'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVW']);
         self::match([[self::OWNER, self::CHAIN]], 'VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVW', self::USER + 1);
         self::assertCount(4, \BccSolanaWire::$bodies, 'another vote account');
 
+        self::stored();
         self::match([[self::OWNER, self::CHAIN]], self::VOTE, self::USER + 2, self::OTHER);
         self::assertCount(6, \BccSolanaWire::$bodies, 'another identity');
 
@@ -344,7 +369,8 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
         $read = new ReflectionMethod(ClaimReverifySweepService::class, 'voteAuthority');
         $read->setAccessible(true);
 
-        self::assertSame(['ok' => true, 'withdrawer' => self::OWNER, 'node' => self::NODE], $read->invoke(new ClaimReverifySweepService(), self::VOTE, self::NODE));
+        $answer = $read->invoke(new ClaimReverifySweepService(), self::VOTE, self::NODE);
+        self::assertSame([true, self::OWNER, self::NODE], [$answer['ok'], $answer['withdrawer'], $answer['node']]);
         self::assertCount(4, \BccSolanaWire::$bodies, 'a fresh read');
     }
 
@@ -369,6 +395,7 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
             'no node key'           => [['ok' => true, 'withdrawer' => self::OTHER]],
             'ok is merely truthy'   => [['ok' => 1, 'withdrawer' => self::OTHER, 'node' => self::NODE]],
             'an unsettled answer'   => [['ok' => false, 'reason' => 'unavailable']],
+            'no credit histories'   => [['ok' => true, 'withdrawer' => self::OTHER, 'node' => self::NODE]],
             'not an array'          => ['ok'],
         ];
     }
@@ -387,5 +414,97 @@ final class SolanaOwnerKeyClaimMatchTest extends TestCase
         self::assertSame(self::OWNER, $result['match']['wallet_address'] ?? null);
         self::assertCount(4, \BccSolanaWire::$bodies, 'read afresh');
         self::assertSame(2, self::validatorCharges());
+    }
+
+    // ── is it still the vote account BCC stored? ───────────────────────
+
+    /** @return array<string, array{array<string, mixed>|null}> what is stored; null = the read fails */
+    public static function nothingToCompareWith(): array
+    {
+        return [
+            'no history stored yet'               => [['s_vote_account' => null, 'epoch' => null, 'credits' => null]],
+            'the account, but no finished epoch'  => [['epoch' => null, 'credits' => null]],
+            'a history of another vote account'   => [['s_vote_account' => self::OTHER]],
+            'a suspected history'                 => [['case_kind' => 'history', 'case_state' => 'suspected']],
+            'a held case'                         => [['case_kind' => 'other_vote', 'case_state' => 'held']],
+            'the read fails'                      => [null],
+        ];
+    }
+
+    /**
+     * ⭐ Without a stored history to compare with, or with an open question
+     * about it, the claim waits, and the chain is not even asked.
+     *
+     * @param array<string, mixed>|null $columns
+     */
+    #[DataProvider('nothingToCompareWith')]
+    public function testWithNothingToCompareWithTheClaimWaits(?array $columns): void
+    {
+        self::chainSays(self::OWNER);
+        self::stored($columns ?? []);
+        $GLOBALS['wpdb']->fails = $columns === null;
+
+        self::assertSame('owner_key_unavailable', self::match([[self::OWNER, self::CHAIN]])['error'] ?? null);
+        self::assertSame([], \BccSolanaWire::$bodies);
+        self::assertSame(0, self::validatorCharges());
+    }
+
+    /** A new identity address that waits for staff leaves the vote account itself in no doubt. */
+    public function testACaseAboutTheIdentityAloneIsLeftToTheChain(): void
+    {
+        self::chainSays(self::OWNER);
+        self::stored(['case_kind' => 'new_identity', 'case_state' => 'waiting', 'seen_identity' => self::OTHER]);
+
+        self::assertSame(self::OWNER, self::match([[self::OWNER, self::CHAIN]])['match']['wallet_address'] ?? null);
+
+        \BccSolanaWire::reset();
+        \BccBreakerStore::$cache = [];
+        self::chainSays(self::OWNER, self::OTHER);
+        self::assertSame('owner_key_unavailable', self::match([[self::OWNER, self::CHAIN]])['error'] ?? null, 'the chain names the new one');
+    }
+
+    /** @return array<string, array{string, string}> what the first and the second endpoint show */
+    public static function notTheStoredHistory(): array
+    {
+        return [
+            'both show another one'       => ['another', 'another'],
+            'only the first goes on'      => ['stored', 'another'],
+            'only the second goes on'     => ['another', 'stored'],
+            'one shows an empty one'      => ['stored', 'empty'],
+            'one leaves the field out'    => ['stored', 'absent'],
+            'one no longer has the epoch' => ['stored', 'later'],
+        ];
+    }
+
+    /** ⭐ One endpoint alone never proves it: both must show the stored history going on. */
+    #[DataProvider('notTheStoredHistory')]
+    public function testBothEndpointsMustShowTheStoredHistoryGoingOn(string $first, string $second): void
+    {
+        $shows = [
+            'stored'  => \BccSolanaWire::CREDITS,
+            'another' => [['epoch' => 899, 'credits' => '700', 'previousCredits' => '0'], ['epoch' => 900, 'credits' => '900', 'previousCredits' => '700']],
+            'empty'   => [],
+            'absent'  => null,
+            'later'   => [['epoch' => 990, 'credits' => '9000', 'previousCredits' => '8000']],
+        ];
+        \BccSolanaWire::route('helius-rpc.test', \BccSolanaWire::voteAccount(self::OWNER, self::NODE, credits: $shows[$first]));
+        \BccSolanaWire::route('mainnet-beta', \BccSolanaWire::voteAccount(self::OWNER, self::NODE, credits: $shows[$second]));
+
+        self::assertSame('owner_key_unavailable', self::match([[self::OWNER, self::CHAIN]])['error'] ?? null);
+        self::assertCount(2, \BccSolanaWire::$bodies, 'both were asked');
+    }
+
+    /** A cached answer is compared with what is stored NOW, not with what was stored when it was read. */
+    public function testACachedAnswerIsStillCompared(): void
+    {
+        self::chainSays(self::OWNER);
+        self::assertSame(self::OWNER, self::match([[self::OWNER, self::CHAIN]])['match']['wallet_address'] ?? null);
+
+        self::stored(['credits' => '5001']);
+        self::assertSame('owner_key_unavailable', self::match([[self::OWNER, self::CHAIN]])['error'] ?? null);
+
+        self::stored(['case_kind' => 'history', 'case_state' => 'held']);
+        self::assertSame('owner_key_unavailable', self::match([[self::OWNER, self::CHAIN]])['error'] ?? null);
+        self::assertCount(2, \BccSolanaWire::$bodies, 'the answer came from the cache');
     }
 }

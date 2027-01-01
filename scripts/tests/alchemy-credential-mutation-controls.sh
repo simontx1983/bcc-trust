@@ -35,6 +35,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 PHP="${PHP:-php -d memory_limit=2G -d extension=mysqli}"
 PHPUNIT="vendor/bin/phpunit"
 [ -f "$PHPUNIT" ] || { echo "FATAL: phpunit not installed"; exit 2; }
+source scripts/tests/lib/named-tests.sh || exit 2
+use_test_files \
+    tests/Unit/AlchemyCredentialTest.php \
+    tests/Unit/NftEthIndexerWorkerTest.php \
+    tests/Unit/BreakerChargePerLogicalRequestTest.php
 
 CRED="app/Domain/Onchain/Support/AlchemyCredential.php"
 FETCH="app/Domain/Onchain/Fetchers/EvmFetcher.php"
@@ -78,19 +83,9 @@ mutate () {
         broken=$((broken + 1)); restore "$file"; return
     fi
 
-    local out rc
-    out="$($PHP "$PHPUNIT" --no-coverage --testsuite Unit --filter "$filter" 2>&1)"
-    rc=$?
+    run_named_tests "$filter"
     restore "$file"
-
-    if [ $rc -ne 0 ]; then
-        echo "  killed       $label  [$filter]"
-        killed=$((killed + 1))
-    else
-        echo "  survived     $label  [$filter]"
-        echo "$out" | tail -3 | sed 's/^/                 /'
-        survived=$((survived + 1))
-    fi
+    judge_named_tests "$filter" "$label"
 }
 
 # For controls whose observer is the guard script: the mutation introduces a real

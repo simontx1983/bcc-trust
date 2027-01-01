@@ -18,9 +18,12 @@ use PHPUnit\Framework\TestCase;
  *
  * Driven through ValidatorRepository::bulkUpsert() against a recording
  * $wpdb double, so these assert the statements actually sent:
- *   - a fetcher that sends `vote_account` (Solana) owns the column: a new
- *     row gets it, a stored NULL is backfilled, a changed value is written,
- *     and a null (an identity it can't trust) CLEARS a stored value;
+ *   - a new row gets the vote account a fetcher sends (Solana), unless
+ *     another row has it already;
+ *   - a stored one is never replaced, filled in or cleared by a list entry,
+ *     and an entry with another one changes nothing else in the row either,
+ *     unless the decision about it says so (`accept_vote_account`);
+ *   - the write names the identity and the vote account it was decided on;
  *   - a fetcher that doesn't send it (every other chain) never touches it;
  *   - only base58 ever reaches the SQL.
  */
@@ -111,16 +114,80 @@ final class ValidatorVoteAccountWriteTest extends TestCase
         self::assertStringEndsWith(', NULL)', self::db()->writes()[0]);
     }
 
-    public function testAStoredNullIsBackfilledOnTheNextRun(): void
+    /** @return array<string, array{string|null, mixed}> stored, sent */
+    public static function anotherVoteAccount(): array
     {
-        self::db()->existing = [self::stored('NodeA', null)];
+        return [
+            'another one'                  => [self::VOTE_A, self::VOTE_B],
+            'none for a stored one'        => [self::VOTE_A, null],
+            'no readable one'              => [self::VOTE_A, 'Vote111'],
+            'one where none is stored'     => [null, self::VOTE_A],
+        ];
+    }
 
-        $stats = self::upsert([self::incoming('NodeA', self::VOTE_A)]);
+    /** ⭐ An entry with another vote account is not this validator: nothing of it is written, the figures neither. */
+    #[DataProvider('anotherVoteAccount')]
+    public function testAnEntryWithAnotherVoteAccountChangesNothing(?string $stored, mixed $sent): void
+    {
+        self::db()->existing = [self::stored('NodeA', $stored)];
 
-        $writes = self::db()->writes();
-        self::assertSame(1, $stats['updated'], 'the first run after deploy writes the column');
-        self::assertCount(1, $writes);
-        self::assertStringContainsString("vote_account = '" . self::VOTE_A . "'", $writes[0]);
+        $stats = self::upsert([self::incoming('NodeA', $sent, 'New name')]);
+
+        self::assertSame([], self::db()->writes());
+        self::assertSame([0, 1], [$stats['updated'], $stats['unchanged']]);
+    }
+
+    #[DataProvider('anotherVoteAccount')]
+    public function testADecisionToTakeItWritesIt(?string $stored, mixed $sent): void
+    {
+        self::db()->existing = [self::stored('NodeA', $stored)];
+
+        $stats = self::upsert([self::incoming('NodeA', $sent) + ['accept_vote_account' => true]]);
+
+        $written = $sent === self::VOTE_A || $sent === self::VOTE_B ? "'{$sent}'" : 'NULL';
+        self::assertSame(1, $stats['updated']);
+        self::assertStringContainsString("vote_account = {$written},", self::db()->writes()[0]);
+        self::assertStringEndsWith(
+            "WHERE id = 7 AND operator_address = 'NodeA' AND vote_account " . ($stored === null ? 'IS NULL' : "= '{$stored}'"),
+            self::db()->writes()[0],
+            'only the row it was decided on'
+        );
+    }
+
+    /** The same goes for an ordinary refresh; other chains' rows are found by id, as before. */
+    public function testAnOrdinaryRefreshNamesTheRowItWasDecidedOn(): void
+    {
+        self::db()->existing = [self::stored('NodeA', self::VOTE_A, 'Old name')];
+        self::upsert([self::incoming('NodeA', self::VOTE_A, 'New name')]);
+        self::assertStringEndsWith("WHERE id = 7 AND operator_address = 'NodeA' AND vote_account = '" . self::VOTE_A . "'", self::db()->writes()[0]);
+
+        $GLOBALS['wpdb']     = new \BccVoteAccountFakeWpdb();
+        self::db()->existing = [self::stored('cosmosvaloper1abc', null, 'Old name')];
+        self::upsert([self::incoming('cosmosvaloper1abc', 'absent', 'New name')]);
+        self::assertStringEndsWith('WHERE id = 7', self::db()->writes()[0]);
+    }
+
+    /** A vote account another row has makes no second row for an address nobody has stored. */
+    public function testAStoredVoteAccountMakesNoSecondRow(): void
+    {
+        self::db()->existing = [self::stored('NodeA', self::VOTE_A)];
+
+        $stats = self::upsert([self::incoming('NodeB', self::VOTE_A), self::incoming('NodeC', self::VOTE_B)]);
+
+        self::assertSame(1, $stats['new']);
+        self::assertCount(1, self::db()->writes());
+        self::assertStringContainsString("'NodeC'", self::db()->writes()[0]);
+    }
+
+    /** One row can keep its stored name while the rest of the list brings theirs. */
+    public function testARowCanKeepItsStoredName(): void
+    {
+        self::db()->existing = [self::stored('NodeA', self::VOTE_A, 'Old name')];
+
+        $stats = self::upsert([['total_stake' => 250.0, 'keep_stored_name' => true] + self::incoming('NodeA', self::VOTE_A, 'New name')]);
+
+        self::assertSame(1, $stats['updated']);
+        self::assertStringNotContainsString('New name', self::db()->writes()[0]);
     }
 
     public function testTheSameVoteAccountIsNoWrite(): void
@@ -131,26 +198,6 @@ final class ValidatorVoteAccountWriteTest extends TestCase
 
         self::assertSame(1, $stats['unchanged']);
         self::assertSame([], self::db()->writes());
-    }
-
-    public function testAChangedVoteAccountIsWritten(): void
-    {
-        self::db()->existing = [self::stored('NodeA', self::VOTE_A)];
-
-        self::upsert([self::incoming('NodeA', self::VOTE_B)]);
-
-        self::assertStringContainsString("vote_account = '" . self::VOTE_B . "'", self::db()->writes()[0]);
-    }
-
-    /** Security S3: an identity the fetcher can't trust (shared, unreadable) clears a stored value. */
-    public function testANullFromSolanaClearsAStoredVoteAccount(): void
-    {
-        self::db()->existing = [self::stored('NodeA', self::VOTE_A)];
-
-        $stats = self::upsert([self::incoming('NodeA', null)]);
-
-        self::assertSame(1, $stats['updated']);
-        self::assertStringContainsString('vote_account = NULL', self::db()->writes()[0]);
     }
 
     public function testAnotherChainNeverTouchesTheColumn(): void

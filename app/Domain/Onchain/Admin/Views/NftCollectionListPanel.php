@@ -57,10 +57,12 @@ final class NftCollectionListPanel
         Run::BAD_ADDRESS     => ['bad', 'This address isn’t valid for this chain'],
         Run::OTHER_CHAIN     => ['bad', 'This address belongs to another chain'],
         Run::NOT_NFT         => ['bad', 'This isn’t an NFT collection'],
+        Run::NOT_DECLARED    => ['bad', 'This contract doesn’t say it is an NFT collection'],
         Run::UNSUPPORTED     => ['', 'This kind of NFT isn’t supported yet'],
         Run::COLLISION       => ['bad', 'Another collection is stored under almost the same address'],
         Run::NO_ANSWER       => ['warn', 'No answer. This says nothing about the collection.'],
         Run::NO_ANSWER_CHAIN => ['warn', 'No answer. Is the chain right?'],
+        Run::NO_CONTRACT     => ['warn', 'No contract found at this address'],
         Run::NOT_CHECKED     => ['', 'Not checked yet'],
         Run::SAVE_FAILED     => ['warn', 'Couldn’t save this one. Try again.'],
         Run::CHANGED         => ['warn', 'Changed since you looked. Check again.'],
@@ -184,6 +186,7 @@ final class NftCollectionListPanel
                 <th scope="col"><span class="screen-reader-text">Create</span></th>
                 <th scope="col">Picture</th>
                 <th scope="col">Name</th>
+                <th scope="col">Pieces</th>
                 <th scope="col">Chain</th>
                 <th scope="col">Contract</th>
                 <th scope="col">Result</th>
@@ -250,6 +253,7 @@ final class NftCollectionListPanel
         $state     = $line['state'];
         $twin      = $state === Run::READY && $run->hasTwinName($index);
         $name      = trim((string) ($line['seen']['name'] ?? ''));
+        $pieces    = $line['seen']['pieces'] ?? null;
         $shown     = $name !== '' ? $name : $line['typed'];
         $canTick   = $idle && ($state === Run::READY || $state === Run::NEEDS_NAME);
         $label     = $name !== '' ? $name : $line['contract'];
@@ -273,6 +277,9 @@ final class NftCollectionListPanel
                        maxlength="<?php echo (int) CollectionMetadataRules::MAX_NAME; ?>"
                        placeholder="Collection name" aria-label="<?php echo esc_attr('Collection name for ' . $line['contract']); ?>">
             <?php else: echo esc_html($shown !== '' ? $shown : '-'); endif; ?></td>
+            <td data-label="Pieces"<?php self::none($line['seen'] === null); ?>><?php
+                echo esc_html($pieces !== null ? number_format_i18n($pieces) : ($line['seen'] !== null ? 'Not known' : '-'));
+            ?></td>
             <td data-label="Chain"<?php self::none($line['chain_name'] === ''); ?>><?php echo esc_html($line['chain_name'] !== '' ? $line['chain_name'] : '-'); ?></td>
             <td data-label="Contract"><code><?php echo esc_html($line['contract']); ?></code>
                 <?php if ($lookUp !== null): ?>

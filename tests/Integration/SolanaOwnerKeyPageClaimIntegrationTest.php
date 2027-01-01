@@ -7,10 +7,12 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\REST\PagesEndpoint;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Onchain\Services\PageOwnershipAligner;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
+use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -30,6 +32,8 @@ use PHPUnit\Framework\TestCase;
  *  - An owner key the endpoints cannot settle is a 503 that changes nothing.
  *  - R5: the identity key itself, linked as a wallet, proves nothing.
  *  - A settled answer from the last minute is reused: no second read.
+ *  - The vote account must still be the one BCC stored, by its credit history,
+ *    when the chain is asked and again when the claim is written.
  *
  * Separate processes: the wire and the endpoint constant must not leak.
  */
@@ -70,13 +74,14 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
         }
         if (!function_exists('wp_remote_post')) {
             // The RPC wire: each URL is answered by the first scripted needle it contains.
-            eval('function wp_remote_post(string $url, array $args = []) { $GLOBALS["__s2_reads"][] = [$url, (string) ($args["body"] ?? "")]; foreach ($GLOBALS["__s2_wire"] as [$needle, $body]) { if (str_contains($url, $needle)) { return ["response" => ["code" => 200], "body" => $body, "headers" => []]; } } return new \WP_Error("http_request_failed", "unscripted"); }');
+            eval('function wp_remote_post(string $url, array $args = []) { $GLOBALS["__s2_reads"][] = [$url, (string) ($args["body"] ?? "")]; if ($GLOBALS["__s2_during"] !== null) { ($GLOBALS["__s2_during"])(); } foreach ($GLOBALS["__s2_wire"] as [$needle, $body]) { if (str_contains($url, $needle)) { return ["response" => ["code" => 200], "body" => $body, "headers" => []]; } } return new \WP_Error("http_request_failed", "unscripted"); }');
             eval('function wp_remote_retrieve_body($r): string { return is_array($r) ? (string) ($r["body"] ?? "") : ""; }');
             eval('function wp_remote_retrieve_response_code($r) { return is_array($r) ? (int) ($r["response"]["code"] ?? 0) : ""; }');
             eval('function wp_remote_retrieve_header($r, string $h) { return ""; }');
         }
         $GLOBALS['__s2_wire']          = [];
         $GLOBALS['__s2_reads']         = [];
+        $GLOBALS['__s2_during']        = null;
         $GLOBALS['__bcc_actions']      = [];
         $GLOBALS['__bcc_posts']        = [];
         $GLOBALS['__bcc_current_user'] = self::USER;
@@ -93,6 +98,7 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
             'moniker' => 'S2 Fixture', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
         ]);
         $this->validatorId = (int) $wpdb->insert_id;
+        $this->storedState([]);
         $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $this->validatorId]);
 
         $post              = new \WP_Post();
@@ -115,6 +121,7 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
         $wpdb->query($wpdb->prepare('DELETE FROM `' . ClaimRepository::table() . '` WHERE user_id IN (%d, %d)', self::USER, self::OTHER));
         $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE user_id IN (%d, %d)", self::USER, self::OTHER));
         $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'S2 Fixture'");
+        $wpdb->query('DELETE FROM `' . SolanaVoteRepository::table() . '`');
         $wpdb->query('DELETE FROM `' . ChainRepository::table() . "` WHERE slug = 's2-solana'");
         $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d", self::PAGE));
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
@@ -122,14 +129,34 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
         delete_option(PageOwnershipAligner::PENDING);
     }
 
-    /** Both endpoints name $withdrawer (and the stored identity) for the vote account. */
-    private static function chainSays(string $withdrawer, ?string $publicWithdrawer = null): void
+    /**
+     * The stored credit history and case of the validator: one the chain's
+     * answer goes on from, unless a test says otherwise.
+     *
+     * @param array<string, mixed> $columns
+     */
+    private function storedState(array $columns): void
     {
+        SolanaVoteRepository::save([$this->validatorId => array_replace(
+            SolanaRowDecision::EMPTY_STATE,
+            ['vote_account' => self::VOTE, 'epoch' => 899, 'credits' => 5000],
+            $columns
+        )]);
+    }
+
+    /**
+     * Both endpoints name $withdrawer (and the stored identity) for the vote account.
+     *
+     * @param list<array{0: int, 1: int, 2: int}> $credits epoch, total, total before
+     */
+    private static function chainSays(string $withdrawer, ?string $publicWithdrawer = null, array $credits = [[899, 5000, 4000], [900, 5400, 5000]]): void
+    {
+        $credits = array_map(static fn (array $e): array => ['epoch' => $e[0], 'credits' => (string) $e[1], 'previousCredits' => (string) $e[2]], $credits);
         foreach (['helius-rpc.test' => $withdrawer, 'mainnet-beta' => $publicWithdrawer ?? $withdrawer] as $needle => $w) {
             $GLOBALS['__s2_wire'][] = [$needle, (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'result' => [
                 'context' => ['slot' => 300000000],
                 'value'   => [
-                    'data'       => ['parsed' => ['info' => ['authorizedWithdrawer' => $w, 'nodePubkey' => self::NODE, 'commission' => 5], 'type' => 'vote'], 'program' => 'vote', 'space' => 3762],
+                    'data'       => ['parsed' => ['info' => ['authorizedWithdrawer' => $w, 'nodePubkey' => self::NODE, 'commission' => 5, 'epochCredits' => $credits], 'type' => 'vote'], 'program' => 'vote', 'space' => 3762],
                     'executable' => false, 'lamports' => 27074400, 'owner' => 'Vote111111111111111111111111111111111111111', 'rentEpoch' => 0,
                 ],
             ]])];
@@ -342,5 +369,66 @@ final class SolanaOwnerKeyPageClaimIntegrationTest extends TestCase
 
         self::assertSame(412, $response->get_status(), (string) json_encode($response->get_data()));
         self::assertSame([], $GLOBALS['__bcc_actions']);
+    }
+
+    // ── is it still the vote account BCC stored? ───────────────────────
+
+    private function assertClaimWaits(\WP_REST_Response $response): void
+    {
+        self::assertSame(503, $response->get_status(), (string) json_encode($response->get_data()));
+        self::assertSame('verified', $this->row(self::OTHER, 'validator', $this->validatorId)['status'] ?? null, 'the owner stands');
+        self::assertNull($this->row(self::USER, 'validator', $this->validatorId));
+        self::assertSame([], self::logActions());
+    }
+
+    /** ⭐ The credit history is not the stored one: nothing is taken over. */
+    public function testAnAccountWithAnotherHistoryTakesNothingOver(): void
+    {
+        $this->nodeKeyOwner(self::OTHER);
+        $this->linkWallet(self::USER, self::OWNER);
+        self::chainSays(self::OWNER, credits: [[900, 300, 0]]);
+
+        $this->assertClaimWaits($this->claim());
+        self::assertCount(2, $GLOBALS['__s2_reads']);
+    }
+
+    public function testWithNoStoredHistoryTheClaimWaits(): void
+    {
+        $this->storedState(['vote_account' => null, 'epoch' => null, 'credits' => null]);
+        $this->nodeKeyOwner(self::OTHER);
+        $this->linkWallet(self::USER, self::OWNER);
+        self::chainSays(self::OWNER);
+
+        $this->assertClaimWaits($this->claim());
+        self::assertSame([], $GLOBALS['__s2_reads']);
+    }
+
+    /** @return array<string, array{string}> what changes after the chain was asked and before the claim is written */
+    public static function changesMeanwhile(): array
+    {
+        return [
+            'a hold is opened'      => ['hold'],
+            'another vote account'  => ['vote_account'],
+            'another identity'      => ['operator_address'],
+        ];
+    }
+
+    /** ⭐ What was proven is looked at again in the transaction that writes the claim. */
+    #[DataProvider('changesMeanwhile')]
+    public function testAChangeBetweenTheProofAndTheClaimStopsIt(string $what): void
+    {
+        $this->nodeKeyOwner(self::OTHER);
+        $this->linkWallet(self::USER, self::OWNER);
+        self::chainSays(self::OWNER);
+        $GLOBALS['__s2_during'] = function () use ($what): void {
+            if ($what === 'hold') {
+                $this->storedState(['case_kind' => 'history', 'case_state' => 'suspected']);
+
+                return;
+            }
+            $GLOBALS['wpdb']->update($GLOBALS['wpdb']->prefix . 'bcc_onchain_validators', [$what => self::ELSE], ['id' => $this->validatorId]);
+        };
+
+        $this->assertClaimWaits($this->claim());
     }
 }
