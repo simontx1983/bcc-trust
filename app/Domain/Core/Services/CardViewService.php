@@ -1546,6 +1546,8 @@ final class CardViewService
      * The `post_name` this `:id` names, or null when it names nothing we are
      * willing to look up.
      *
+     * Also settles the slug of `/groups/:slug` and `/halls/:slug`.
+     *
      * Applies to the SLUG branch only. The numeric-post_id branch above and
      * the bcc_handle branch ({@see self::resolveHandle}) are untouched.
      *
@@ -1610,7 +1612,7 @@ final class CardViewService
      * survive production's query string today, so nothing that works is lost;
      * the mechanism was not pinned down from outside and is not asserted here.
      */
-    private static function canonicalSlugFor(string $id): ?string
+    public static function canonicalSlugFor(string $id): ?string
     {
         // Cheapness only. The bound that matters is on the CANDIDATE below, not
         // on the URL spelling: the frontend escapes every `%` as `%25`, so a
@@ -1626,7 +1628,7 @@ final class CardViewService
         // The charset floor. Repeats CardsEndpoint::ID_PATTERN because `id` is
         // ALSO reachable through the query string, which outranks the URL
         // segment, so the route pattern cannot be the only check.
-        if (preg_match('/\A[A-Za-z0-9%][A-Za-z0-9_%-]*\z/D', $id) !== 1) {
+        if (preg_match('/\A[A-Za-z0-9%_][A-Za-z0-9_%-]*\z/D', $id) !== 1) {
             return null;
         }
 

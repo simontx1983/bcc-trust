@@ -128,9 +128,19 @@ namespace BCC\Trust\Core {
             };
         }
 
+        /** The one read of `GET /groups/:slug` (CommunityAddressTest). */
         public function groupsService(): object
         {
-            return $GLOBALS['__bcc_halls_cache']['groups'];
+            return $GLOBALS['__bcc_halls_cache']['groups'] ?? new class {
+                /** @return array<string, mixed> */
+                public function getGroup(int $viewerId, string $slug): array
+                {
+                    $GLOBALS['__bcc_halls_cache']['calls'][] = $viewerId;
+                    $GLOBALS['__bcc_halls_cache']['slugs'][] = $slug;
+
+                    return ['slug' => $slug];
+                }
+            };
         }
 
         public function groupContextResolver(): object
@@ -176,7 +186,7 @@ namespace BCC\Trust\Core {
                     $GLOBALS['__bcc_halls_cache']['calls'][] = $viewerId;
                     $GLOBALS['__bcc_halls_cache']['slugs'][] = $slug;
 
-                    if ($slug !== 'cosmos-hall') {
+                    if ($slug !== 'cosmos-hall' && !isset($GLOBALS['__bcc_community_routes'])) {
                         return null;
                     }
 

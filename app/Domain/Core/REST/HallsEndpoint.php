@@ -27,7 +27,9 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\BoundedIntParam;
 use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
@@ -44,9 +46,6 @@ final class HallsEndpoint
     private const ROUTE_PATH        = '/halls';
     private const DEFAULT_PAGE_SIZE = 20;
     private const MAX_PAGE_SIZE     = 50;
-
-    /** Slug pattern — same as PeepSo's post_name conventions. Bounded. */
-    private const SLUG_PATTERN = '[a-z0-9][a-z0-9-]{0,99}';
 
     /**
      * GET /halls `kind`: the Hall kinds bcc-core's Hall-kind filter takes
@@ -117,7 +116,7 @@ final class HallsEndpoint
 
         register_rest_route(
             self::ROUTE_NAMESPACE,
-            '/halls/(?P<slug>' . self::SLUG_PATTERN . ')',
+            '/halls/(?P<slug>' . CardsEndpoint::ID_PATTERN . ')',
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [$instance, 'showBySlug'],
@@ -126,7 +125,8 @@ final class HallsEndpoint
                     'slug' => [
                         'required'          => true,
                         'type'              => 'string',
-                        'sanitize_callback' => 'sanitize_text_field',
+                        // Keeps the percent octets, as on /cards/:type/:id.
+                        'sanitize_callback' => [BoundedIntParam::class, 'keepScalar'],
                     ],
                 ],
             ]
@@ -285,8 +285,9 @@ final class HallsEndpoint
         }
 
         $viewerId = get_current_user_id();
+        $stored   = CardViewService::canonicalSlugFor($slug);
         try {
-            $payload = Plugin::instance()->hallsService()->getHall($viewerId, $slug);
+            $payload = $stored === null ? null : Plugin::instance()->hallsService()->getHall($viewerId, $stored);
         } catch (RepositoryReadFailure) {
             return FeedUnavailable::response('This Hall is temporarily unavailable. Please try again.');
         }
