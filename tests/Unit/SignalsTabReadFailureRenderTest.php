@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\SignalsRenderWorld;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -34,18 +35,18 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class SignalsTabReadFailureRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
+    protected function setUp(): void
     {
+        // Not in setUpBeforeClass(): PHPUnit runs that in the parent process too,
+        // and the stand-in Plugin then stays there for every later test.
         require_once __DIR__ . '/../Stubs/signals-tab-render-stubs.php';
         $tabs = __DIR__ . '/../../includes/admin/tabs/';
         require_once $tabs . 'tab-fraud.php';
         require_once $tabs . 'tab-devices.php';
         require_once $tabs . 'tab-rings.php';
         require_once $tabs . 'tab-ml.php';
-    }
+        require_once __DIR__ . '/../../includes/admin/moderation-device.php';
 
-    protected function setUp(): void
-    {
         SignalsRenderWorld::reset();
     }
 
@@ -55,11 +56,11 @@ final class SignalsTabReadFailureRenderTest extends TestCase
      * test RISKY, and the leaked buffer swallows the next test's output —
      * turning one real error into a cascade that hides its own cause.
      */
-    private function render(string $fn): string
+    private function render(string $fn, string ...$args): string
     {
         ob_start();
         try {
-            $fn();
+            $fn(...$args);
         } finally {
             $html = (string) ob_get_clean();
         }
@@ -251,5 +252,43 @@ final class SignalsTabReadFailureRenderTest extends TestCase
         self::assertStringNotContainsString('could not be read', $this->render('bcc_trust_render_devices_tab'));
         self::assertStringNotContainsString('could not be read', $this->render('bcc_trust_render_ml_tab'));
         self::assertStringNotContainsString('No ring-detection snapshot yet', $this->render('bcc_trust_render_rings_tab'));
+    }
+
+    // ── The device screens hold a hash, not an address
+    // ═══════════════════════════════════════════════════════════════════
+
+    /** @return array<string, list<string>> */
+    public static function deviceScreens(): array
+    {
+        return [
+            'the Devices tab'          => ['bcc_trust_render_devices_tab'],
+            'the device investigation' => ['bcc_trust_render_fingerprint_moderation', 'sig-fp-0001'],
+        ];
+    }
+
+    #[DataProvider('deviceScreens')]
+    public function testADeviceScreenShowsNoAddress(string $screen, string ...$args): void
+    {
+        $stored = SignalsRenderWorld::$devices['devices'][0]->ip_address;
+        self::assertNotFalse(inet_ntop($stored), 'precondition: 16 characters could be read as an address');
+
+        $html = $this->render($screen, ...$args);
+
+        self::assertStringContainsString('Signals Fixture', $html);
+        self::assertSame(1, preg_match_all('/>\s*hidden\s*</', $html));
+        self::assertStringNotContainsString((string) inet_ntop($stored), $html);
+        self::assertStringNotContainsString('&amp;ip=', $html, 'no link that searches for an address nobody stored');
+        self::assertStringNotContainsString($stored, $html, 'the hash is no use to anybody either');
+    }
+
+    #[DataProvider('deviceScreens')]
+    public function testADeviceWithoutAStoredHashShowsADash(string $screen, string ...$args): void
+    {
+        SignalsRenderWorld::$devices['devices'][0]->ip_address = null;
+
+        $html = $this->render($screen, ...$args);
+
+        self::assertSame(0, preg_match_all('/>\s*hidden\s*</', $html));
+        self::assertSame(1, preg_match_all('/>\s*—\s*</', $html));
     }
 }

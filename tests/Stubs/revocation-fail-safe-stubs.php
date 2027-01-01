@@ -127,6 +127,8 @@ namespace {
             public static array $identities = [];
             /** @var array<int, list<object>> groupId => ordered member rows {user_id, role} */
             public static array $members = [];
+            /** @var array<int, true>|null groups that are not published; null = the read fails */
+            public static ?array $notPublished = [];
             /** @var list<string> "groupId:userId" removals, in order */
             public static array $leaves = [];
             /** @var list<string> "groupId:userId" joins */
@@ -190,6 +192,7 @@ namespace {
                 self::$maxRequestsPerRead = 1;
                 self::$fetcherCalls = [];
                 self::$gateConfigs = self::$identities = self::$members = [];
+                self::$notPublished = [];
                 self::$leaves = self::$joins = self::$audit = [];
                 $GLOBALS['__bcc_sched'] = [];
             }
@@ -598,6 +601,28 @@ namespace BCC\Core\Repositories {
                 return [];
             }
 
+            /**
+             * The join gate's status read: published groups only, null when
+             * it cannot be read.
+             *
+             * @param list<int> $groupIds
+             * @return array<int, array{id: int, slug: string, title: string}>|null
+             */
+            public static function findPublishedIdentitiesOrUnknown(array $groupIds): ?array
+            {
+                if (\BccRevokeWorld::$notPublished === null) {
+                    return null;
+                }
+                $out = [];
+                foreach ($groupIds as $gid) {
+                    if (!isset(\BccRevokeWorld::$notPublished[$gid])) {
+                        $out[$gid] = ['id' => $gid, 'slug' => "group-{$gid}", 'title' => "Group {$gid}"];
+                    }
+                }
+
+                return $out;
+            }
+
             /** F-271: the join gate's ban check. Banned rows carry role 'banned'. */
             public static function getMembershipStatus(int $userId, int $groupId): ?string
             {
@@ -712,6 +737,12 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(ChainRepository::class, false)) {
         final class ChainRepository
         {
+            /** For a test that runs the REAL CollectionRepository, which joins this table. */
+            public static function table(): string
+            {
+                return 'wp_bcc_chains';
+            }
+
             /** Mirrors production: ACTIVE chains only; a failed read looks like "none". */
             public static function getBySlug(string $slug): ?object
             {
@@ -784,6 +815,8 @@ namespace BCC\Trust\Onchain\Repositories {
     if (!class_exists(NftHoldingsRepository::class, false)) {
         final class NftHoldingsRepository
         {
+            public const MAX_BALANCE = 4294967295;
+
             /**
              * @param list<int> $walletLinkIds
              * @return array<int, int>

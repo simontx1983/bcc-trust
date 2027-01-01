@@ -69,6 +69,9 @@ final class PostsService
     /** Default + fallback per-post visibility. */
     private const VISIBILITY_DEFAULT = 'members_only';
 
+    /** The states in which an article is its author's to load and edit. In any other it answers like a missing id. */
+    public const BLOG_EDITABLE_STATUSES = ['draft', 'publish'];
+
     /**
      * Sidecar meta holding a DRAFT blog's intended group, and the
      * visibility to attach it with.
@@ -872,6 +875,12 @@ final class PostsService
             return ['error' => 'bcc_forbidden', 'message' => 'You can only delete your own posts.'];
         }
 
+        // Already in the trash: deleted before, so there is nothing left to
+        // delete. wp_trash_post() would answer false, which reads as a failure.
+        if ((string) ($activity->act_status ?? '') === 'trash') {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+
         $postId  = (int) $activity->act_external_id;
         // ⚠⚠ F-361 — PINNED, AND A TRASH IS NOT EXEMPT. `wp_trash_post()`
         // calls `wp_update_post()` in its own body, which calls
@@ -1094,13 +1103,13 @@ final class PostsService
 
         // ── Title: optional in PR-A (frontend enforces required) ─────
         //
-        // Coded first, so sanitize_text_field keeps a "<" and only takes out
+        // Coded first, so sanitize_text_field keeps "<" and "%" and only takes out
         // line breaks and broken characters. We accept null
         // (legacy 3-arg callers) but also '' (empty REST string) —
         // both collapse to "no title" so the WP post gets post_title=''.
         $titleSanitized = '';
         if (is_string($title) && trim($title) !== '') {
-            $titleSanitized = sanitize_text_field(PlainTextFields::textToStore($title));
+            $titleSanitized = sanitize_text_field(PlainTextFields::titleToStore($title));
             if (mb_strlen(PlainTextFields::textFromStored($titleSanitized)) > self::BLOG_TITLE_MAX_LENGTH) {
                 return [
                     'error'   => 'bcc_invalid_request',
@@ -1479,6 +1488,13 @@ final class PostsService
             return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
         }
 
+        // A deleted article stays deleted: one in the trash, or in any other
+        // state this route doesn't set, answers like a missing id (same as
+        // getBlogForEdit).
+        if (!in_array($post->post_status, self::BLOG_EDITABLE_STATUSES, true)) {
+            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
+        }
+
         // Defense-in-depth: confirm the post is actually a blog (not a
         // status / review / pull-batch). post_type is PeepSo's canonical
         // `peepso-post` (status posts AND blog posts share this CPT —
@@ -1624,7 +1640,7 @@ final class PostsService
             if ($trimmed === '') {
                 $titleAction = 'clear';
             } else {
-                $titleSanitized = sanitize_text_field(PlainTextFields::textToStore($title));
+                $titleSanitized = sanitize_text_field(PlainTextFields::titleToStore($title));
                 if (mb_strlen(PlainTextFields::textFromStored($titleSanitized)) > self::BLOG_TITLE_MAX_LENGTH) {
                     return [
                         'error'   => 'bcc_invalid_request',

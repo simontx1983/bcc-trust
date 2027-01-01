@@ -7,6 +7,7 @@ namespace BCC\Trust\Onchain\Services;
 use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Trust\Onchain\Support\HeliusEndpoint;
 use BCC\Trust\Onchain\Support\SolanaEndpoints;
+use BCC\Trust\Onchain\Support\VoteCreditHistory;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -36,6 +37,12 @@ if (!defined('ABSPATH')) {
  * refuses, and nothing is decided against the member: a failed read, a
  * disagreement, or an endpoint answering something else is `unavailable`
  * or `disagreement`, which a claim treats as "not now".
+ *
+ * ── THE CREDIT HISTORY ──────────────────────────────────────────────────
+ * Each endpoint's `epochCredits` is handed over as its own answer
+ * (`histories`, one per endpoint, as VoteCreditHistory reads them; null when
+ * unreadable). They are never compared with each other: the running epoch
+ * changes between two reads. The caller compares each with what is stored.
  *
  * ── BOUNDED, AND OFF THE CHAIN-WIDE BREAKER ─────────────────────────────
  * Both reads share ONE deadline ({@see DEADLINE} seconds from the call), so
@@ -70,7 +77,7 @@ final class SolanaVoteAuthorityFetcher
      * endpoints agree and the node key is $identity. Pass the STORED vote
      * account and identity, never a request value.
      *
-     * @return array{ok: true, withdrawer: string, node: string}|array{ok: false, reason: 'invalid_input'|'unconfigured'|'unavailable'|'disagreement'|'not_a_vote_account'|'identity_mismatch'}
+     * @return array{ok: true, withdrawer: string, node: string, histories: list<list<array{0: int, 1: int, 2: int}>|null>}|array{ok: false, reason: 'invalid_input'|'unconfigured'|'unavailable'|'disagreement'|'not_a_vote_account'|'identity_mismatch'}
      */
     public static function fetch(string $voteAccount, string $identity): array
     {
@@ -88,7 +95,7 @@ final class SolanaVoteAuthorityFetcher
      * production code calls fetch().
      *
      * @param array<string, string> $endpoints exactly two, on different hosts
-     * @return array{ok: true, withdrawer: string, node: string}|array{ok: false, reason: 'invalid_input'|'unconfigured'|'unavailable'|'disagreement'|'not_a_vote_account'|'identity_mismatch'}
+     * @return array{ok: true, withdrawer: string, node: string, histories: list<list<array{0: int, 1: int, 2: int}>|null>}|array{ok: false, reason: 'invalid_input'|'unconfigured'|'unavailable'|'disagreement'|'not_a_vote_account'|'identity_mismatch'}
      */
     public static function fetchFrom(array $endpoints, string $voteAccount, string $identity, int $deadlineAt): array
     {
@@ -99,11 +106,16 @@ final class SolanaVoteAuthorityFetcher
             return ['ok' => false, 'reason' => 'unconfigured'];
         }
 
-        $answers = [];
+        $answers   = [];
+        $histories = [];
         foreach ($endpoints as $name => $url) {
             $answer = self::read($name, $url, $voteAccount, $deadlineAt);
             if ($answer === null) {
                 return ['ok' => false, 'reason' => 'unavailable'];
+            }
+            if ($answer !== 'absent') {
+                $histories[] = $answer['history'];
+                unset($answer['history']);
             }
             $answers[$name] = $answer;
         }
@@ -122,7 +134,7 @@ final class SolanaVoteAuthorityFetcher
             return ['ok' => false, 'reason' => 'identity_mismatch'];
         }
 
-        return ['ok' => true, 'withdrawer' => $first['withdrawer'], 'node' => $first['node']];
+        return ['ok' => true, 'withdrawer' => $first['withdrawer'], 'node' => $first['node'], 'histories' => $histories];
     }
 
     /**
@@ -167,7 +179,7 @@ final class SolanaVoteAuthorityFetcher
      * answer (a transport or RPC error, or an account that is not a vote
      * account as this class reads one).
      *
-     * @return array{withdrawer: string, node: string}|'absent'|null
+     * @return array{withdrawer: string, node: string, history: list<array{0: int, 1: int, 2: int}>|null}|'absent'|null
      */
     private static function read(string $name, string $url, string $voteAccount, int $deadlineAt): array|string|null
     {
@@ -209,10 +221,10 @@ final class SolanaVoteAuthorityFetcher
     }
 
     /**
-     * The withdrawer and node key of a parsed vote account, or null when
-     * $value is not one.
+     * The withdrawer, node key and credit history of a parsed vote account,
+     * or null when $value is not one.
      *
-     * @return array{withdrawer: string, node: string}|null
+     * @return array{withdrawer: string, node: string, history: list<array{0: int, 1: int, 2: int}>|null}|null
      */
     private static function voteAccount(mixed $value, string $name): ?array
     {
@@ -236,7 +248,11 @@ final class SolanaVoteAuthorityFetcher
             return null;
         }
 
-        return ['withdrawer' => $withdrawer, 'node' => $node];
+        return [
+            'withdrawer' => $withdrawer,
+            'node'       => $node,
+            'history'    => VoteCreditHistory::from($info['epochCredits'] ?? null)->entries(),
+        ];
     }
 
     /** @param list<string> $endpoints endpoint NAMES, never URLs */

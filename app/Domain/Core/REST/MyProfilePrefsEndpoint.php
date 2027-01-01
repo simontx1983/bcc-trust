@@ -30,7 +30,7 @@
  *   - profile_visibility     → `peepso_users.usr_profile_acc` column (custom
  *                               PeepSo table). Read via
  *                               `PeepSoUser::get_profile_accessibility()`,
- *                               write via `update_peepso_user(['usr_profile_acc'])`.
+ *                               write via `UserSyncRepository::writeProfileAccess()`.
  *                               This is the column PeepSo's own user-search
  *                               joins against, so writing through here keeps
  *                               search and feed gating coherent.
@@ -65,12 +65,14 @@
  *                               the legacy opt-out until the F-257 fold is
  *                               done; see PrivacySettings::flag().
  *   - default_post_audience  → `peepso_last_used_post_privacy` user_meta, int
- *                               10/20/40 matching PeepSo::ACCESS_*. Read by
- *                               PeepSo's posting UI to default the audience
- *                               picker on new wall posts. Note that PeepSo
- *                               itself overwrites this on every post — this
- *                               setting lets the user manually nudge the
- *                               default forward.
+ *                               10/20/30/40 matching PeepSo::ACCESS_*. The
+ *                               level of the member's own text, photo and GIF
+ *                               posts on their profile. Only the member
+ *                               changes it: posting does not. READ through the
+ *                               reader those posts use, bcc-core's
+ *                               DefaultPostAudience, so the form shows the
+ *                               level the next post gets. Never chosen = the
+ *                               profile's level.
  *   - show_groups_on_profile → `bcc_show_groups_on_profile` user_meta,
  *                             "1"/"0". ⚠ ABSENT MEANS ON (F-270): the
  *                             default preserves today's behaviour, so an
@@ -145,7 +147,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Feed\PostVisibilityLevel;
+use BCC\Core\PeepSo\DefaultPostAudience;
+use BCC\Trust\Core\Repositories\UserSyncRepository;
 use BCC\Trust\Core\Repositories\DbWriteCheck;
+use BCC\Trust\Core\Security\SuspendedWriteGate;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -498,6 +504,14 @@ final class MyProfilePrefsEndpoint
         if ($mentorOptIn !== null && $mentorValue === null) {
             return self::notABoolean('mentor_opt_in');
         }
+        // The other settings here say who sees the member, and stay open while
+        // the account is suspended. Offering help as a mentor does not.
+        if ($mentorValue !== null) {
+            $refusal = SuspendedWriteGate::refusalFor($userId);
+            if ($refusal !== null) {
+                return $refusal;
+            }
+        }
 
         if ($profileAcc === null
             && $meta === []
@@ -529,19 +543,14 @@ final class MyProfilePrefsEndpoint
         // is unchanged. The first failed write stops the sequence and the
         // request answers 500 with `data.saved`, the fields that DID persist,
         // so the client never reports "saved" for a partial write.
+        // `profile_visibility` has a repository write of its own, which says
+        // itself whether the database took it.
         /** @var list<string> $saved request field names already persisted */
         $saved = [];
 
         if ($profileAcc !== null) {
-            $err       = null;
             $accBefore = null;
-            $ok        = self::checkedWrite(static function () use ($userId, $profileAcc, &$err, &$accBefore): void {
-                $err = self::writeProfileAccessibility($userId, $profileAcc, $accBefore);
-            });
-            if ($err instanceof WP_REST_Response) {
-                return $err;
-            }
-            if (!$ok) {
+            if (!self::writeProfileAccessibility($userId, $profileAcc, $accBefore)) {
                 return self::writeFailed($userId, 'profile_visibility', $saved);
             }
             $saved[] = 'profile_visibility';
@@ -735,14 +744,10 @@ final class MyProfilePrefsEndpoint
             // wrote 20 back and loosened friends to members. 30 now has a
             // token, so the round trip preserves it.
             //
-            // ⚠ The 'members' fallback below is for a value with NO token
-            // at all — an unparseable or out-of-range meta value, which
-            // this column can hold since PeepSo does not validate it. It
-            // is no longer reachable for 30.
             'default_post_audience' => self::tokenForAcc(
-                self::readLastUsedPostPrivacy($userId),
+                self::nextPostLevel($userId),
                 self::POST_AUDIENCE_TOKENS,
-                'members' // PeepSo's safest default for posts
+                'private' // unreachable: every level has a token
             ),
             'show_groups_on_profile'        => $flags['show_groups_on_profile'],
             'show_about_on_profile'         => $flags['show_about_on_profile'],
@@ -763,17 +768,21 @@ final class MyProfilePrefsEndpoint
     }
 
     /**
-     * Read peepso_last_used_post_privacy as int. Returns 0 when unset
-     * (no prior post) — readAll() then falls through to the "members"
-     * fallback in tokenForAcc().
+     * The level this member's next text, photo or GIF post on their own
+     * profile gets, from the reader the post writers use.
+     *
+     * ⚠ A setting that could not be read shows as "only me". Nothing is
+     * posted at that moment either: the writers refuse.
      */
-    private static function readLastUsedPostPrivacy(int $userId): int
+    private static function nextPostLevel(int $userId): int
     {
-        $raw = get_user_meta($userId, 'peepso_last_used_post_privacy', true);
-        if (!is_numeric($raw)) {
-            return 0;
+        $extra = DefaultPostAudience::extraFor($userId, 0);
+        if ($extra === null) {
+            return PostVisibilityLevel::ONLY_ME;
         }
-        return (int) $raw;
+
+        // No level of its own = never chosen, and PeepSo uses the profile's.
+        return PostVisibilityLevel::rung($extra['act_access'] ?? self::readProfileAccessibility($userId));
     }
 
     private static function readProfileAccessibility(int $userId): int
@@ -865,19 +874,24 @@ final class MyProfilePrefsEndpoint
         );
     }
 
-    /** @param int|null $before set to the stored level before this write */
-    private static function writeProfileAccessibility(int $userId, int $accInt, ?int &$before = null): ?WP_REST_Response
+    /**
+     * Phase 1 has checked that PeepSo is there.
+     *
+     * @param int|null $before set to the stored level before this write
+     * @return bool whether it was saved
+     */
+    private static function writeProfileAccessibility(int $userId, int $accInt, ?int &$before = null): bool
     {
-        if (!class_exists('\\PeepSoUser')) {
-            return self::peepsoUnavailable();
+        $user   = \PeepSoUser::get_instance($userId);
+        $before = isset($user->peepso_user['usr_profile_acc']) ? (int) $user->peepso_user['usr_profile_acc'] : null;
+        if (!UserSyncRepository::writeProfileAccess($userId, $accInt)) {
+            return false;
         }
-        $user = \PeepSoUser::get_instance($userId);
-        $row = $user->get_peepso_user();
-        $before = isset($row['usr_profile_acc']) ? (int) $row['usr_profile_acc'] : null;
-        $row['usr_profile_acc'] = $accInt;
-        $user->update_peepso_user($row);
+        // PeepSo keeps this object for the rest of the request, and the answer
+        // to this one reads the level from it.
+        $user->peepso_user['usr_profile_acc'] = $accInt;
 
-        return null;
+        return true;
     }
 
     /**

@@ -77,10 +77,11 @@ namespace BCC\Trust\Core\Tests\Unit {
                 'weight_at_time'   => '1.50',
                 'created_at'       => '2026-11-01 00:00:00',
                 'reaffirmed_at'    => null,
+                'giver_joined_at'  => '2026-10-01 00:00:00',
             ]]];
 
             self::assertEquals(
-                [(object) ['attestor_user_id' => 5, 'weight_at_time' => 1.5, 'created_at' => '2026-11-01 00:00:00', 'reaffirmed_at' => null]],
+                [(object) ['attestor_user_id' => 5, 'weight_at_time' => 1.5, 'created_at' => '2026-11-01 00:00:00', 'reaffirmed_at' => null, 'giver_joined_at' => '2026-10-01 00:00:00']],
                 self::repo()->listActiveForSynthesis('validator_card', 2015)
             );
         }
@@ -192,6 +193,10 @@ namespace BCC\Trust\Core\Tests\Unit {
     final class AttestationSynthesisFakeWpdb
     {
         public string $prefix = 'wp_';
+
+        public string $users = 'wp_users';
+
+        public string $usermeta = 'wp_usermeta';
 
         public string $last_error = '';
 

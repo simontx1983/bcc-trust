@@ -21,6 +21,8 @@ declare(strict_types=1);
  *                       admin can review a week's decisions first;
  *   enforce           — ClaimService::revokeClaim(), then a bell to the
  *                       claimant.
+ *   ⚠ Stays on `report` while there are Solana claims, until this check
+ *   knows a validator's former identity addresses.
  *
  * What counts as "gone":
  *   validator  — the validator row is gone, or the claim's wallet is no
@@ -58,6 +60,7 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Support\ProviderRequestBudget;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\ValueObjects\EligibilityVerdict;
 
 if (!defined('ABSPATH')) {
@@ -453,7 +456,10 @@ class ClaimReverifySweepService
         try {
             if ($this->revoke((int) $row->id, $reason)) {
                 $stats['revoked']++;
-                $this->notify((int) $row->user_id, (int) $row->id, (string) ($row->entity_name ?? ''), $reason);
+                $name = $row->entity_type === 'validator'
+                    ? ValidatorDisplayName::shown($row->entity_name, (string) $row->operator_address)
+                    : (string) $row->entity_name;
+                $this->notify((int) $row->user_id, (int) $row->id, $name, $reason);
             } else {
                 $stats['already_revoked']++;
             }

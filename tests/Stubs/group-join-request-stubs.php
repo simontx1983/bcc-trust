@@ -95,6 +95,11 @@ namespace BCC\Core\Permissions {
     if (!class_exists(Permissions::class, false)) {
         class Permissions
         {
+            public static function is_admin(): bool
+            {
+                return in_array($GLOBALS['__bcc_fv_viewer'] ?? 0, $GLOBALS['__bcc_gjr']['site_admins'] ?? [], true);
+            }
+
             public static function is_not_suspended(?int $user_id = null, bool $allowAdminBypass = true): bool
             {
                 $GLOBALS['__bcc_gjr']['bypass_args'][] = $allowAdminBypass;
@@ -269,11 +274,15 @@ namespace BCC\Core\Repositories {
                 return $out;
             }
 
-            /** @return list<object> owners/managers etc. of the group, from memberships */
-            public static function listGroupMembers(int $groupId, int $offset, int $limit): array
+            /** @return list<object>|null owners/managers etc. of the group, from memberships */
+            public static function listGroupMembersOrUnknown(int $groupId, int $offset, int $limit): ?array
             {
+                $GLOBALS['__bcc_gjr']['roster_reads'][] = [$groupId, $offset, $limit];
                 if (!empty($GLOBALS['__bcc_gjr']['roster_fails'])) {
-                    return []; // the real read answers [] when it fails
+                    return null;
+                }
+                if (!empty($GLOBALS['__bcc_gjr']['roster_empty'])) {
+                    return []; // read, but without the owner the other read names
                 }
                 $out = [];
                 foreach ($GLOBALS['__bcc_gjr']['memberships'] ?? [] as $userId => $groups) {

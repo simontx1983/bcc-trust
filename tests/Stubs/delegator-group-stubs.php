@@ -62,9 +62,20 @@ namespace {
         function do_action(string $hook, ...$args): void
         {
             $GLOBALS['__bcc_actions'][] = [$hook, ...$args];
+            $GLOBALS['__bcc_running'][] = $hook;
             foreach ($GLOBALS['__bcc_hooks'][$hook] ?? [] as [$callback, $acceptedArgs]) {
                 $callback(...array_slice($args, 0, $acceptedArgs));
             }
+            array_pop($GLOBALS['__bcc_running']); // not in a finally: WordPress has none either
+        }
+    }
+
+    if (!function_exists('current_action')) {
+        function current_action(): string|false
+        {
+            $running = $GLOBALS['__bcc_running'] ?? [];
+
+            return end($running);
         }
     }
 
@@ -177,24 +188,26 @@ namespace {
             {
             }
 
-            public function member_join(): void
+            public function member_join(): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->insert($wpdb->prefix . 'peepso_group_members', [
+
+                return $wpdb->insert($wpdb->prefix . 'peepso_group_members', [
                     'gm_group_id'    => $this->groupId,
                     'gm_user_id'     => $this->userId,
                     'gm_user_status' => 'member',
-                ]);
+                ]) !== false;
             }
 
-            public function member_leave(): void
+            public function member_leave(): bool
             {
                 $wpdb = $GLOBALS['wpdb'];
-                $wpdb->query($wpdb->prepare(
+
+                return $wpdb->query($wpdb->prepare(
                     "DELETE FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id = %d AND gm_user_id = %d",
                     $this->groupId,
                     $this->userId
-                ));
+                )) !== false;
             }
         }
     }
@@ -206,8 +219,14 @@ namespace {
             {
             }
 
-            public function update_members_count(): void
+            public function update_members_count(): int
             {
+                $wpdb = $GLOBALS['wpdb'];
+
+                return (int) $wpdb->get_var($wpdb->prepare(
+                    "SELECT COUNT(*) FROM `{$wpdb->prefix}peepso_group_members` WHERE gm_group_id = %d AND gm_user_status LIKE 'member%%'",
+                    $this->groupId
+                ));
             }
         }
     }

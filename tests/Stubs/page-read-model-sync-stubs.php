@@ -8,12 +8,13 @@
  *   - `get_post()`      — the ghost-row guard (is this still a published
  *                         `peepso-page`?) and the owner resolver's final
  *                         fallback (`post_author`).
- *   - `get_user_meta()` — the owner's PeepSo follower count.
+ *   - `get_user_meta()` — nothing reads it on this path any more; it stays so
+ *                         that a read of the old follower key would show.
  *
  * `get_post()` reads the REAL `wp_posts` row, so "published peepso-page" is a
- * fact about MySQL, not about a fixture array. The bootstrap's shared
- * `wp_posts` table carries no `post_author` column, so authorship — which only
- * the resolver's last fallback consults — comes from a test-controlled map.
+ * fact about MySQL, not about a fixture array. The author the owner resolver's
+ * last fallback consults comes from a test-controlled map; the watcher count
+ * reads the real `post_author` column.
  *
  * Guarded by `function_exists` and loaded only by the test that needs them, so
  * no other integration test inherits a shim it never asked for.

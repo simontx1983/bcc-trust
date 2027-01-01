@@ -214,10 +214,6 @@ final class UniformVotingIsObservationalTest extends TestCase
         self::assertSame(30, FraudDetector::analyzeFraud(7)['score'], 'rapid_voting');
 
         W::reset();
-        W::$voteChanges = 6;
-        self::assertSame(15, FraudDetector::analyzeFraud(7)['score'], 'vote_changing');
-
-        W::reset();
         W::$lastIpBinary = inet_pton('8.8.8.8');
         W::$distinctUsersForIp = 6;
         self::assertSame(25, FraudDetector::analyzeFraud(7)['score'], 'multi_account');

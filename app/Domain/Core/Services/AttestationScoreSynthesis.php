@@ -6,6 +6,7 @@ use BCC\Trust\Core\Repositories\AttestationRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\ScoreRepository;
+use BCC\Trust\Core\Services\Vote\VoteWeightCalculator;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -22,8 +23,10 @@ if (!defined('ABSPATH')) {
  *
  * Per-row weight is the immutable cast-time `weight_at_time` (already baking in
  * wallet-age × reciprocity × cohort-overlap — NOT re-applied here, that would
- * double-penalise). Synthesis applies, in order: time decay (DecayResolver, the
- * locked curve) → the §J.4 40% Elite-tier source cap → the 1.3× signal-source
+ * double-penalise). Synthesis applies, in order: growth with the giver's account
+ * (the reviews' own curve, {@see VoteWeightCalculator::maturity()}, worked out
+ * again at every recompute, so a vouch gains value while the account ages; the
+ * stored weight stays as it is) → time decay (DecayResolver, the locked curve) → the §J.4 40% Elite-tier source cap → the 1.3× signal-source
  * diversity multiplier → the new-entity velocity cap (entity cards only) → the
  * hard ceiling. Every tuning value is filterable (see includes/config/attestation.php).
  *
@@ -36,7 +39,8 @@ final class AttestationScoreSynthesis
         private readonly AttestationRepository $attestationRepo,
         private readonly ReputationRepository $reputationRepo,
         private readonly ScoreRepository $scoreRepo,
-        private readonly MemberSelfPageService $selfPageService
+        private readonly MemberSelfPageService $selfPageService,
+        private readonly VoteWeightCalculator $weights
     ) {
     }
 
@@ -46,7 +50,8 @@ final class AttestationScoreSynthesis
      * resolved through the locked target_id invariant: a `user_profile` target
      * carries a RAW user id whose score row is its self-page (selfPageId), and
      * the row is ensured first so the bonus UPDATE has somewhere to land; every
-     * `*_card` kind carries the peepso-page id directly.
+     * `*_card` kind carries the peepso-page id directly, and its row is ensured
+     * the same way when somebody owns the page.
      */
     public function recomputeFor(string $targetKind, int $targetId): void
     {
@@ -65,6 +70,7 @@ final class AttestationScoreSynthesis
         }
 
         $bonus = $this->synthesize($targetKind, $targetId);
+        $this->scoreRepo->ensureRowForOwnedPage($pageId);
         $this->scoreRepo->applyAttestationBonus($pageId, $bonus);
 
         // endorsement_count display denorm — refreshed here so the count is
@@ -200,7 +206,8 @@ final class AttestationScoreSynthesis
             return 0.0;
         }
 
-        $now = $now ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $now  = \DateTimeImmutable::createFromInterface($now ?? new \DateTimeImmutable('now', new \DateTimeZone('UTC')));
+        $rows = $this->grownWithTheAccount($rows, $now);
 
         // Elite-tier attestor set, for the §J.4 elite-source cap. Batched.
         $attestorIds = [];
@@ -239,6 +246,24 @@ final class AttestationScoreSynthesis
             (int) apply_filters('bcc_attest_diversity_min_sources', BCC_ATTEST_DIVERSITY_MIN_SOURCES),
             $velocityCap
         );
+    }
+
+    /**
+     * The rows with each weight as large as the giver's account has grown: the
+     * factor a review by the same member would get today. An unknown joining
+     * day counts as the first day.
+     *
+     * @param list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string, giver_joined_at: ?string}> $rows
+     * @return list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string}>
+     */
+    private function grownWithTheAccount(array $rows, \DateTimeImmutable $now): array
+    {
+        return array_map(fn (object $row): object => (object) [
+            'attestor_user_id' => $row->attestor_user_id,
+            'weight_at_time'   => $row->weight_at_time * $this->weights->maturity($row->giver_joined_at, $now),
+            'created_at'       => $row->created_at,
+            'reaffirmed_at'    => $row->reaffirmed_at,
+        ], $rows);
     }
 
     /**

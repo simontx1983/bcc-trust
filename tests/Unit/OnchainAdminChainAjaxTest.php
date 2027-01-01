@@ -186,29 +186,18 @@ final class OnchainAdminChainAjaxTest extends TestCase
 
     // ── 8. Bounds unchanged ─────────────────────────────────────────────────
 
-    public function testValidatorRefreshStillDefersEnrichmentToCronRatherThanInlining(): void
+    public function testValidatorRefreshLeavesEnrichmentToTheHourlyRunAndSaysSo(): void
     {
         \BccAdminTestState::$validNonceAction = self::NONCE;
 
         $this->invoke([ChainsPage::class, 'ajax_refresh']);
-        $this->assertStringContainsString('Enrichment scheduled.', \BccAjaxRecorder::first()->message());
 
-        // Enrichment stays a scheduled single event — inlining 500 sequential
-        // API calls in an AJAX request is the timeout the original code
-        // deliberately avoided.
-        $scheduled = \BCC\Core\Cron\AsyncDispatcher::$scheduled;
-        $this->assertCount(1, $scheduled);
-        $this->assertSame('bcc_refresh_validators', $scheduled[0]['hook']);
-    }
-
-    public function testValidatorRefreshDoesNotDoubleScheduleEnrichment(): void
-    {
-        \BccAdminTestState::$validNonceAction = self::NONCE;
-        $GLOBALS['bcc_test_next_scheduled'] = time() + 60;
-
-        $this->invoke([ChainsPage::class, 'ajax_refresh']);
-        $this->assertStringContainsString('Enrichment already scheduled.', \BccAjaxRecorder::first()->message());
-
+        // Not inline (500 sequential API calls in one AJAX request time out),
+        // and no extra run either: the hourly job is always scheduled.
+        $this->assertStringContainsString(
+            'Enrichment runs hourly and reads each validator when it is due.',
+            \BccAjaxRecorder::first()->message()
+        );
         $this->assertSame([], \BCC\Core\Cron\AsyncDispatcher::$scheduled);
     }
 
@@ -227,5 +216,43 @@ final class OnchainAdminChainAjaxTest extends TestCase
         $r = \BccAjaxRecorder::first();
         $this->assertFalse($r->success);
         $this->assertStringContainsString('connection refused', $r->message());
+    }
+    // ── Solana: only what the gate lets through ─────────────────────────────
+
+    /** This list was compared with no baseline: nothing is added or concluded from it. */
+    public function testASolanaRefreshPassesTheGateAsAnUnverifiedList(): void
+    {
+        $this->solana();
+
+        $this->invoke([ChainsPage::class, 'ajax_refresh']);
+
+        $this->assertTrue(\BccAjaxRecorder::first()->success);
+        $this->assertSame([[self::CHAIN_ID, 1, false, false]], \BCC\Trust\Onchain\Services\SolanaVoteGate::$calls);
+        $this->assertSame(1, \BCC\Trust\Onchain\Repositories\ValidatorRepository::$upsertCalls);
+        $this->assertSame([\BCC\Trust\Onchain\Services\ChainRefreshService::INDEX_VALIDATORS_LOCK], $GLOBALS['__index_lock']['released']);
+    }
+
+    public function testASolanaRefreshWaitsForTheRegularOne(): void
+    {
+        $this->solana();
+        $GLOBALS['__index_lock']['free'] = false;
+
+        $this->invoke([ChainsPage::class, 'ajax_refresh']);
+
+        $this->assertFalse(\BccAjaxRecorder::first()->success);
+        $this->assertStringContainsString('the regular refresh is running right now', \BccAjaxRecorder::first()->message());
+        $this->assertSame(0, \BCC\Trust\Onchain\Repositories\ValidatorRepository::$upsertCalls);
+        $this->assertSame([], $GLOBALS['__index_lock']['released'], 'never the lock of the other run');
+    }
+
+    private function solana(): void
+    {
+        $GLOBALS['__index_lock'] = ['free' => true, 'released' => []];
+        if (!class_exists('BCC\\Core\\DB\\AdvisoryLock', false)) {
+            eval('namespace BCC\\Core\\DB; final class AdvisoryLock { public static function acquire(string $k, int $t = 0): bool { return $GLOBALS["__index_lock"]["free"]; } public static function release(string $k): void { $GLOBALS["__index_lock"]["released"][] = $k; } }');
+        }
+        eval('namespace BCC\\Trust\\Onchain\\Services; final class SolanaVoteGate { public static array $calls = []; private function __construct(private array $list) {} public static function pass(int $chainId, array $list, bool $clean, bool $addNew, string $now): self { self::$calls[] = [$chainId, count($list), $clean, $addNew]; return new self($list); } public function validators(): array { return $this->list; } }');
+        \BCC\Trust\Onchain\Repositories\ChainRepository::seed(self::CHAIN_ID, 'solana', 'solana');
+        \BccAdminTestState::$validNonceAction = self::NONCE;
     }
 }

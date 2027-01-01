@@ -34,6 +34,7 @@ use BCC\Trust\Onchain\Services\CollectionDemandService;
 use BCC\Trust\Onchain\Services\CollectionStateClassifier;
 use BCC\Trust\Onchain\Services\CommunityRequestService;
 use BCC\Trust\Onchain\Services\GatedGroupProvisioningService;
+use BCC\Trust\Onchain\Services\ManualCollectionIntakeService;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Onchain\ValueObjects\ChainDescriptionState;
@@ -2166,7 +2167,7 @@ final class VerifyCollectionsPage
         //      count me in"). Airdrop-proof: a scammer can put tokens in
         //      every wallet but can't check the box for anyone.
         //   2. Linked holders — passive holdings, from BCC's own holdings
-        //      index ONLY (EVM/SOL). Forgeable by airdrop, so it's the
+        //      index ONLY (EVM). Forgeable by airdrop, so it's the
         //      tiebreaker, not the rank.
         // Spam flags render red and sort flagged rows to the bottom.
         //
@@ -2244,8 +2245,9 @@ final class VerifyCollectionsPage
                 // the index — carries no evidence either way and ties here;
                 // the ordering uses what is known and asserts nothing about
                 // what is not. The CELL is what must never show a zero.
-                $da = $demand['counts'][$ka] ?? 0;
-                $db = $demand['counts'][$kb] ?? 0;
+                // rowState(), so a row ranks by the same count its cell shows.
+                $da = CollectionDemandService::rowState($demand, (string) ($a->chain_type ?? ''), (int) $a->chain_id, (string) $a->contract_address)['count'] ?? 0;
+                $db = CollectionDemandService::rowState($demand, (string) ($b->chain_type ?? ''), (int) $b->chain_id, (string) $b->contract_address)['count'] ?? 0;
                 if ($da !== $db) {
                     return $db <=> $da;
                 }
@@ -2394,7 +2396,7 @@ final class VerifyCollectionsPage
                 <p style="margin:-6px 0 12px 0;color:var(--bcc-text-muted);font-size:12px;">
                     Queue ranked by <strong>Linked holders</strong> — collections that
                     real platform wallets hold sort first. Linked holders are counted from
-                    BCC's own holdings index, which covers EVM and Solana; other chains show
+                    BCC's own holdings index, which covers EVM chains; other chains show
                     <em>Not calculated</em>.
                 </p>
             <?php endif; ?>
@@ -2599,7 +2601,7 @@ final class VerifyCollectionsPage
                                 Flags
                             </th>
                             <th style="width:110px;"
-                                title="Linked platform wallets BCC's holdings index records as holding this collection (EVM and Solana only; passive — airdrops inflate it; tiebreaker only). Never fetched from outside services while this page loads.">
+                                title="Linked platform wallets BCC's holdings index records as holding this collection (EVM chains only; passive — airdrops inflate it; tiebreaker only). Never fetched from outside services while this page loads.">
                                 Linked holders
                             </th>
                             <th style="width:100px;" title="Marketplace-wide unique holders (upstream metadata).">Holders</th>
@@ -2866,7 +2868,7 @@ final class VerifyCollectionsPage
                                         <span style="color:var(--bcc-text-muted);" title="Linked-holder counts could not be read completely just now, so this row's count is unknown.">Unavailable</span>
                                         <?php break;
                                         default: ?>
-                                        <span style="color:var(--bcc-text-muted);" title="BCC keeps no holdings index for this chain, so it does not count linked holders here. Counts are never fetched from outside services while this page loads.">Not calculated</span>
+                                        <span style="color:var(--bcc-text-muted);" title="We don't count linked holders on this chain. Counts are never fetched from outside services while this page loads.">Not calculated</span>
                                     <?php endswitch; ?>
                                 </td>
                                   <td>
@@ -3918,11 +3920,12 @@ final class VerifyCollectionsPage
         // Clearing a retained Hide decision, verification and recorded intent
         // commit together. The creator still owns its existing per-row lock.
         $refused = false;
+        $reason = '';
         $preparation = GatedGroupProvisioningService::withCollectionLock(
             $collectionId,
-            static function () use ($collectionId, $row, &$refused): array {
+            static function () use ($collectionId, $row, &$refused, &$reason): array {
                 try {
-                    return TransactionManager::run(static function () use ($collectionId, $row, &$refused): array {
+                    return TransactionManager::run(static function () use ($collectionId, $row, &$refused, &$reason): array {
                         $operator = get_current_user_id();
                         $chainId = (int) $row->chain_id;
                         $contract = (string) $row->contract_address;
@@ -3946,6 +3949,7 @@ final class VerifyCollectionsPage
                         $request = $requests->request($collectionId, $operator);
                         if (!$request['ok']) {
                             $refused = true;
+                            $reason = (string) ($request['reason'] ?? '');
                             throw new \RuntimeException('Community approval could not be recorded.');
                         }
                         return $request;
@@ -3963,7 +3967,11 @@ final class VerifyCollectionsPage
         }
         $request = $preparation['result'];
         if (!$request['ok']) {
-            return [['type' => 'error', 'message' => 'Approval could not be recorded. Check the collection identity and try again.']];
+            // The one refusal with its own sentence; every other reason, known
+            // here or not, keeps the general one.
+            return [['type' => 'error', 'message' => $reason === ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD
+                ? ManualCollectionIntakeService::refusalMessage($reason)
+                : 'Approval could not be recorded. Check the collection identity and try again.']];
         }
         if ($request['status'] === 'exists') {
             return [['type' => 'info', 'message' => 'This collection already has a community.']];

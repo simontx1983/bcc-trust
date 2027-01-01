@@ -156,10 +156,17 @@ final class EmailVerificationController
         }
 
         // ── OTP path ──────────────────────────────────────────────────
-        // The account whose email it is. Failing that, the wallet sign-ups
-        // holding it pending (F-294): one is answered as that account; with
-        // several, the code is checked against each, since a match proves
-        // the inbox for the account that code was sent for.
+        // Signed in, and this is the address the member's own code proves:
+        // the code is tried on that account and on no other.
+        $own = self::signedInFor($email);
+        if ($own !== null) {
+            return self::answerCode((int) $own->ID, $code, self::sharedBudgetKey($own, $email));
+        }
+
+        // The account whose email it is. Failing that, the sign-ups holding
+        // it pending (F-294): one is answered as that account; with several,
+        // the code is checked against each, since a match proves the inbox
+        // for the account that code was sent for.
         $owner = get_user_by('email', $email);
         $accounts = $owner instanceof \WP_User ? [$owner] : self::pendingHolderAccounts($email);
         if ($accounts === []) {
@@ -170,15 +177,50 @@ final class EmailVerificationController
             return self::verifyCodeForHolders($accounts, $code, $email);
         }
 
-        $userId = (int) $accounts[0]->ID;
-        $outcome = self::tryCode($userId, $code);
+        return self::answerCode((int) $accounts[0]->ID, $code);
+    }
+
+    /** One code against one account, and the answer to it. $addressKey: see tryCode(). */
+    private static function answerCode(int $userId, string $code, ?string $addressKey = null): WP_REST_Response
+    {
+        $outcome = self::tryCode($userId, $code, $addressKey);
         if ($outcome === self::CODE_MATCHED) {
             return self::completeVerification($userId);
         }
         if ($outcome === self::CODE_VERIFIED) {
             return ApiResponse::error('bcc_already_verified', 'This email is already verified.', 409);
         }
-        return $outcome === self::CODE_BURNED ? self::otpExhausted() : self::invalidOtp();
+        return $outcome === self::CODE_BURNED || $outcome === self::CODE_ADDRESS_SPENT
+            ? self::otpExhausted()
+            : self::invalidOtp();
+    }
+
+    /**
+     * The signed-in member, when $email is the address a verification of
+     * their account would prove now; null otherwise.
+     */
+    private static function signedInFor(string $email): ?\WP_User
+    {
+        $userId = get_current_user_id();
+        $user   = $userId > 0 ? get_userdata($userId) : false;
+
+        return $user instanceof \WP_User && AuthSupport::isVerificationAddress($userId, $email) ? $user : null;
+    }
+
+    /**
+     * The address's shared budget (tryCode()) for a member whose typed
+     * address other sign-ups wait for too; null when they are the only one,
+     * or the address is already theirs. One inbox has the same number of
+     * tries, signed in or not.
+     */
+    private static function sharedBudgetKey(\WP_User $user, string $email): ?string
+    {
+        if (!AccountRecoveryService::isPlaceholderEmail((string) $user->user_email)) {
+            return null;
+        }
+        $holders = array_map(static fn (\WP_User $holder): int => (int) $holder->ID, self::pendingHolderAccounts($email));
+
+        return $holders === [(int) $user->ID] ? null : AuthSupport::emailThrottleKey('verify_email_addr', $email);
     }
 
     /** tryCode() outcomes. */
@@ -314,9 +356,9 @@ final class EmailVerificationController
     }
 
     /**
-     * F-294: the wallet sign-ups holding $email as their pending address
+     * F-294: the sign-ups holding $email as their pending address
      * (PendingEmailService::pendingSignupHolders(): oldest first, bounded).
-     * A wallet sign-up keeps the placeholder in user_email until the inbox
+     * Such a sign-up keeps a stand-in address in user_email until the inbox
      * is proven.
      *
      * H1: only a holder whose verification address $email IS
@@ -451,12 +493,14 @@ final class EmailVerificationController
                 AuthSupport::releaseThrottle('resend_verification', 3600);
                 return ApiResponse::error('bcc_rate_limited', 'Too many requests. Try again later.', 429);
             }
-            // The account whose email it is; failing that, every wallet
-            // sign-up holding it pending (F-294; bounded, oldest first), each
-            // with its own code, as each would have had at sign-up. The
-            // per-address caps above count the request once, so a request
-            // mails at most MAX_PENDING_SIGNUP_HOLDERS codes.
-            $owner      = get_user_by('email', $email);
+            // Signed in and it is their own address: that member, and nobody
+            // else. Otherwise the account whose email it is; failing that,
+            // every sign-up holding it pending (F-294; bounded, oldest
+            // first), each with its own code, as each would have had at
+            // sign-up. The per-address caps above count the request once, so
+            // a request mails at most MAX_PENDING_SIGNUP_HOLDERS codes.
+            $own        = self::signedInFor($email);
+            $owner      = $own ?? get_user_by('email', $email);
             $recipients = $owner instanceof \WP_User ? [$owner] : self::pendingHolderAccounts($email);
         } elseif ($identifier !== '') {
             $handle = ltrim(strtolower($identifier), '@');

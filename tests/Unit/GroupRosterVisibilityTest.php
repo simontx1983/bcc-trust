@@ -77,7 +77,7 @@ final class GroupRosterVisibilityTest extends TestCase
 
     public function testAnAdminSeesEveryone(): void
     {
-        $GLOBALS['__bcc_fv']['admin'] = true;
+        $GLOBALS['__bcc_gjr']['site_admins'] = [self::VIEWER];
 
         self::assertSame([12, 13], self::kept(PeepSoPrivacy::Open, self::rows([12, 13])));
     }

@@ -147,6 +147,9 @@ class UserInfoRepository {
     /** Members per prime read; a longer list is read in chunks of this size. */
     private const PRIME_CHUNK = 200;
 
+    /** Rows per read of allSuspendedOrUnknown(). */
+    public const SUSPENDED_BATCH = 500;
+
     /**
      * Fill the user_info cache for a list of members in one read, so a list
      * that then asks getByUserIdOrThrow() for each member (the suspension
@@ -831,7 +834,9 @@ class UserInfoRepository {
      *    `bcc_user_suspension_changed` (its listener). Without it,
      *    Permissions::is_not_suspended() serves a stale answer for up to its
      *    60s TTL;
-     *  - the async re-score fanout.
+     *  - the job that scores the member's reviews, vouches and backs again: it
+     *    listens to the same event (SuspendedGiverRecalculation), because a
+     *    PeepSo ban sends that event too.
      *
      * ⚠ AFTER COMMIT ONLY (F-114). Fired inside the transaction, a read in
      * the window before COMMIT re-caches the OLD state, so a suspension goes
@@ -842,7 +847,6 @@ class UserInfoRepository {
     public function notifySuspensionChanged(int $userId): void {
         $this->invalidateCache($userId);
         do_action('bcc_user_suspension_changed', $userId);
-        $this->dispatchSuspensionFanout($userId);
     }
 
     /**
@@ -853,20 +857,6 @@ class UserInfoRepository {
     private function notifyUnlessInTransaction(int $userId): void {
         if (!\BCC\Trust\Core\Security\TransactionManager::isInRunTransaction()) {
             $this->notifySuspensionChanged($userId);
-        }
-    }
-
-    /**
-     * Schedule an async fanout after suspend/unsuspend so pages voted/endorsed
-     * by this user get re-scored with the new discount weight.
-     *
-     * Dedup: wp_next_scheduled with the same args prevents double-scheduling
-     * within the same 10-second window. Handler lives in Plugin::registerAsyncJobs
-     * under the `bcc_trust_async_suspension_fanout` hook.
-     */
-    private function dispatchSuspensionFanout(int $userId): void {
-        if (!wp_next_scheduled('bcc_trust_async_suspension_fanout', [$userId])) {
-            wp_schedule_single_event(time(), 'bcc_trust_async_suspension_fanout', [$userId]);
         }
     }
 
@@ -1461,7 +1451,10 @@ class UserInfoRepository {
     }
 
     /**
-     * Get distinct active user IDs from the activity log within a time window.
+     * Accounts with activity in the last $days days, by id.
+     *
+     * The activity log keeps the record of a closed account, so an id counts
+     * only while its account exists.
      *
      * @return int[]
      */
@@ -1476,10 +1469,11 @@ class UserInfoRepository {
         // successive cron runs instead of re-picking the same stable-heap
         // subset forever.
         return array_map('intval', $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT user_id FROM {$activityTable}
-             WHERE created_at > DATE_SUB(NOW(), INTERVAL %d DAY)
-               AND user_id > %d
-             ORDER BY user_id ASC
+            "SELECT DISTINCT a.user_id FROM {$activityTable} a
+             INNER JOIN {$wpdb->users} u ON u.ID = a.user_id
+             WHERE a.created_at > DATE_SUB(NOW(), INTERVAL %d DAY)
+               AND a.user_id > %d
+             ORDER BY a.user_id ASC
              LIMIT %d",
             $days, $afterUserId, $limit
         )));
@@ -1529,7 +1523,8 @@ class UserInfoRepository {
     }
 
     /**
-     * Get suspended user IDs from a set of user IDs.
+     * Get suspended user IDs from a set of user IDs: suspended by BCC or
+     * banned in PeepSo. A failed read counts as nobody.
      *
      * @param int[] $userIds
      * @return int[]
@@ -1544,15 +1539,25 @@ class UserInfoRepository {
 
         $safe = implode(',', array_map('intval', $userIds));
 
-        return array_map('intval', $wpdb->get_col(
+        $suspended = array_map('intval', $wpdb->get_col(
             "SELECT user_id FROM {$this->table}
              WHERE is_suspended = 1
                AND user_id IN ({$safe})"
         ));
+        try {
+            $banned = (new MemberBanRepository())->bannedAmong(array_map('intval', array_values($userIds)));
+        } catch (RepositoryException) {
+            $banned = []; // logged there
+        }
+
+        return array_values(array_unique(array_merge($suspended, $banned)));
     }
 
     /**
-     * Which of $userIds are suspended, or NULL when that could not be READ.
+     * Which of $userIds are suspended by BCC or banned in PeepSo, or NULL when
+     * that could not be READ. The same rule as
+     * {@see \BCC\Trust\Core\Application\TrustReadService::isSuspended()}, so
+     * a list and a profile agree about a member.
      *
      * getSuspendedUserIds() above answers `[]` on a database error
      * (`get_col()` never returns null), which reads as "nobody is suspended";
@@ -1590,8 +1595,70 @@ class UserInfoRepository {
             ]);
             return null;
         }
+        $suspended = array_map('intval', $wpdb->get_col(null));
 
-        return array_values(array_map('intval', $wpdb->get_col(null)));
+        try {
+            $banned = (new MemberBanRepository())->bannedAmong($ids);
+        } catch (RepositoryException) {
+            return null; // logged there
+        }
+
+        return array_values(array_unique(array_merge($suspended, $banned)));
+    }
+
+    /**
+     * EVERY member who is suspended by BCC or banned in PeepSo, or NULL when
+     * that could not be READ: for a count over the whole site, which has no
+     * id list to ask about. The same rule as suspendedAmongOrUnknown() above.
+     *
+     * Read SUSPENDED_BATCH rows at a time until a batch comes back short, so
+     * each query is bounded and nobody is cut off. Paged on the row id: the
+     * is_suspended index holds it in order, so no batch sorts. One failed
+     * batch makes the whole answer NULL, never a partial list. Same trust
+     * test as suspendedAmongOrUnknown() above.
+     *
+     * @return list<int>|null
+     */
+    public function allSuspendedOrUnknown(): ?array
+    {
+        global $wpdb;
+
+        $ids  = [];
+        $last = 0;
+        do {
+            $this->clearLastError();
+            $ok = $wpdb->query($wpdb->prepare(
+                "SELECT id, user_id FROM {$this->table}
+                  WHERE is_suspended = 1
+                    AND id > %d
+                  ORDER BY id ASC
+                  LIMIT %d",
+                $last,
+                self::SUSPENDED_BATCH
+            ));
+            if ($ok === false || $this->lastReadFailed()) {
+                \BCC\Core\Log\Logger::error('[UserInfoRepository] suspended-ids read failed', [
+                    'after' => $last,
+                    'error' => (string) $wpdb->last_error,
+                ]);
+                return null;
+            }
+
+            $rows   = is_array($wpdb->last_result) ? $wpdb->last_result : [];
+            $before = $last;
+            foreach ($rows as $row) {
+                $last  = max($last, (int) $row->id);
+                $ids[] = (int) $row->user_id;
+            }
+        } while (count($rows) === self::SUSPENDED_BATCH && $last > $before);
+
+        try {
+            $banned = (new MemberBanRepository())->allBanned();
+        } catch (RepositoryException) {
+            return null; // logged there
+        }
+
+        return array_values(array_unique([...$ids, ...$banned]));
     }
 
     /**

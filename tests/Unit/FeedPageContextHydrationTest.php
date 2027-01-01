@@ -18,6 +18,8 @@ namespace BCC\Trust\Core\Tests\Unit {
      */
     final class PageContextCountingWpdb
     {
+        use \BCC\Trust\Tests\Support\WpdbFailedStatement;
+
         public string $posts    = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $prefix   = 'wp_';
@@ -41,7 +43,10 @@ namespace BCC\Trust\Core\Tests\Unit {
         /** @var list<object> */
         public array $pages = [];
 
-        /** Real `wpdb::$last_result`, which `trustedRows()` reads (F-230). */
+        /** The one owner's claim on each page: page id => user ids. @var array<int, list<int>> */
+        public array $owners = [];
+
+        /** Real `wpdb::$last_result`, which `QuietReads::rows()` reads (F-230). */
         public array $last_result = [];
 
         /**
@@ -70,7 +75,7 @@ namespace BCC\Trust\Core\Tests\Unit {
 
         /**
          * ⚠ ADDED FOR F-230. `PageDiscoveryRepository` now reads through
-         * `trustedRows()`, which calls `query()` explicitly and takes its
+         * `QuietReads::rows()`, which calls `query()` explicitly and takes its
          * rows from `last_result` — because `wpdb::query()` has failure
          * paths that return false WITHOUT setting `last_error`, and
          * `get_results()` discards that return. So the double has to model
@@ -90,6 +95,17 @@ namespace BCC\Trust\Core\Tests\Unit {
                 $this->privacy ??= new \BccSecretPageListWpdb();
                 $this->privacy->query($sql);
                 $this->last_result = $this->privacy->last_result;
+
+                return count($this->last_result);
+            }
+
+            if (str_contains($sql, 'w.post_id AS page_id')) {
+                $this->last_result = [];
+                foreach ($this->owners as $pageId => $userIds) {
+                    foreach ($userIds as $n => $userId) {
+                        $this->last_result[] = (object) ['page_id' => (string) $pageId, 'user_id' => (string) $userId, 'claim_id' => (string) ($n + 1), 'verification_method' => 'wallet'];
+                    }
+                }
 
                 return count($this->last_result);
             }
@@ -141,6 +157,7 @@ namespace BCC\Trust\Core\Tests\Unit {
         private PageContextCountingWpdb $wpdb;
 
         private const VIEWER = 5;
+        private const AUTHOR = 9;
 
         protected function setUp(): void
         {
@@ -154,6 +171,7 @@ namespace BCC\Trust\Core\Tests\Unit {
             $this->wpdb->pages = [
                 (object) ['ID' => '700', 'post_title' => 'Page Seven', 'post_name' => 'page-seven'],
             ];
+            $this->wpdb->owners = [700 => [self::AUTHOR]];
             $GLOBALS['wpdb']           = $this->wpdb;
             $GLOBALS['__bcc_page_ctx'] = ['meta_primes' => [], 'meta_keys' => [], 'markers' => []];
         }
@@ -182,13 +200,13 @@ namespace BCC\Trust\Core\Tests\Unit {
             return $out;
         }
 
-        /** @return list<array<string, mixed>> */
-        private function markedItems(int $count): array
+        /** Items as hydrateAuthorBadges() leaves them. @return list<array<string, mixed>> */
+        private function markedItems(int $count, int $authorId = self::AUTHOR, bool $isOperator = true): array
         {
             $items = [];
             for ($i = 1; $i <= $count; ++$i) {
                 $GLOBALS['__bcc_page_ctx']['markers'][$i] = '700';
-                $items[] = ['external_id' => $i];
+                $items[] = ['external_id' => $i, 'author' => ['id' => $authorId, 'is_operator' => $isOperator]];
             }
 
             return $items;
@@ -268,6 +286,36 @@ namespace BCC\Trust\Core\Tests\Unit {
             self::assertCount(1, $GLOBALS['__bcc_page_ctx']['meta_primes']);
             self::assertCount(50, $GLOBALS['__bcc_page_ctx']['meta_primes'][0]);
             self::assertNotNull($out[49]['page_context']);
+        }
+
+        // ── who the author is today ─────────────────────────────────────
+
+        public function testOnlyThePagesOneOwnerGetsTheLine(): void
+        {
+            $items = [...$this->markedItems(1), ['external_id' => 2, 'author' => ['id' => 10, 'is_operator' => true]]];
+            $GLOBALS['__bcc_page_ctx']['markers'][2] = '700';
+
+            $out = $this->hydrate($items);
+            self::assertSame('Operator of Page Seven', $out[0]['page_context']['label'] ?? null);
+            self::assertNull($out[1]['page_context'], 'an operator of another page');
+
+            $this->wpdb->owners = [700 => [self::AUTHOR, 10]];
+            self::assertSame([null, null], array_column($this->hydrate($items), 'page_context'), 'two people claim the page');
+
+            $this->wpdb->owners = [700 => [self::AUTHOR, self::AUTHOR]];
+            self::assertNotNull($this->hydrate($items)[0]['page_context'], 'two claims of one person');
+
+            $this->wpdb->owners = [];
+            self::assertSame([null, null], array_column($this->hydrate($items), 'page_context'), 'nobody');
+        }
+
+        public function testAuthorsWithoutTheMarkCostNoReadAndGetNoLine(): void
+        {
+            $out = $this->hydrate($this->markedItems(2, self::AUTHOR, false));
+
+            self::assertSame([null, null], array_column($out, 'page_context'));
+            self::assertSame(0, $this->wpdb->reads);
+            self::assertNull($this->hydrate([['external_id' => 1]])[0]['page_context'], 'an item without an author');
         }
 
         // ── SECRET pages (PageAccess) ───────────────────────────────────

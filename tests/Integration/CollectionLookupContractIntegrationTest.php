@@ -73,6 +73,21 @@ final class CollectionLookupContractIntegrationTest extends TestCase
     }
 
     /**
+     * The holder gate's single-row read answers with the same row as the
+     * list read, and null only means that no row matched.
+     */
+    public function testFindByIdOrThrowReturnsTheSameRowOrNull(): void
+    {
+        $id = $this->insertCollection(self::CONTRACT_A, 'Alpha');
+
+        self::assertEquals(
+            CollectionRepository::findManyByIds([$id])[$id],
+            CollectionRepository::findByIdOrThrow($id)
+        );
+        self::assertNull(CollectionRepository::findByIdOrThrow($id + 1000));
+    }
+
+    /**
      * THE CONTRACT. Keys are collection ids, and each row's own `id`
      * agrees with the key it is filed under.
      */
@@ -136,5 +151,30 @@ final class CollectionLookupContractIntegrationTest extends TestCase
 
         self::assertSame([], CollectionRepository::findManyByIds([]));
         self::assertSame('', (string) $GLOBALS['wpdb']->last_error);
+    }
+
+    /** The note "same name as another collection" looks at verified collections only, on every chain. */
+    public function testAnotherVerifiedCollectionWithTheSameNameIsFound(): void
+    {
+        $wpdb  = $GLOBALS['wpdb'];
+        $mine  = $this->insertCollection(self::CONTRACT_A, 'Alpha');
+        $other = $this->insertCollection(self::CONTRACT_B, 'Alpha');
+        $find  = static fn (string $name): bool => CollectionRepository::hasOtherVerifiedNamed($name, $mine);
+
+        self::assertFalse($find('Alpha'), 'an unverified collection is no reason to warn');
+
+        $wpdb->query($wpdb->prepare(
+            'UPDATE `' . CollectionRepository::table() . '` SET is_verified = 1 WHERE id = %d',
+            $mine
+        ));
+        self::assertFalse($find('Alpha'), 'a collection is not its own twin');
+
+        $wpdb->query($wpdb->prepare(
+            'UPDATE `' . CollectionRepository::table() . '` SET is_verified = 1 WHERE id = %d',
+            $other
+        ));
+        self::assertTrue($find('Alpha'));
+        self::assertTrue($find('alpha'), 'a copy that only changes the case is a twin too');
+        self::assertFalse($find('Alph%'));
     }
 }

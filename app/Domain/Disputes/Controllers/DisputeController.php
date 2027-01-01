@@ -696,8 +696,9 @@ class DisputeController
 
         // Emails queued async — never block the REST response with SMTP.
         // Report row is already committed; isolate enqueue failures so the
-        // REST response stays 200 and notified_at / admin transient lock
-        // remain NULL for a later retry.
+        // REST response stays 200. Nothing sends these two emails later: one
+        // that could not be queued is lost, and the error below is its only
+        // trace. The report itself is in the admin list either way.
         $reportedOk = false;
         try {
             $reportedOk = DisputeNotificationService::enqueueAsync(

@@ -39,9 +39,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Core\Crypto\PolkadotSignatureVerifier;
 use BCC\Core\Crypto\WalletChallenge;
 use BCC\Core\Crypto\WalletVerifier;
 use BCC\Core\Wallet\WalletIdentityService;
+use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Services\AccountRecoveryService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\BearerAuth;
@@ -140,7 +142,9 @@ final class AccountCredentialCheck
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        if (!wp_check_password($current, $user->user_pass, $user->ID)) {
+        // Only spaces is no password, whatever is stored.
+        $current = AuthSupport::typedPassword($current);
+        if ($current === '' || !wp_check_password($current, $user->user_pass, $user->ID)) {
             return ApiResponse::error(
                 'bcc_invalid_request',
                 'Current password is incorrect.',
@@ -156,7 +160,8 @@ final class AccountCredentialCheck
      * signing a challenge issued for $purpose. Null on success.
      *
      * Consumes the challenge (point of no return) only after the cheap
-     * checks pass.
+     * checks pass. A Polkadot address in another written form than the stored
+     * one is looked up after the signature check: see $linkAfterSignature.
      *
      * @param WP_REST_Request<array<string, mixed>> $request
      * @param bool $allowSignupWallet ONLY RecoveryEmailEndpoint, attaching the
@@ -193,23 +198,19 @@ final class AccountCredentialCheck
             return ApiResponse::error('bcc_invalid_request', 'Unknown chain.', 400);
         }
 
-        // Ownership + verified: the proving wallet must be the caller's OWN,
-        // verified wallet. An unverified or foreign wallet proves nothing.
-        $linkId = WalletRepository::findIdByUserChainAddress($userId, (int) $chain->id, $walletAddress);
-        if ($linkId <= 0) {
-            return ApiResponse::error('bcc_invalid_request', 'That wallet is not linked to your account.', 400);
-        }
-        $link = WalletRepository::getById($linkId);
-        if ($link === null || empty($link->verified_at)) {
-            return ApiResponse::error('bcc_invalid_request', 'That wallet is not verified.', 400);
-        }
-
-        // Established wallets only (see the class docblock). Checked before
-        // the challenge is spent: the member can't fix it by re-signing.
-        $signupWallet = $allowSignupWallet && self::isSignupWallet($userId, $linkId, (string) $link->verified_at);
-        $establishedError = $signupWallet ? null : self::establishedWalletError((string) $link->verified_at);
-        if ($establishedError !== null) {
-            return $establishedError;
+        // Checked before the challenge is spent: the member can't fix a
+        // refused wallet by signing again. One case has to wait. A Polkadot
+        // key has several written forms (SS58 prefixes) and the wallet picks
+        // the one it shows, while a link is stored in the prefix-0 form. Only
+        // the signature check returns that form (as at sign-in), so there the
+        // link is looked up after it, by the key that signed.
+        $linkId             = WalletRepository::findIdByUserChainAddress($userId, (int) $chain->id, $walletAddress);
+        $linkAfterSignature = $linkId <= 0 && (string) $chain->chain_type === 'polkadot';
+        if (!$linkAfterSignature) {
+            $linkError = self::provingLinkError($userId, $linkId, $allowSignupWallet);
+            if ($linkError !== null) {
+                return $linkError;
+            }
         }
 
         // Point of no return for the nonce: atomic consume (refused when it
@@ -235,7 +236,35 @@ final class AccountCredentialCheck
             return ApiResponse::error('bcc_signature_invalid', 'Signature verification failed.', 401);
         }
 
+        if ($linkAfterSignature) {
+            // Read right after verify(): it belongs to that call only. Without
+            // it nothing is found, and the wallet is refused.
+            $signedBy = (string) PolkadotSignatureVerifier::$lastCanonicalAddress;
+            $linkId   = WalletRepository::findIdByUserChainAddress($userId, (int) $chain->id, $signedBy);
+            return self::provingLinkError($userId, $linkId, $allowSignupWallet);
+        }
+
         return null;
+    }
+
+    /**
+     * Null when $linkId, one of the caller's OWN links (0 = none found), is
+     * a VERIFIED and ESTABLISHED wallet (see the class docblock). An
+     * unverified or foreign wallet proves nothing.
+     */
+    private static function provingLinkError(int $userId, int $linkId, bool $allowSignupWallet): ?WP_REST_Response
+    {
+        if ($linkId <= 0) {
+            return ApiResponse::error('bcc_invalid_request', 'That wallet is not linked to your account.', 400);
+        }
+        $link = WalletRepository::getById($linkId);
+        if ($link === null || empty($link->verified_at)) {
+            return ApiResponse::error('bcc_invalid_request', 'That wallet is not verified.', 400);
+        }
+
+        $signupWallet = $allowSignupWallet && self::isSignupWallet($userId, $linkId, (string) $link->verified_at);
+
+        return $signupWallet ? null : self::establishedWalletError((string) $link->verified_at);
     }
 
     /** recoveryEmailAvailability() reasons. */

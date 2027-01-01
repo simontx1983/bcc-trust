@@ -1,8 +1,8 @@
 <?php
 /**
- * Stubs for BlockAnyIdSameAnswerTest ONLY.
+ * Stubs for BlockAnyIdSameAnswerTest and UnblockFailureAnswerTest ONLY.
  *
- * ⚠ Required from the test's setUp(), inside its separate process, BEFORE
+ * ⚠ Required from a test's setUp(), inside its separate process, BEFORE
  * the classes below are autoloaded, so these declarations win. Never at file
  * level: a class declared there becomes THE class for the whole unit run.
  *
@@ -129,6 +129,27 @@ namespace {
             }
             $this->blocks[] = ['blk_user_id' => (int) $data['blk_user_id'], 'blk_blocked_id' => (int) $data['blk_blocked_id']];
             return 1;
+        }
+
+        /** True: every delete fails, as wpdb reports it. */
+        public bool $deleteFails = false;
+
+        /**
+         * @param array<string, int> $where
+         * @param list<string> $format
+         */
+        public function delete(string $table, array $where, array $format = []): int|false
+        {
+            if ($this->deleteFails || $table !== 'wp_peepso_blocks') {
+                return false;
+            }
+            $kept = array_values(array_filter(
+                $this->blocks,
+                static fn (array $row): bool => $row !== $where
+            ));
+            $gone         = count($this->blocks) - count($kept);
+            $this->blocks = $kept;
+            return $gone;
         }
     }
 }

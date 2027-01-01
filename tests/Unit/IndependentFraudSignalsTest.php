@@ -16,7 +16,7 @@ use PHPUnit\Framework\TestCase;
  *
  * ⚠ THIS FILE MUST PASS ON `main` UNCHANGED, BEFORE ANY SCORING EDIT.
  * That is its whole point. The reciprocity separation removes points from
- * four reciprocity mechanisms; these seventeen signals are NOT reciprocity
+ * four reciprocity mechanisms; these signals are NOT reciprocity
  * signals and must keep scoring exactly what they score today. A test
  * written after the edit could only prove the edit was self-consistent.
  *
@@ -110,17 +110,6 @@ final class IndependentFraudSignalsTest extends TestCase
         W::$voteTypeStats = (object) ['total' => 9, 'positive' => 9];
 
         self::assertSame(0, $this->analyse()['score']);
-    }
-
-    public function testVoteChangingScoresFifteen(): void
-    {
-        // > BCC_TRUST_VOTE_CHANGE_LIMIT (5).
-        W::$voteChanges = 6;
-
-        $r = $this->analyse();
-
-        self::assertSame(15, $r['score']);
-        self::assertContains('vote_changing', $r['triggers']);
     }
 
     public function testMultiAccountScoresTwentyFive(): void
@@ -370,7 +359,7 @@ final class IndependentFraudSignalsTest extends TestCase
         // LOW 20 / MEDIUM 40 / HIGH 60 / CRITICAL 80 — asserted through
         // real signals rather than by poking the score, so a band change
         // and a points change cannot cancel out.
-        W::$voteChanges = 6; // 15 -> below LOW
+        W::$userInfo->is_verified = 0; // 15 -> below LOW
         self::assertSame('minimal', $this->analyse()['risk_level']);
 
         W::reset();
@@ -455,7 +444,6 @@ final class IndependentFraudSignalsTest extends TestCase
         $scenarios = [
             'rapid_voting'    => static function (): void { W::$rapidVotes = 21; },
             'uniform_voting'  => static function (): void { W::$voteTypeStats = (object) ['total' => 10, 'positive' => 10]; },
-            'vote_changing'   => static function (): void { W::$voteChanges = 6; },
             'multi_account'   => static function (): void {
                 W::$lastIpBinary       = inet_pton('8.8.8.8');
                 W::$distinctUsersForIp = 6;
@@ -479,7 +467,7 @@ final class IndependentFraudSignalsTest extends TestCase
             },
         ];
 
-        self::assertCount(17, $scenarios);
+        self::assertCount(16, $scenarios);
 
         foreach ($scenarios as $label => $setup) {
             W::reset();
@@ -510,17 +498,18 @@ final class IndependentFraudSignalsTest extends TestCase
         self::assertNotSame([], $r['signals'], 'the signals list must be populated by production code');
     }
 
-    public function testSixteenPunitiveSignalNamesAreCovered(): void
+    public function testFifteenPunitiveSignalNamesAreCovered(): void
     {
         // A roll-call, so dropping a case cannot quietly shrink the guard.
         //
         // ⚠ WAS SEVENTEEN. `uniform_voting` moved to the observation set
-        // and is rolled-called separately below, so the punitive count is
-        // now sixteen. The two lists together still cover every trigger
-        // this file asserts, and the split is the point: a reader can see
-        // at a glance which signals carry points.
+        // and is rolled-called separately below, and `vote_changing` was
+        // removed: one member has one review per page, so it could never
+        // fire. The punitive count is now fifteen. The two lists together
+        // still cover every trigger this file asserts, and the split is the
+        // point: a reader can see at a glance which signals carry points.
         $punitive = [
-            'rapid_voting', 'vote_changing', 'multi_account',
+            'rapid_voting', 'multi_account',
             'high_device_fraud', 'medium_device_fraud', 'shared_device_4_users',
             'critical_behavior', 'high_risk_behavior', 'suspicious_behavior',
             'behavior_odd_hours', 'very_low_trust', 'low_trust',
@@ -531,7 +520,7 @@ final class IndependentFraudSignalsTest extends TestCase
             'uniform_voting',
         ];
 
-        self::assertCount(16, $punitive);
+        self::assertCount(15, $punitive);
         self::assertCount(1, $observations);
 
         $source = file_get_contents(__FILE__);

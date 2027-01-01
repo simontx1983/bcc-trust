@@ -95,10 +95,10 @@ final class GroupJoinRequestService
             $ownerIds[] = $owners['owner_id'];
         }
 
-        // Fail closed: listGroupMembers() answers [] for a failed read, so a
-        // roster without the owner this group has means it did not run.
+        // Fail closed: without the roster nobody could be told. The same for
+        // one that lacks the owner this group has: the two reads disagree.
         $roster = self::adminRoster($groupId);
-        if ($ownerIds !== [] && !in_array('member_owner', $roster, true)) {
+        if ($roster === null || ($ownerIds !== [] && !in_array('member_owner', $roster, true))) {
             return self::unavailable();
         }
 
@@ -314,6 +314,9 @@ final class GroupJoinRequestService
 
     /**
      * An owner's/manager's view of a group's open requests or invitations.
+     * Everyone waiting is listed, with name, handle and picture: the owner
+     * must know whom they let in. A person whose profile the actor may not
+     * open is shown with the basics only ({@see UserViewService::basicSummary()}).
      *
      * @param PeepSoGroupRepository::PENDING_* $status
      * @return Result
@@ -344,10 +347,15 @@ final class GroupJoinRequestService
         if ($userIds !== []) {
             $prefetched = MemberSummaryPrefetcher::primeFor($userIds, $actorId);
             $userView   = Plugin::instance()->userViewService();
+            // One read for the page, over the CURRENT user (this route's actor).
+            $openProfiles = array_fill_keys(\BCC\Trust\Core\Support\ProfileAccess::filterVisible($userIds, false), true);
             foreach ($rows as $row) {
                 $summary = $userView->getSummary((int) $row->user_id, $actorId, $prefetched);
                 if ($summary === null) {
                     continue; // deleted account; the count self-heals
+                }
+                if (!isset($openProfiles[(int) $row->user_id])) {
+                    $summary = UserViewService::basicSummary($summary);
                 }
                 $items[] = array_merge($summary, [
                     ($status === PeepSoGroupRepository::PENDING_REQUEST ? 'requested_at' : 'invited_at')
@@ -566,17 +574,22 @@ final class GroupJoinRequestService
     }
 
     /**
-     * Owners and managers → their role. listGroupMembers orders by role rank
-     * in SQL (owner 1, manager/moderator 2, everyone else 3), so the first
+     * Owners and managers → their role, or null when the read did not run.
+     * The read orders by role rank in SQL (owner 1, manager/moderator 2, everyone else 3), so the first
      * 100 rows hold every owner and manager unless a group has more than 99
      * managers + moderators.
      *
-     * @return array<int, string>
+     * @return array<int, string>|null
      */
-    private static function adminRoster(int $groupId): array
+    private static function adminRoster(int $groupId): ?array
     {
+        $rows = PeepSoGroupRepository::listGroupMembersOrUnknown($groupId, 0, 100);
+        if ($rows === null) {
+            return null;
+        }
+
         $roster = [];
-        foreach (PeepSoGroupRepository::listGroupMembers($groupId, 0, 100) as $row) {
+        foreach ($rows as $row) {
             if (in_array((string) $row->role, self::ADMIN_ROLES, true)) {
                 $roster[(int) $row->user_id] = (string) $row->role;
             }

@@ -204,4 +204,21 @@ final class NftCommunityIntakeFlowTest extends TestCase
         self::assertStringContainsString('View collection image', $html);
         self::assertStringContainsString('Confirm and create community', $html);
     }
+
+    public function testThePreviewShowsHowManyPiecesTheCollectionHas(): void
+    {
+        foreach (['10000' => '10,000', '0' => '0', '' => 'not known'] as $stored => $shown) {
+            \NftCommunityIntakeSpy::$row->total_supply = $stored === '' ? null : (string) $stored;
+            $this->rememberPreview();
+            ob_start();
+            (new \ReflectionMethod(NftDiscoveryPage::class, 'render_collection_preview'))->invoke(null, 'evm');
+            self::assertStringContainsString('Pieces: ' . $shown . '<br>', (string) ob_get_clean());
+        }
+    }
+
+    public function testACollectionThatGrewIsStillTheReviewedOne(): void
+    {
+        \NftCommunityIntakeSpy::$row->total_supply = '11';
+        self::assertSame('community_created', $this->submit()['bcc_nftadd']);
+    }
 }

@@ -99,6 +99,9 @@ final class WordPressSignInGateTest extends TestCase
         self::assertSame([[WordPressSignInGate::class, 'noNativeSignUp'], PHP_INT_MAX, 1], $hooks['pre_option_users_can_register']);
         self::assertSame([[WordPressSignInGate::class, 'peepsoSignUpDisabled'], PHP_INT_MAX, 1], $hooks['peepso_filter_get_option_site_registration_disabled']);
         self::assertSame([[WordPressSignInGate::class, 'peepsoDataExportOff'], PHP_INT_MAX, 1], $hooks['peepso_filter_get_option_gdpr_enable']);
+        foreach (self::peepSoMarkdownOptions() as [$option]) {
+            self::assertSame([[WordPressSignInGate::class, 'peepsoMarkdownOff'], PHP_INT_MAX, 1], $hooks[$option] ?? null, $option);
+        }
     }
 
     /**
@@ -199,6 +202,32 @@ final class WordPressSignInGateTest extends TestCase
 
         self::assertSame(0, self::filtered('peepso_filter_get_option_gdpr_enable', 1, []), 'the stored setting alone');
         self::assertSame(0, self::filtered('peepso_filter_get_option_gdpr_enable', '1', [
+            [static fn($v): int => 1, 10],
+            [static fn($v): string => '1', 99],
+            [static fn($v): bool => true, PHP_INT_MAX - 1],
+        ]), 'filters that turn it back on, at every lower priority');
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function peepSoMarkdownOptions(): iterable
+    {
+        // Written out, not read from the class, so a dropped option fails.
+        yield 'posts'       => ['peepso_filter_get_option_md_post'];
+        yield 'comments'    => ['peepso_filter_get_option_md_comment'];
+        yield 'group about' => ['peepso_filter_get_option_md_groups_about'];
+        yield 'group rules' => ['peepso_filter_get_option_md_groups_rules'];
+        yield 'page about'  => ['peepso_filter_get_option_md_pages_about'];
+        yield 'page rules'  => ['peepso_filter_get_option_md_pages_rules'];
+    }
+
+    /** PeepSo's Markdown output is not used, whatever the stored setting or a filter at any lower priority says. */
+    #[DataProvider('peepSoMarkdownOptions')]
+    public function testPeepSoMarkdownIsOffWhateverCameBefore(string $hook): void
+    {
+        WordPressSignInGate::register();
+
+        self::assertSame(0, self::filtered($hook, 1, []), 'the stored setting alone');
+        self::assertSame(0, self::filtered($hook, '1', [
             [static fn($v): int => 1, 10],
             [static fn($v): string => '1', 99],
             [static fn($v): bool => true, PHP_INT_MAX - 1],

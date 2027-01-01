@@ -15,10 +15,12 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Repositories\ProbesReads;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\WalletSignalRepository;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -62,6 +64,7 @@ if (!defined('ABSPATH')) {
 class PageReadModelRepository
 {
     use GuardsReadFailures;
+    use ProbesReads;
 
     /** @var string Object-cache group. */
     private const CACHE_GROUP = 'bcc_page_rm';
@@ -78,6 +81,7 @@ class PageReadModelRepository
     private const FAILURE_FALLBACK_READ  = 'fallback_score_read_failed';
     private const FAILURE_UPSERT         = 'read_model_upsert_failed';
     private const FAILURE_PAGE_LIST_READ = 'page_list_read_failed';
+    private const FAILURE_CLAIM_READ     = 'verified_claim_read_failed';
     private const FAILURE_OTHER          = 'sync_failed';
 
     /** @var string Explicit column list — must match schema-project.php. */
@@ -315,11 +319,45 @@ class PageReadModelRepository
     }
 
     /**
+     * The claim mark: does the page's owner hold the verified owner claim on
+     * what the page stands for, and nobody else?
+     *
+     * A validator page is answered by its verified operators, however the page
+     * is tied to its validator, as every operator decision is: a page two
+     * members hold is contested and carries no mark. Any other page follows
+     * the collection rule of the picture route. Neither carries it while
+     * somebody else holds an owner row on the page itself.
+     *
+     * @throws RepositoryException|RepositoryReadFailure when a read failed: a
+     *         stored mark must not go because it could not be read
+     */
+    private static function ownerAloneHoldsTheClaim(int $ownerId, int $pageId): bool
+    {
+        $operators = array_column(ClaimRepository::ownerClaimsForPageStrict($pageId, false), 'user_id');
+        if ($operators === []) {
+            $GLOBALS['wpdb']->last_error = '';
+            $holds = ClaimRepository::userHasVerifiedClaimOnPage($ownerId, $pageId);
+            if (strlen((string) $GLOBALS['wpdb']->last_error) > 0) {
+                throw new RepositoryException(self::FAILURE_CLAIM_READ);
+            }
+        } else {
+            $holds = array_diff($operators, [$ownerId]) === [];
+        }
+        if (!$holds) {
+            return false;
+        }
+        $owners = array_column(ClaimRepository::verifiedOwnerRowsForEntityStrict('page', $pageId), 'user_id');
+
+        return array_diff($owners, [$ownerId]) === [];
+    }
+
+    /**
      * Upsert a single page's read model from the current source-of-truth tables.
      *
      * Pulls trust score, votes, endorsements from bcc_trust_page_scores,
-     * owner from PageOwnerResolver, followers from usermeta, page_type
-     * from postmeta, verified status from user_info.
+     * owner from PageOwnerResolver, watchers from the follow rows
+     * (PageFollowRepository), page_type from postmeta, verified status
+     * from user_info.
      *
      * @throws \Throwable when the sync did not complete. Nothing was written:
      *                    a score read that did not run is never mistaken for
@@ -359,12 +397,12 @@ class PageReadModelRepository
         // shared score-row locks while WordPress resolves meta caches.
         $pageType = self::effectivePageTypeFromMeta(get_post_meta($pageId, '_bcc_page_type', true));
 
-        // Pre-resolve owner so we can fetch follower count before locking.
         $resolver = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver();
         $preOwnerId = $resolver->getPageOwner($pageId);
-        $followerCount = $preOwnerId
-            ? (int) get_user_meta($preOwnerId, 'peepso_followers_count', true)
-            : 0;
+        $authorId   = (int) $post->post_author;
+
+        // null: could not be read, so the upsert below keeps the stored number.
+        $followerCount = PageFollowRepository::watcherCountOrUnknown($pageId);
 
         // Wrap the entire read-compute-write in a transaction to prevent
         // a concurrent vote/endorsement from landing between the source
@@ -373,7 +411,7 @@ class PageReadModelRepository
         // calls become SAVEPOINTs (callers inside an outer TX will not
         // silently auto-commit via raw START TRANSACTION).
         try {
-            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $followerCount) {
+            \BCC\Trust\Core\Security\TransactionManager::run(function () use ($pageId, $pageType, $preOwnerId, $authorId, $followerCount) {
                 global $wpdb;
 
                 $scores_table    = TableRegistry::scores();
@@ -432,12 +470,6 @@ class PageReadModelRepository
             $ownerId = $preOwnerId;
         }
 
-        // If the authoritative owner differs from the pre-resolved one,
-        // re-fetch follower count for the correct user.
-        if ($ownerId && $ownerId !== $preOwnerId) {
-            $followerCount = (int) get_user_meta($ownerId, 'peepso_followers_count', true);
-        }
-
         // ── Verified status ─────────────────────────────────────────────
         $isVerified = 0;
         if ($ownerId) {
@@ -449,14 +481,11 @@ class PageReadModelRepository
         }
 
         // ── On-chain claim-verified status ──────────────────────────────
-        // "Claim-verified" = this page has at least one verified
-        // operator/creator claim (validator or collection), resolved via
-        // the same filter ClaimRepository::getPrimaryClaimsByPageIds uses.
         // Distinct from is_verified (owner EMAIL verification) — this is
-        // on-chain ownership. A single bounded batch call for one page.
-        $hasVerifiedClaim = \BCC\Trust\Onchain\Repositories\ClaimRepository::getPrimaryClaimsByPageIds([$pageId]) !== []
-            ? 1
-            : 0;
+        // on-chain ownership. The page's author must be that owner too: the
+        // score row can still name a former one. A page without an author
+        // asks nothing.
+        $hasVerifiedClaim = $authorId > 0 && $authorId === $ownerId && self::ownerAloneHoldsTheClaim($ownerId, $pageId) ? 1 : 0;
 
         // ── Social verification + wallet data ──────────────────────────
         $ghUsername  = null;
@@ -542,7 +571,7 @@ class PageReadModelRepository
                 vote_count          = VALUES(vote_count),
                 unique_voters       = VALUES(unique_voters),
                 endorsement_count   = VALUES(endorsement_count),
-                follower_count      = VALUES(follower_count),
+                follower_count      = IF(%d = 1, VALUES(follower_count), follower_count),
                 page_type           = VALUES(page_type),
                 is_verified         = VALUES(is_verified),
                 has_verified_claim  = VALUES(has_verified_claim),
@@ -566,7 +595,7 @@ class PageReadModelRepository
             $score ? (int) $score->vote_count : 0,
             $score ? (int) $score->unique_voters : 0,
             $score ? (int) $score->endorsement_count : 0,
-            $followerCount,
+            $followerCount ?? 0,
             $pageType,
             $isVerified,
             $hasVerifiedClaim,
@@ -576,7 +605,8 @@ class PageReadModelRepository
             $xFollowers,
             $hasWallet,
             $score && !empty($score->last_vote_at) ? $score->last_vote_at : null,
-            $lastEndorsementAt
+            $lastEndorsementAt,
+            $followerCount === null ? 0 : 1
         ));
 
         // The write fails closed too. An unchecked failed upsert used to let
@@ -675,17 +705,30 @@ class PageReadModelRepository
      */
     public function syncAll(int $batchSize = 200): int
     {
+        return $this->runFullSync($batchSize)['synced'];
+    }
+
+    /**
+     * syncAll(), for a caller that must know whether every page was reached.
+     *
+     * @return array{synced: int, list_read: bool} list_read is false when the
+     *         page list, or a later part of it, could not be read: pages may
+     *         be missing from the run. True for a site without pages, and
+     *         when single pages failed: those are counted in the summary.
+     */
+    public function runFullSync(int $batchSize = 200): array
+    {
         global $wpdb;
 
-        $synced = 0;
-        $failed = 0;
+        $synced   = 0;
+        $listRead = true;
+        $failed   = 0;
         /** @var array<string, int> $failureReasons */
         $failureReasons = [];
         $offset = 0;
 
         do {
-            $wpdb->last_error = '';
-            $pageIds = $wpdb->get_col($wpdb->prepare(
+            $pages = self::trustedRows((string) $wpdb->prepare(
                 "SELECT ID FROM {$wpdb->posts}
                  WHERE post_type = 'peepso-page' AND post_status = 'publish'
                  ORDER BY ID ASC
@@ -695,15 +738,15 @@ class PageReadModelRepository
             ));
 
             // A page list that could not be read is not an empty site.
-            $listError = (string) $wpdb->last_error;
-            if (strlen($listError) > 0) {
+            if ($pages === null) {
+                $listRead = false;
                 $failureReasons[self::FAILURE_PAGE_LIST_READ] = ($failureReasons[self::FAILURE_PAGE_LIST_READ] ?? 0) + 1;
                 break;
             }
 
-            foreach ($pageIds as $id) {
+            foreach ($pages as $page) {
                 try {
-                    $this->syncPageInternal((int) $id, false);
+                    $this->syncPageInternal((int) ($page->ID ?? 0), false);
                     $synced++;
                 } catch (\Throwable $e) {
                     $failed++;
@@ -713,9 +756,13 @@ class PageReadModelRepository
             }
 
             $offset += $batchSize;
-        } while (count($pageIds) === $batchSize);
+        } while (count($pages) === $batchSize);
 
-        wp_cache_set('rm_has_data', $synced > 0 ? 1 : 0, self::CACHE_GROUP, 3600);
+        // Nothing synced because the list was unreadable says nothing about
+        // the table: leave the flag to hasData().
+        if ($listRead || $synced > 0) {
+            wp_cache_set('rm_has_data', $synced > 0 ? 1 : 0, self::CACHE_GROUP, 3600);
+        }
 
         if (class_exists('\\BCC\\Core\\Log\\Logger')) {
             $summary = [
@@ -730,7 +777,7 @@ class PageReadModelRepository
             }
         }
 
-        return $synced;
+        return ['synced' => $synced, 'list_read' => $listRead];
     }
 
     /**
@@ -741,7 +788,7 @@ class PageReadModelRepository
     private static function failureReason(\Throwable $e): string
     {
         if ($e instanceof RepositoryException
-            && in_array($e->getMessage(), [self::FAILURE_AGGREGATE_READ, self::FAILURE_FALLBACK_READ, self::FAILURE_UPSERT], true)
+            && in_array($e->getMessage(), [self::FAILURE_AGGREGATE_READ, self::FAILURE_FALLBACK_READ, self::FAILURE_UPSERT, self::FAILURE_CLAIM_READ], true)
         ) {
             return $e->getMessage();
         }

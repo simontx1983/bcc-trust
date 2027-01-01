@@ -4,42 +4,140 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A full run of main by hand, for example before a production release. It
+  # never deploys: deploy.yml takes only runs started by a push.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The kind of run is part of the name: a run by hand on main must not cancel,
+  # or be cancelled by, the run that a merge waits for.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PLUGINS: ${{ github.workspace }}/app/public/wp-content/plugins
+
+# ── What runs when ──────────────────────────────────────────────────────────
+#
+# A pull request always runs everything. After its merge, main is usually the
+# very same code with the very same bcc-core, and testing it again finds nothing
+# new. So on a push to main `same-inputs` compares first:
+#
+#   same        the tests are skipped; the log names the run that tested this
+#   different   (or not provable) the full run, as on a pull request
+#   no answer   the run ends red and nothing is deployed
+#
+# Repeat a red run on main with "Re-run all jobs". "Re-run failed jobs" keeps the
+# bcc-core commit of the first attempt, and ends red once bcc-core has moved.
+#
+# `main-result` decides at the end whether the run is green. A new job must be
+# added to its `needs` and to the list in .github/scripts/same-inputs.php;
+# same-inputs.test.php fails until both are done.
+#
+# A job that another one `needs` must never carry a required check name itself:
+# when its `needs` fail it is skipped, and GitHub counts a skipped required
+# check as passed. The required names are on the two closing jobs `php` and
+# `integration`, which always run on a pull request.
+
 jobs:
-  php:
-    name: PHP — PHPStan L8 · PHPUnit · guardrails
+  # Read once, so that all jobs of a run use the same bcc-core. Runs no code of
+  # this repository.
+  inputs:
+    name: Which bcc-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core: ${{ steps.core.outputs.sha }}
+    steps:
+      - id: core
+        name: The commit bcc-core's main is at
+        run: |
+          # A run by hand carries the required names, so it is for main only.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::a run by hand is for main only; a branch is tested by its pull request"; exit 1
+          fi
+          SHA="$(git ls-remote https://github.com/simontx1983/bcc-core.git refs/heads/main | cut -f1)"
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not read bcc-core's main"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "bcc-core: $SHA"
+
+  same-inputs:
+    name: Same inputs as the pull request
+    needs: [inputs]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job may read GitHub's records of other runs, and only read.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      answer: ${{ steps.compare.outputs.answer }}
+    steps:
+      # With main's history, to know every .github/ it has had, but without the
+      # old files themselves.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: app/public/wp-content/plugins/bcc-trust
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
+          path: app/public/wp-content/plugins/bcc-core
+      # The extensions of all jobs together: each job is compared with this one.
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: gmp, mbstring, intl, imagick, mysqli
+          tools: composer:v2
+          coverage: none
+      - id: compare
+        name: Compare with the pull request's run
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/same-inputs.php" "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core" "$BEFORE"
+
+  # The PHP checks run as two halves side by side, php-unit and php-static.
+  # The `php` job below them carries the check name that main requires, and
+  # is green only when both halves are.
+  php-unit:
+    name: PHP unit tests
+    needs: [inputs, same-inputs]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Checked out INTO the WordPress plugins layout so arch-guardrails.sh
     # resolves its sibling-plugin paths (scripts/../../<plugin>).
     defaults:
       run:
         working-directory: app/public/wp-content/plugins/bcc-trust
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: app/public/wp-content/plugins/bcc-trust
 
       # bcc-trust's phpstan.neon scans ../bcc-core/src for cross-plugin type
       # resolution (ServiceLocator, DB helpers, logging). Check out the public
       # sibling into the WP layout so the path resolves.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           # gmp is required by simplito/elliptic-php (on-chain crypto).
           #
           # ⚠ imagick is here for ONE suite, and its absence does not fail
@@ -53,6 +151,89 @@ jobs:
           extensions: gmp, mbstring, intl, imagick
           tools: composer:v2
           coverage: none
+
+      # Before the first step that runs code of the pull request.
+      - name: Note what this job runs on
+        working-directory: ${{ runner.temp }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" unit "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
+
+      # `install`, not `update` — see the note in php-static below (#379).
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      # The same tests as `composer test`, in four parts at the same time on this
+      # one machine. Red too when a test on PHPUnit's own list didn't run.
+      - name: Unit tests
+        run: php .github/scripts/unit-tests-in-parts.php 4
+
+      # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
+      # skips itself when imagick is absent — correct on a developer machine,
+      # wrong here, because this job is the only place that strip is proven to
+      # remove BYTES rather than merely to have been attempted.
+      #
+      # TWO flags, closing two DIFFERENT false greens, both measured:
+      #
+      #   --fail-on-skipped          without imagick the suite prints
+      #                              "OK, but some tests were skipped!" and
+      #                              exits 0. Measured: plain 0, flagged 1.
+      #   --fail-on-empty-test-suite a --filter that matches NOTHING prints
+      #                              "No tests executed!" and also exits 0,
+      #                              so renaming or deleting the class would
+      #                              silently retire this guard. Measured:
+      #                              bogus filter 0 plain, 1 flagged.
+      #
+      # Neither flag substitutes for the other: a real filter with no imagick
+      # still exits 0 under --fail-on-empty-test-suite alone.
+      - name: Cover-image EXIF strip actually ran (not skipped, not vanished)
+        run: |
+          vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
+            --fail-on-skipped --fail-on-empty-test-suite
+
+  # The mutation controls write planted defects into the real source files,
+  # so they must never share a checkout with the unit tests above.
+  php-static:
+    name: PHP static checks and controls
+    needs: [inputs, same-inputs]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
+    runs-on: ubuntu-latest
+    # Composer's script timeout is off (process-timeout 0), so cap the job
+    # here instead of GitHub's 360-minute default.
+    timeout-minutes: 30
+    # Checked out INTO the WordPress plugins layout so arch-guardrails.sh
+    # resolves its sibling-plugin paths (scripts/../../<plugin>).
+    defaults:
+      run:
+        working-directory: app/public/wp-content/plugins/bcc-trust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: app/public/wp-content/plugins/bcc-trust
+
+      # bcc-trust's phpstan.neon scans ../bcc-core/src for cross-plugin type
+      # resolution (ServiceLocator, DB helpers, logging). Check out the public
+      # sibling into the WP layout so the path resolves.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
+          path: app/public/wp-content/plugins/bcc-core
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          # gmp is required by simplito/elliptic-php (on-chain crypto).
+          # Same extensions as php-unit, so both halves run the same PHP.
+          extensions: gmp, mbstring, intl, imagick
+          tools: composer:v2
+          coverage: none
+
+      # Before the first step that runs code of the pull request.
+      - name: Note what this job runs on
+        working-directory: ${{ runner.temp }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" static "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
+
+      - name: Tests of the comparison that lets main skip a second run
+        run: php .github/scripts/same-inputs.test.php
 
       # ⚠ BEFORE `composer install`, and deliberately so. The committed vendor/ is
       # what the deploy rsyncs to staging and production; installing first would
@@ -77,32 +258,6 @@ jobs:
 
       - name: PHPStan (level 8)
         run: composer phpstan
-
-      - name: Unit tests
-        run: composer test
-
-      # ⚠⚠ A SKIPPED TEST READS AS A PASSING TEST. The EXIF-strip suite
-      # skips itself when imagick is absent — correct on a developer machine,
-      # wrong here, because this job is the only place that strip is proven to
-      # remove BYTES rather than merely to have been attempted.
-      #
-      # TWO flags, closing two DIFFERENT false greens, both measured:
-      #
-      #   --fail-on-skipped          without imagick the suite prints
-      #                              "OK, but some tests were skipped!" and
-      #                              exits 0. Measured: plain 0, flagged 1.
-      #   --fail-on-empty-test-suite a --filter that matches NOTHING prints
-      #                              "No tests executed!" and also exits 0,
-      #                              so renaming or deleting the class would
-      #                              silently retire this guard. Measured:
-      #                              bogus filter 0 plain, 1 flagged.
-      #
-      # Neither flag substitutes for the other: a real filter with no imagick
-      # still exits 0 under --fail-on-empty-test-suite alone.
-      - name: Cover-image EXIF strip actually ran (not skipped, not vanished)
-        run: |
-          vendor/bin/phpunit --filter CoverImageMetadataStripBehaviourTest \
-            --fail-on-skipped --fail-on-empty-test-suite
 
       - name: Architecture guardrails (incl. PHP syntax)
         run: bash scripts/arch-guardrails.sh bcc-trust
@@ -243,15 +398,42 @@ jobs:
             exit 1
           fi
 
-  integration:
-    name: PHP integration (MySQL)
+  # ⚠ This job's NAME is a required check on main. Keep it.
+  #
+  # ⚠ `if: always()` and the comparison with `success` belong together. When a
+  # half fails, a job that only `needs` it is SKIPPED, and GitHub counts a
+  # skipped required check as passed. So this job always runs, and anything
+  # but `success` (failure, cancelled, skipped) turns it red.
+  php:
+    name: PHP — PHPStan L8 · PHPUnit · guardrails
+    needs: [same-inputs, php-unit, php-static]
+    if: ${{ always() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both halves passed
+        env:
+          UNIT: ${{ needs.php-unit.result }}
+          STATIC: ${{ needs.php-static.result }}
+        run: |
+          echo "PHP unit tests                 : $UNIT"
+          echo "PHP static checks and controls : $STATIC"
+          if [ "$UNIT" != "success" ] || [ "$STATIC" != "success" ]; then
+            echo "::error::Both halves must end in success. See the job that did not."
+            exit 1
+          fi
+
+  integration-mysql:
+    name: PHP integration tests (MySQL)
+    needs: [inputs, same-inputs]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
     timeout-minutes: 45
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
         env:
           MYSQL_ROOT_PASSWORD: root
         ports:
@@ -259,6 +441,7 @@ jobs:
         options: >-
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval=5s --health-timeout=5s --health-retries=15
+          --tmpfs /var/lib/mysql
     defaults:
       run:
         working-directory: app/public/wp-content/plugins/bcc-trust
@@ -269,25 +452,32 @@ jobs:
       BCC_TEST_DB_PASS: root
       BCC_TEST_DB_NAME: bcc_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: app/public/wp-content/plugins/bcc-trust
 
       # The integration bootstrap requires bcc-core's DB.php (table-name
       # resolution for the claims/validators/collections/wallet_links
       # schemas) — same adjacent checkout the phpstan job uses.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
-      # `install`, not `update` — see the note in the php job above (#379).
+
+      # Before the first step that runs code of the pull request.
+      - name: Note what this job runs on
+        working-directory: ${{ runner.temp }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" mysql "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
+
+      # `install`, not `update` — see the note in the php-static job above (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       # F-96: --fail-on-skipped, in CI only. A fresh CI database trips none of
@@ -297,16 +487,34 @@ jobs:
       - name: Integration tests (real $wpdb vs MySQL)
         run: composer test:integration -- --fail-on-skipped
 
+  # ⚠ This job's NAME is a required check on main. Keep it, and see `php` above
+  # for why it is a job of its own.
+  integration:
+    name: PHP integration (MySQL)
+    needs: [same-inputs, integration-mysql]
+    if: ${{ always() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The MySQL tests passed
+        env:
+          MYSQL: ${{ needs.integration-mysql.result }}
+        run: |
+          echo "PHP integration tests (MySQL): $MYSQL"
+          [ "$MYSQL" = "success" ] || { echo "::error::It must end in success. See that job."; exit 1; }
+
   # F-96 part 4: the one authorization control that needs a real engine. It
   # re-runs integration tests once per planted defect, which is too slow to
-  # share the integration job's 30-minute cap, so it gets its own job.
+  # share the integration job, so it gets its own.
   mutation-controls-db:
     name: Verified-operator resolver mutation controls (MySQL)
+    needs: [inputs, same-inputs]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
         env:
           MYSQL_ROOT_PASSWORD: root
         ports:
@@ -324,19 +532,26 @@ jobs:
       BCC_TEST_DB_PASS: root
       BCC_TEST_DB_NAME: bcc_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: app/public/wp-content/plugins/bcc-trust
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
+
+      # Before the first step that runs code of the pull request.
+      - name: Note what this job runs on
+        working-directory: ${{ runner.temp }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" controls-db "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
+
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: Verified-operator resolver (post_meta leg) mutation controls
@@ -347,15 +562,17 @@ jobs:
   # decided, complete "not owned" does. This is the access-control guard for
   # gated communities: a test that quietly stopped constraining it would let
   # holders be thrown out (or non-holders kept) with CI green. 39 controls,
-  # unit + integration halves; ~19 min on a local Windows run, so it gets its
-  # own job and a longer cap than the 30 minutes the other jobs use.
+  # unit + integration halves; ~19 min on a local Windows run, about 10
+  # on GitHub, so it gets its own job.
   mutation-controls-revocation:
     name: NFT membership revocation mutation controls (MySQL)
+    needs: [inputs, same-inputs]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
         env:
           MYSQL_ROOT_PASSWORD: root
         ports:
@@ -379,19 +596,26 @@ jobs:
       # instead of passing with the integration controls never run.
       REQUIRE_DB: '1'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: app/public/wp-content/plugins/bcc-trust
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, intl, mbstring, mysqli
           tools: composer:v2
           coverage: none
+
+      # Before the first step that runs code of the pull request.
+      - name: Note what this job runs on
+        working-directory: ${{ runner.temp }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" controls-revocation "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
+
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: NFT membership revocation fail-safe mutation controls
@@ -406,10 +630,13 @@ jobs:
   # job; it does not replace it.
   integration-mariadb:
     name: PHP integration (MariaDB 11.8 — production engine)
+    needs: [inputs, same-inputs]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.same-inputs.outputs.answer == 'different') }}
     runs-on: ubuntu-latest
     # Composer's script timeout is off (process-timeout 0), so cap the job
     # here instead of GitHub's 360-minute default.
-    timeout-minutes: 30
+    # The slowest good runs take 17 minutes (December 2026).
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: app/public/wp-content/plugins/bcc-trust
@@ -420,13 +647,14 @@ jobs:
       BCC_TEST_DB_PASS: root
       BCC_TEST_DB_NAME: bcc_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: app/public/wp-content/plugins/bcc-trust
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: simontx1983/bcc-core
+          ref: ${{ needs.inputs.outputs.core || 'bcc-core-commit-unknown' }}
           path: app/public/wp-content/plugins/bcc-core
 
       # `docker run`, not a service container: services cannot pass server
@@ -436,7 +664,7 @@ jobs:
         working-directory: .
         run: |
           docker run -d --name mariadb -p 3306:3306 -e MARIADB_ROOT_PASSWORD=root \
-            mariadb:11.8.9 \
+            mariadb:11.8.9@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc \
             --sql-mode=NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION \
             --transaction-isolation=READ-COMMITTED \
             --innodb-lock-wait-timeout=50 \
@@ -454,11 +682,17 @@ jobs:
 
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.3'
+          php-version: '8.5'
           extensions: gmp, mbstring, mysqli
           tools: composer:v2
           coverage: none
-      # `install`, not `update` — see the note in the php job above (#379).
+
+      # Before the first step that runs code of the pull request.
+      - name: Note what this job runs on
+        working-directory: ${{ runner.temp }}
+        run: php "$PLUGINS/bcc-trust/.github/scripts/note-inputs.php" mariadb "$PLUGINS/bcc-trust" "$PLUGINS/bcc-core"
+
+      # `install`, not `update` — see the note in the php-static job above (#379).
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: Integration tests — MariaDB compatibility group
@@ -467,3 +701,21 @@ jobs:
             --fail-on-empty-test-suite --log-junit "$RUNNER_TEMP/mariadb-junit.xml"
           # A group filter that matches nothing must not pass as a green run.
           php -r '$n = count(simplexml_load_file($argv[1])->xpath("//testcase")); echo "MariaDB compatibility tests executed: {$n}\n"; exit($n >= 18 ? 0 : 1);' "$RUNNER_TEMP/mariadb-junit.xml"
+
+  # Decides whether a run on main is green, and with it whether it is deployed:
+  # everything tested here, or everything proven to be the same. One job skipped
+  # by mistake, or no answer from the comparison, is red.
+  main-result:
+    name: Main is tested
+    needs: [inputs, same-inputs, php-unit, php-static, php, integration-mysql, integration, mutation-controls-db, mutation-controls-revocation, integration-mariadb]
+    if: ${{ always() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: All tested, or all proven the same
+        env:
+          EVENT: ${{ github.event_name }}
+          ANSWER: ${{ needs.same-inputs.outputs.answer }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: php .github/scripts/main-result.php

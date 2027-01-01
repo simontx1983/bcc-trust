@@ -12,8 +12,9 @@ use PHPUnit\Framework\TestCase;
  * F-550 prerequisite, against the REAL database: `vote_account` on
  * wp_bcc_onchain_validators.
  *   - dbDelta adds the column to a table that predates it (the deploy path).
- *   - ValidatorRepository::bulkUpsert() stores, backfills and clears it for a
- *     fetcher that sends it, and never touches it for one that doesn't.
+ *   - ValidatorRepository::bulkUpsert() stores it with a new row, never
+ *     replaces a stored one unless the entry was accepted for the row, and
+ *     never touches it for a fetcher that doesn't send it.
  */
 final class ValidatorVoteAccountIntegrationTest extends TestCase
 {
@@ -96,24 +97,24 @@ final class ValidatorVoteAccountIntegrationTest extends TestCase
         self::assertTrue($has(), 'dbDelta added the column on the existing table');
     }
 
-    public function testASolanaRowIsStoredBackfilledAndCleared(): void
+    /** ⭐ A stored vote account is replaced only by an entry that was accepted for the row. */
+    public function testAStoredVoteAccountIsReplacedOnlyByAnAcceptedEntry(): void
     {
         ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', self::VOTE_A)], 3600);
         self::assertSame(self::VOTE_A, $this->storedVote('f550nodeA'), 'inserted with it');
 
-        $GLOBALS['wpdb']->query("UPDATE `" . ValidatorRepository::table() . "` SET vote_account = NULL WHERE operator_address = 'f550nodeA'");
-        $stats = ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', self::VOTE_A)], 3600);
+        foreach ([self::VOTE_B, null] as $sent) {
+            $stats = ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', $sent, 'Renamed')], 3600);
+            self::assertSame(1, $stats['unchanged']);
+            self::assertSame(self::VOTE_A, $this->storedVote('f550nodeA'));
+        }
+
+        ValidatorRepository::bulkUpsert([$this->incoming('f550nodeC', self::VOTE_A)], 3600);
+        self::assertNull($this->storedVote('f550nodeC'), 'and it makes no second row');
+
+        $stats = ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', self::VOTE_B) + ['accept_vote_account' => true]], 3600);
         self::assertSame(1, $stats['updated']);
-        self::assertSame(self::VOTE_A, $this->storedVote('f550nodeA'), 'a row from before the column is backfilled');
-
-        $stats = ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', self::VOTE_A)], 3600);
-        self::assertSame(1, $stats['unchanged'], 'the same value is no write');
-
-        ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', self::VOTE_B)], 3600);
-        self::assertSame(self::VOTE_B, $this->storedVote('f550nodeA'), 'a changed value is written');
-
-        ValidatorRepository::bulkUpsert([$this->incoming('f550nodeA', null)], 3600);
-        self::assertNull($this->storedVote('f550nodeA'), 'an identity the fetcher cannot trust clears it');
+        self::assertSame(self::VOTE_B, $this->storedVote('f550nodeA'));
     }
 
     public function testAFetcherThatDoesNotSendItNeverTouchesIt(): void

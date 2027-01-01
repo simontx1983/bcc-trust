@@ -6,7 +6,6 @@ use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\PeepSoPageResolver;
 use BCC\Trust\Core\Services\TrustScoreService;
-use BCC\Trust\Core\ValueObjects\PageScore;
 use BCC\Core\Log\Logger;
 
 if (!defined('ABSPATH')) {
@@ -25,6 +24,9 @@ if (!defined('ABSPATH')) {
  */
 final class RepairService
 {
+    /** Pages createMissingScoreRows() looks at in one step. */
+    private const MISSING_PAGES_STEP = 200;
+
     /**
      * Register all admin_post_* and admin_init hooks.
      *
@@ -218,88 +220,11 @@ final class RepairService
     {
         $this->securityCheck();
 
-        $scoreRepo      = Plugin::instance()->scoreRepository();
-        $voteRepo       = Plugin::instance()->voteRepository();
-
-        if (!$scoreRepo->tableExists()) {
+        if (!Plugin::instance()->scoreRepository()->tableExists()) {
             wp_die('Trust scores table missing.');
         }
 
-        $results = [
-            'action'              => 'score_recalc',
-            'pages_recalculated'  => 0,
-            'users_updated'       => 0,
-        ];
-
-        $maxConfidenceVotes = BCC_TRUST_MAX_CONFIDENCE_VOTES;
-
-        $offset = 0;
-        $batchSize = 1000;
-        do {
-            $pageIds = $scoreRepo->getAllPageIds($batchSize, $offset);
-
-            foreach ($pageIds as $page_id) {
-                // F-101: never rewrite a score from a FAILED vote read (it
-                // used to read as zero votes); leave the page as it is.
-                try {
-                    $vote_stats = $voteRepo->getPageStatsOrFail($page_id);
-                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
-                    $results['details'][] = "Skipped page #{$page_id}: its votes could not be read, score left unchanged";
-                    continue;
-                }
-
-                $existing = $scoreRepo->getRawRow($page_id);
-                $onchainBonus = (float) ($existing->onchain_bonus ?? 0.0);
-
-                $voteCount     = (int)   ($vote_stats->total_votes ?? 0);
-                $positiveScore = (float) ($vote_stats->total_positive_weight ?? 0);
-                $negativeScore = (float) ($vote_stats->total_negative_weight ?? 0);
-                $uniqueVoters  = (int)   ($vote_stats->unique_voters ?? 0);
-
-                // Canonical formula — single source of truth in PageScore.
-                // When voteCount is 0 the vote terms are zero, so computeExpectedTotal
-                // degenerates to NEUTRAL + bonuses (same as the prior branch).
-                $total_score = PageScore::computeExpectedTotal(
-                    $voteCount > 0 ? $positiveScore : 0.0,
-                    $voteCount > 0 ? $negativeScore : 0.0,
-                    $onchainBonus
-                );
-
-                $volumeConfidence    = min(1, $voteCount / $maxConfidenceVotes);
-                $diversityConfidence = $uniqueVoters / max(1, $voteCount);
-                $confidence          = ($volumeConfidence * 0.6) + ($diversityConfidence * 0.4);
-
-                // §J.12: repair must reproduce the SAME tier the canonical
-                // ladder would write, gate included — otherwise a repair run
-                // silently re-mints elites that the gate demoted.
-                $nativeScore = TrustScoreService::computeNative(
-                    $voteCount > 0 ? $positiveScore : 0.0,
-                    $voteCount > 0 ? $negativeScore : 0.0
-                );
-                $tier = $this->determineTier(
-                    $total_score,
-                    $nativeScore,
-                    TrustScoreService::resolveEliteEligible(
-                        $existing->elite_eligible ?? null,
-                        isset($existing->elite_eligible_at) ? (string) $existing->elite_eligible_at : null
-                    )
-                );
-
-                $scoreRepo->updateCalculatedScore($page_id, [
-                    'total_score'        => $total_score,
-                    'positive_score'     => $positiveScore,
-                    'negative_score'     => $negativeScore,
-                    'vote_count'         => $voteCount,
-                    'unique_voters'      => $uniqueVoters,
-                    'confidence_score'   => $confidence,
-                    'reputation_tier'    => $tier,
-                ]);
-
-                $results['pages_recalculated']++;
-            }
-
-            $offset += $batchSize;
-        } while (count($pageIds) === $batchSize);
+        $results = ['action' => 'score_recalc'] + $this->recalculateEveryScore();
 
         // Sync read model after bulk score recalculation.
         Plugin::instance()->pageReadModelRepository()->syncAll();
@@ -311,6 +236,52 @@ final class RepairService
         ]);
         wp_safe_redirect(admin_url('admin.php?page=bcc-system-repair'));
         exit;
+    }
+
+    /** Score rows recalculateEveryScore() reads in one step. */
+    private const SCORE_STEP = 1000;
+
+    /**
+     * Put every score in the queue of the normal recalculation, then run that
+     * queue once. The queue has its own time budget and lock; what it doesn't
+     * reach now stays queued for its next five-minute run.
+     *
+     * No formula of its own: a score has six stored parts, and only
+     * {@see TrustScoreService} and the recalculation know them all.
+     *
+     * The total and tier are first written anew from the row's own parts.
+     * PageScore refuses a row that doesn't add up, so without this the
+     * recalculation could not even load the pages that need it most.
+     *
+     * @return array{pages_queued: int, pages_still_waiting: int}
+     * @throws \BCC\Trust\Core\Exceptions\RepositoryException when the queue could not be written
+     */
+    private function recalculateEveryScore(): array
+    {
+        $scoreRepo = Plugin::instance()->scoreRepository();
+        $queued    = 0;
+        $offset    = 0;
+
+        do {
+            // One entry per row; a page with several categories comes several times.
+            $rows    = $scoreRepo->getAllPageIds(self::SCORE_STEP, $offset);
+            $pageIds = array_values(array_unique($rows));
+
+            foreach ($pageIds as $pageId) {
+                $scoreRepo->refreshTier($pageId);
+            }
+            $scoreRepo->flagPagesForRecalculation($pageIds);
+
+            $queued += count($pageIds);
+            $offset += self::SCORE_STEP;
+        } while (count($rows) === self::SCORE_STEP);
+
+        Plugin::instance()->cronService()->processRecalculations();
+
+        return [
+            'pages_queued'        => $queued,
+            'pages_still_waiting' => $scoreRepo->countPendingRecalc(),
+        ];
     }
 
     // ── Clean Devices ───────────────────────────────────────────────────
@@ -527,7 +498,6 @@ final class RepairService
         $this->securityCheck();
 
         $scoreRepo      = Plugin::instance()->scoreRepository();
-        $voteRepo       = Plugin::instance()->voteRepository();
         $fraudRepo      = Plugin::instance()->fraudAnalysisRepository();
 
         $results = [
@@ -539,38 +509,13 @@ final class RepairService
                                            // It does NOT create posts —
                                            // ValidatorPageMinter owns that.
             'fraud_deleted'         => 0,
-            'pages_recalculated'    => 0,
             'details'               => [],
         ];
 
-        $maxConfidenceVotes = BCC_TRUST_MAX_CONFIDENCE_VOTES;
-
         // STEP 1: Create missing page scores
-        $missing_pages = $scoreRepo->getMissingPages();
-        $results['details'][] = 'Found ' . count($missing_pages) . ' pages missing score entries';
-
-        foreach ($missing_pages as $page) {
-            // getMissingPages returns rows whose numeric columns are the
-            // int|numeric-string union that $wpdb always emits; cast at the
-            // boundary so all downstream calls receive int, not the union.
-            $page_id  = (int) $page->ID;
-            $owner_id = (int) $page->post_author;
-
-            // Try to get correct owner from PeepSo
-            $correct_owner = PeepSoPageResolver::getOwnerId($page_id);
-            if ($correct_owner && $correct_owner > 0) {
-                $owner_id = $correct_owner;
-            }
-
-            if ($scoreRepo->existsForPage($page_id)) {
-                continue;
-            }
-
-            if ($scoreRepo->insertDefaultScore($page_id, $owner_id)) {
-                $results['score_rows_backfilled']++;
-                $results['details'][] = "Inserted score row for existing page #{$page_id} - {$page->post_title}";
-            }
-        }
+        $inserted = $this->createMissingScoreRows();
+        $results['score_rows_backfilled'] = count($inserted);
+        $results['details'] = array_merge($results['details'], $inserted);
 
         // STEP 2: Fix orphaned fraud analysis records
         $orphaned_fraud = $fraudRepo->getOrphaned();
@@ -583,72 +528,8 @@ final class RepairService
             }
         }
 
-        // STEP 3: Run enhanced score recalculation on ALL pages
-        $offset = 0;
-        $batchSize = 1000;
-        do {
-            $pageIds = $scoreRepo->getAllPageIds($batchSize, $offset);
-
-            foreach ($pageIds as $page_id) {
-                // F-101: never rewrite a score from a FAILED vote read (it
-                // used to read as zero votes); leave the page as it is.
-                try {
-                    $vote_stats = $voteRepo->getPageStatsOrFail($page_id);
-                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
-                    $results['details'][] = "Skipped page #{$page_id}: its votes could not be read, score left unchanged";
-                    continue;
-                }
-
-                $existing = $scoreRepo->getRawRow($page_id);
-                $onchainBonus = (float) ($existing->onchain_bonus ?? 0.0);
-
-                $voteCount     = (int)   ($vote_stats->total_votes ?? 0);
-                $positiveScore = (float) ($vote_stats->total_positive_weight ?? 0);
-                $negativeScore = (float) ($vote_stats->total_negative_weight ?? 0);
-                $uniqueVoters  = (int)   ($vote_stats->unique_voters ?? 0);
-
-                // Canonical formula — single source of truth in PageScore.
-                $total_score = PageScore::computeExpectedTotal(
-                    $voteCount > 0 ? $positiveScore : 0.0,
-                    $voteCount > 0 ? $negativeScore : 0.0,
-                    $onchainBonus
-                );
-
-                $volumeConfidence    = min(1, $voteCount / $maxConfidenceVotes);
-                $diversityConfidence = $uniqueVoters / max(1, $voteCount);
-                $confidence          = ($volumeConfidence * 0.6) + ($diversityConfidence * 0.4);
-
-                // §J.12: repair must reproduce the SAME tier the canonical
-                // ladder would write, gate included — otherwise a repair run
-                // silently re-mints elites that the gate demoted.
-                $nativeScore = TrustScoreService::computeNative(
-                    $voteCount > 0 ? $positiveScore : 0.0,
-                    $voteCount > 0 ? $negativeScore : 0.0
-                );
-                $tier = $this->determineTier(
-                    $total_score,
-                    $nativeScore,
-                    TrustScoreService::resolveEliteEligible(
-                        $existing->elite_eligible ?? null,
-                        isset($existing->elite_eligible_at) ? (string) $existing->elite_eligible_at : null
-                    )
-                );
-
-                $scoreRepo->updateCalculatedScore($page_id, [
-                    'total_score'        => $total_score,
-                    'positive_score'     => $positiveScore,
-                    'negative_score'     => $negativeScore,
-                    'vote_count'         => $voteCount,
-                    'unique_voters'      => $uniqueVoters,
-                    'confidence_score'   => $confidence,
-                    'reputation_tier'    => $tier,
-                ]);
-
-                $results['pages_recalculated']++;
-            }
-
-            $offset += $batchSize;
-        } while (count($pageIds) === $batchSize);
+        // STEP 3: Recalculate every score
+        $results += $this->recalculateEveryScore();
 
         // Sync read model + store results and redirect
         Plugin::instance()->pageReadModelRepository()->syncAll();
@@ -661,6 +542,37 @@ final class RepairService
         ]);
         wp_safe_redirect(admin_url('admin.php?page=bcc-system-repair&score_rows_backfilled=' . (int) $results['score_rows_backfilled']));
         exit;
+    }
+
+    /**
+     * Give every page somebody owns the score row it is missing. A page
+     * nobody owns gets none; its row comes with its owner.
+     *
+     * @return list<string> one line per row created
+     */
+    public function createMissingScoreRows(): array
+    {
+        $scoreRepo = Plugin::instance()->scoreRepository();
+        $owners    = Plugin::instance()->pageOwnerResolver();
+        $lines     = [];
+        $afterId   = 0;
+
+        // All of them, in steps: unowned pages stay in this list for good, so
+        // the first step alone may hold no page that needs a row.
+        do {
+            $pages = $scoreRepo->getMissingPages($afterId, self::MISSING_PAGES_STEP);
+            $owners->primeOwnerCache(array_map(static fn (object $page): int => (int) $page->ID, $pages));
+
+            foreach ($pages as $page) {
+                $afterId = (int) $page->ID;
+                $ownerId = $owners->getPageOwner($afterId);
+                if ($ownerId > 0 && $scoreRepo->insertDefaultScore($afterId, $ownerId)) {
+                    $lines[] = "Inserted score row for existing page #{$afterId} - {$page->post_title}";
+                }
+            }
+        } while (count($pages) === self::MISSING_PAGES_STEP);
+
+        return $lines;
     }
 
     // ── Sync Users ──────────────────────────────────────────────────────
@@ -738,19 +650,5 @@ final class RepairService
             ],
             'issues_found'          => $issues_found,
         ];
-    }
-
-    // ── Private helpers ─────────────────────────────────────────────────
-
-    /**
-     * Determine reputation tier from a total score.
-     *
-     * Thin delegate to the canonical ladder — was a local copy with the
-     * thresholds passed in as arguments until the §J.12 elite gate made the
-     * ladder more than a score comparison.
-     */
-    private function determineTier(float $score, float $nativeScore, bool $eliteEligible): string
-    {
-        return TrustScoreService::tierFor($score, $nativeScore, $eliteEligible);
     }
 }

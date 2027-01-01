@@ -205,7 +205,8 @@ final class AttestationRepository
      *   - kind `vouch` only (a "back" / stand_behind is a separate signal);
      *   - not revoked;
      *   - the attestor exists (wp_users);
-     *   - the attestor is not suspended (user_info.is_suspended, F-182).
+     *   - the attestor is not suspended (user_info.is_suspended, F-182) and
+     *     not banned in PeepSo.
      *
      * A member who hid their real name still COUNTS: the roster lists them
      * (as @handle), and a hidden name is not hidden participation, so the
@@ -219,19 +220,34 @@ final class AttestationRepository
     private static function eligibleProfileVouchSql(int $ownerId): array
     {
         global $wpdb;
-        $att      = TableRegistry::trustAttestations();
-        $userInfo = TableRegistry::userInfo();
+        $att = TableRegistry::trustAttestations();
 
         $sql = "FROM `{$att}` a
                INNER JOIN {$wpdb->users} u ON u.ID = a.attestor_user_id
-               LEFT JOIN `{$userInfo}` ui ON ui.user_id = a.attestor_user_id
               WHERE a.target_kind = 'user_profile'
                 AND a.target_id   = %d
                 AND a.kind        = 'vouch'
                 AND a.revoked_at IS NULL
-                AND COALESCE(ui.is_suspended, 0) = 0";
+                AND " . self::giverCountsSql('a.attestor_user_id');
 
         return [$sql, [$ownerId]];
+    }
+
+    /**
+     * The condition "this giver is neither suspended by BCC nor banned in
+     * PeepSo", the same rule as
+     * {@see UserInfoRepository::suspendedAmongOrUnknown()}. While one of the
+     * two lasts, the giver's vouches and backs don't count.
+     *
+     * @param string $column a column name from code, never input
+     */
+    private static function giverCountsSql(string $column): string
+    {
+        $userInfo = TableRegistry::userInfo();
+
+        return "NOT EXISTS (SELECT 1 FROM `{$userInfo}` bcc_giver
+                         WHERE bcc_giver.user_id = {$column} AND bcc_giver.is_suspended = 1)
+                AND NOT " . MemberBanRepository::bannedSql($column);
     }
 
     /**
@@ -931,7 +947,7 @@ final class AttestationRepository
      * bcc_trust_endorsements read retirement: "received" now means
      * active vouches cast ON the member (target_kind='user_profile',
      * keyed by RAW user id), replacing the old endorsements-on-owned-pages
-     * join.
+     * join. The vouches of a suspended or banned giver are left out.
      *
      * Targets with zero active vouches are absent from the map —
      * consumers default with `?? 0`.
@@ -941,18 +957,19 @@ final class AttestationRepository
      */
     public function countActiveVouchesByTargets(string $targetKind, array $targetIds): array
     {
-        return $this->countByTargetsWhereRevoked($targetKind, $targetIds, false, 'vouch');
+        return $this->countByTargetsWhereRevoked($targetKind, $targetIds, false, 'vouch', true);
     }
 
     /**
      * Shared SQL for the grouped count variants above — identical shape
-     * except for the revoked_at IS NULL / IS NOT NULL predicate and the
-     * optional kind pin.
+     * except for the revoked_at IS NULL / IS NOT NULL predicate, the
+     * optional kind pin, and whether only givers who count are wanted
+     * ({@see giverCountsSql()}).
      *
      * @param list<int> $targetIds
      * @return array<int, int> target_id => count.
      */
-    private function countByTargetsWhereRevoked(string $targetKind, array $targetIds, bool $revoked, ?string $kind = null): array
+    private function countByTargetsWhereRevoked(string $targetKind, array $targetIds, bool $revoked, ?string $kind = null, bool $onlyGiversWhoCount = false): array
     {
         if (!in_array($targetKind, self::TARGET_KINDS, true)) {
             return [];
@@ -979,13 +996,14 @@ final class AttestationRepository
 
         $revokedPredicate = $revoked ? 'IS NOT NULL' : 'IS NULL';
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
-        $sql = "SELECT target_id, COUNT(*) AS c"
-            . " FROM `{$table}`"
-            . ' WHERE target_kind = %s'
-            . " AND target_id IN ({$placeholders})"
-            . " AND revoked_at {$revokedPredicate}"
-            . ($kind !== null ? ' AND kind = %s' : '')
-            . ' GROUP BY target_id'
+        $sql = "SELECT a.target_id, COUNT(*) AS c"
+            . " FROM `{$table}` a"
+            . ' WHERE a.target_kind = %s'
+            . " AND a.target_id IN ({$placeholders})"
+            . " AND a.revoked_at {$revokedPredicate}"
+            . ($kind !== null ? ' AND a.kind = %s' : '')
+            . ($onlyGiversWhoCount ? ' AND ' . self::giverCountsSql('a.attestor_user_id') : '')
+            . ' GROUP BY a.target_id'
             . ' LIMIT 100';
 
         $args = array_merge([$targetKind], array_keys($ids));
@@ -1360,6 +1378,10 @@ final class AttestationRepository
      * regardless of `include_revoked` on the list query; the summary
      * represents living evidence, not historical).
      *
+     * The two counts are what a member sees and leave out suspended and
+     * banned givers ({@see giverCountsSql()}). `total` is every active row:
+     * the pages of the list and DivergenceStateClassifier go by it.
+     *
      * @return array{vouch_count: int, stand_behind_count: int, total: int}
      */
     public function countByTarget(string $targetKind, int $targetId): array
@@ -1376,12 +1398,12 @@ final class AttestationRepository
         global $wpdb;
         $table = TableRegistry::trustAttestations();
 
-        $sql = "SELECT kind, COUNT(*) AS c"
-            . " FROM `{$table}`"
-            . ' WHERE target_kind = %s'
-            . ' AND target_id = %d'
-            . ' AND revoked_at IS NULL'
-            . ' GROUP BY kind'
+        $sql = 'SELECT a.kind, COUNT(*) AS c, SUM(CASE WHEN ' . self::giverCountsSql('a.attestor_user_id') . ' THEN 1 ELSE 0 END) AS shown'
+            . " FROM `{$table}` a"
+            . ' WHERE a.target_kind = %s'
+            . ' AND a.target_id = %d'
+            . ' AND a.revoked_at IS NULL'
+            . ' GROUP BY a.kind'
             . ' LIMIT 10';
 
         /** @phpstan-ignore-next-line argument.type */
@@ -1397,18 +1419,15 @@ final class AttestationRepository
 
         $result = $empty;
         foreach ($rows as $row) {
-            if (!is_object($row) || !isset($row->kind, $row->c)) {
+            if (!is_object($row) || !isset($row->kind, $row->c, $row->shown)) {
                 continue;
             }
-            $kind  = (string) $row->kind;
-            $count = (int) $row->c;
-            if ($kind === 'vouch') {
-                $result['vouch_count'] = $count;
-            } elseif ($kind === 'stand_behind') {
-                $result['stand_behind_count'] = $count;
+            $key = ['vouch' => 'vouch_count', 'stand_behind' => 'stand_behind_count'][(string) $row->kind] ?? null;
+            if ($key !== null) {
+                $result[$key]     = (int) $row->shown;
+                $result['total'] += (int) $row->c;
             }
         }
-        $result['total'] = $result['vouch_count'] + $result['stand_behind_count'];
         return $result;
     }
 
@@ -1420,16 +1439,18 @@ final class AttestationRepository
      * Active attestation rows feeding the score synthesis for one target
      * (Slice E). Narrow projection — only what AttestationScoreSynthesis needs:
      * the immutable cast-time weight + the decay baseline inputs + the attestor
-     * (for the elite-source cap + diversity count). Both kinds (vouch +
-     * stand_behind) contribute; revoked rows are excluded.
+     * (for the elite-source cap + diversity count) + the day the attestor
+     * joined (for the growth with the account's age; null = unknown). Both
+     * kinds (vouch + stand_behind) contribute; revoked rows and the rows of a
+     * suspended or banned attestor ({@see giverCountsSql()}) are excluded.
      *
      * F-469: FAIL-CLOSED. `[]` is an ANSWER here: the target has no active
-     * attestations, so its bonus is 0 and recomputeFor() writes 0. A read
+     * attestations that count, so its bonus is 0 and recomputeFor() writes 0. A read
      * that did not run throws instead, so nothing is written; both of
      * recomputeFor()'s callers record an `attestation_synthesis` metric, and
      * the daily decay sweep re-synthesizes.
      *
-     * @return list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string}>
+     * @return list<object{attestor_user_id: int, weight_at_time: float, created_at: string, reaffirmed_at: ?string, giver_joined_at: ?string}>
      * @throws RepositoryReadFailure when the read did not run
      */
     public function listActiveForSynthesis(string $targetKind, int $targetId): array
@@ -1442,10 +1463,13 @@ final class AttestationRepository
         global $wpdb;
         $table = TableRegistry::trustAttestations();
 
-        $sql = "SELECT attestor_user_id, weight_at_time, created_at, reaffirmed_at"
-            . " FROM `{$table}`"
-            . ' WHERE target_kind = %s AND target_id = %d AND revoked_at IS NULL'
-            . ' ORDER BY id ASC'
+        $sql = 'SELECT a.attestor_user_id, a.weight_at_time, a.created_at, a.reaffirmed_at,'
+            . ' g.user_registered AS giver_joined_at'
+            . " FROM `{$table}` a"
+            . " LEFT JOIN `{$wpdb->users}` g ON g.ID = a.attestor_user_id"
+            . ' WHERE a.target_kind = %s AND a.target_id = %d AND a.revoked_at IS NULL'
+            . ' AND ' . self::giverCountsSql('a.attestor_user_id')
+            . ' ORDER BY a.id ASC'
             . ' LIMIT %d';
 
         /** @phpstan-ignore-next-line argument.type */
@@ -1470,6 +1494,7 @@ final class AttestationRepository
                 'weight_at_time'   => (float) ($row->weight_at_time ?? 0),
                 'created_at'       => (string) ($row->created_at ?? ''),
                 'reaffirmed_at'    => isset($row->reaffirmed_at) ? (string) $row->reaffirmed_at : null,
+                'giver_joined_at'  => isset($row->giver_joined_at) ? (string) $row->giver_joined_at : null,
             ];
         }
         return $out;
@@ -1720,7 +1745,14 @@ final class AttestationRepository
      *    to zero is still a distinct backer. Do not substitute one for the
      *    other.
      *
+     * A suspended or banned attestor is left out while that lasts
+     * ({@see giverCountsSql()}), as in listActiveForSynthesis().
+     *
+     * FAIL-CLOSED: 0 is an answer here ("nobody backs them", so not eligible)
+     * and would be stored. A read that did not run throws, and nothing is.
+     *
      * @param list<string> $targetKinds Subset of TARGET_KINDS.
+     * @throws RepositoryReadFailure when the read did not run
      */
     public function countDistinctActiveAttestorsForTarget(array $targetKinds, int $targetId): int
     {
@@ -1743,20 +1775,20 @@ final class AttestationRepository
         $table = TableRegistry::trustAttestations();
 
         $placeholders = implode(',', array_fill(0, count($kindList), '%s'));
-        $sql = "SELECT COUNT(DISTINCT attestor_user_id) FROM `{$table}`"
-            . " WHERE target_kind IN ({$placeholders})"
-            . ' AND target_id = %d'
-            . ' AND revoked_at IS NULL'
+        $sql = "SELECT COUNT(DISTINCT a.attestor_user_id) FROM `{$table}` a"
+            . " WHERE a.target_kind IN ({$placeholders})"
+            . ' AND a.target_id = %d'
+            . ' AND a.revoked_at IS NULL'
+            . ' AND ' . self::giverCountsSql('a.attestor_user_id')
             . ' LIMIT 10000';
 
         /** @phpstan-ignore-next-line argument.type */
         $prepared = $wpdb->prepare($sql, ...array_merge($kindList, [$targetId]));
         if (!is_string($prepared)) {
-            return 0;
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'wpdb::prepare() did not return a statement');
         }
 
-        $raw = $wpdb->get_var($prepared);
-        return is_numeric($raw) ? (int) $raw : 0;
+        return (int) self::runReadVar($prepared, __FUNCTION__, true);
     }
 
     /**
@@ -1767,7 +1799,8 @@ final class AttestationRepository
      * endorsements-table count retirement. Sibling of {@see countByTarget}
      * (which splits per kind for one target_kind) — this collapses to one
      * COUNT because the denorm only wants the vouch total and a card page's
-     * true kind may be any of PAGE_TARGET_KINDS.
+     * true kind may be any of PAGE_TARGET_KINDS. The vouches of a suspended or
+     * banned giver ({@see giverCountsSql()}) are left out, as in the score.
      *
      * @param list<string> $targetKinds Subset of TARGET_KINDS.
      */
@@ -1792,11 +1825,12 @@ final class AttestationRepository
         $table = TableRegistry::trustAttestations();
 
         $placeholders = implode(',', array_fill(0, count($kindList), '%s'));
-        $sql = "SELECT COUNT(*) FROM `{$table}`"
-            . " WHERE target_kind IN ({$placeholders})"
-            . ' AND target_id = %d'
-            . " AND kind = 'vouch'"
-            . ' AND revoked_at IS NULL'
+        $sql = "SELECT COUNT(*) FROM `{$table}` a"
+            . " WHERE a.target_kind IN ({$placeholders})"
+            . ' AND a.target_id = %d'
+            . " AND a.kind = 'vouch'"
+            . ' AND a.revoked_at IS NULL'
+            . ' AND ' . self::giverCountsSql('a.attestor_user_id')
             . ' LIMIT 10000';
 
         /** @phpstan-ignore-next-line argument.type */
@@ -2079,6 +2113,9 @@ final class AttestationRepository
      * OFFSET window over the GROUP BY result, so a target was skipped or
      * processed twice. A keyset cursor resumes strictly after the last
      * target seen, whatever changed before it.
+     *
+     * Targets whose only attestors are suspended belong on the list: their
+     * bonus has to be written down to 0, too.
      *
      * @return list<object{target_kind: string, target_id: int}>|null null when the read failed
      */

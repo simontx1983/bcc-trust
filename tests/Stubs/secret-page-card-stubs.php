@@ -19,6 +19,7 @@ namespace {
     if (!defined('ABSPATH')) {
         define('ABSPATH', sys_get_temp_dir() . '/');
     }
+    require_once __DIR__ . '/accessible-filter-stub.php';
 
     if (!class_exists('WP_Post')) {
         final class WP_Post
@@ -53,6 +54,7 @@ namespace {
     final class BccSecretPageCardFakeWpdb
     {
         public string $prefix   = 'wp_';
+        public string $usermeta = 'wp_usermeta';
         public string $posts    = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $last_error = '';
@@ -168,11 +170,6 @@ namespace {
             public function get_profile_accessibility(): int
             {
                 return 10;
-            }
-
-            public static function is_accessible_static(int $level, int $ownerId): bool
-            {
-                return true;
             }
         }
     }

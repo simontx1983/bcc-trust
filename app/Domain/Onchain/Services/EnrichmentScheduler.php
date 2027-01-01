@@ -24,6 +24,7 @@ if (!defined('ABSPATH')) {
 use BCC\Trust\Onchain\Factories\FetcherFactory;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
@@ -35,6 +36,9 @@ final class EnrichmentScheduler
 {
     /** @var int API call count at the start of this run (baseline for delta tracking). */
     private static int $apiBaseline = 0;
+
+    /** @var array<int, true>|null Solana rows that take nothing for now, read once per run */
+    private static ?array $heldSolanaRows = null;
 
     // ── Budget limits ───────────────────────────────────────────────────────
     // An unlinked row is read every 12 to 36 h, so a chain needs about 4.6
@@ -69,6 +73,7 @@ final class EnrichmentScheduler
     const API_COUNTER_KEY = 'bcc:enrichment_api_calls';
     const CACHE_GROUP     = 'bcc_enrichment';
     const LOCK_TTL        = 600;                       // 10 min lock TTL
+    const CHAIN_WINDOW    = 600;                       // a chain's calls are counted per 10 min
     // Wall-clock budget = 80% of LOCK_TTL so we always finish cleanly
     // (stats write, lock release) before the lock would expire. Up to
     // ~9s of sleep per failing HTTP call can accumulate fast under a
@@ -111,8 +116,9 @@ final class EnrichmentScheduler
             // ── Snapshot API counter baseline for this run ──────────────
             // Do NOT reset — the indexer may be concurrently incrementing.
             // Track budget as delta from this baseline instead.
-            self::$apiBaseline = self::getApiCount();
-            $runStartedAt      = microtime(true);
+            self::$apiBaseline    = self::getApiCount();
+            self::$heldSolanaRows = null;
+            $runStartedAt         = microtime(true);
 
             [$perRowChains, $listChains] = self::readableChains();
 
@@ -497,6 +503,14 @@ final class EnrichmentScheduler
         // gate at line 311 above already filtered out non-supporting drivers
         // (their enrich_validator returns []), so the previous
         // method_exists fallback to fetch_validator was dead code.
+        if ($chain->chain_type === 'solana') {
+            self::$heldSolanaRows ??= SolanaVoteRepository::blockedIds();
+            if (isset(self::$heldSolanaRows[(int) $row->id])) {
+                // Thrown, not skipped: it backs off instead of taking a place each run.
+                throw new \RuntimeException('Held until its vote account is settled: ' . $row->operator_address);
+            }
+        }
+
         $data = $fetcher->enrich_validator($row->operator_address, $row);
 
         if (empty($data)) {
@@ -652,12 +666,21 @@ final class EnrichmentScheduler
         if ($chainId > 0) {
             self::$staticChainCounts[$chainId] = (self::$staticChainCounts[$chainId] ?? 0) + 1;
 
-            $chainKey = self::API_COUNTER_KEY . ':' . $chainId;
+            $chainKey = self::chainKey($chainId);
             $result   = wp_cache_incr($chainKey, 1, self::CACHE_GROUP);
             if ($result === false) {
-                wp_cache_set($chainKey, 1, self::CACHE_GROUP, self::LOCK_TTL);
+                wp_cache_set($chainKey, 1, self::CACHE_GROUP, self::CHAIN_WINDOW);
             }
         }
+    }
+
+    /**
+     * The window is part of the key, so a chain gets its places back even on
+     * a cache whose incr drops the key's lifetime (LiteSpeed's does).
+     */
+    private static function chainKey(int $chainId): string
+    {
+        return self::API_COUNTER_KEY . ':' . $chainId . ':' . intdiv(time(), self::CHAIN_WINDOW);
     }
 
     /**
@@ -671,12 +694,11 @@ final class EnrichmentScheduler
     }
 
     /**
-     * Read current per-chain API call count.
+     * Read the per-chain API call count of the current ten minutes.
      */
     public static function getChainApiCount(int $chainId): int
     {
-        $chainKey = self::API_COUNTER_KEY . ':' . $chainId;
-        $cached = (int) (wp_cache_get($chainKey, self::CACHE_GROUP) ?: 0);
+        $cached = (int) (wp_cache_get(self::chainKey($chainId), self::CACHE_GROUP) ?: 0);
         return max($cached, self::$staticChainCounts[$chainId] ?? 0);
     }
 

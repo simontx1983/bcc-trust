@@ -235,4 +235,24 @@ final class EnrichmentSchedulerPlacesTest extends TestCase
         self::assertSame('queue_read_failed', EnrichmentScheduler::run()['stopped_reason']);
         self::assertCount(1, \EnrichmentRun::$errors);
     }
+    /** A held Solana validator isn't read, and backs off like a failed one; its state is read once per run. */
+    public function testAHeldSolanaValidatorIsNotRead(): void
+    {
+        \EnrichmentRun::$chains = [1 => self::PER_ROW, 9 => self::LIST + ['type' => 'solana']];
+        self::due(1, 1);
+        self::due(9, 3);
+        \EnrichmentRun::$held = [9001 => true, 1000 => true];
+
+        $result = EnrichmentScheduler::run();
+
+        self::assertSame(['9-0', '9-2', '1-0'], \EnrichmentRun::$read, 'another chain is never asked about');
+        self::assertSame([9001], array_column(\EnrichmentRun::$failures, 0));
+        self::assertSame([3, 1], [$result['processed'], $result['failed']]);
+        self::assertSame(1, \EnrichmentRun::$heldReads);
+
+        \EnrichmentRun::$held = [];
+        \EnrichmentRun::$read = [];
+        EnrichmentScheduler::run();
+        self::assertContains('9-1', \EnrichmentRun::$read, 'the next run asks again');
+    }
 }

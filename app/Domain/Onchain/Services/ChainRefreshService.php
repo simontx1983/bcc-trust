@@ -786,6 +786,21 @@ class ChainRefreshService
                             );
                         }
 
+                        // Solana: from here on only what the rule let through is
+                        // written, stamped and given a page. The partial check above
+                        // counted the raw list on purpose.
+                        $gate = null;
+                        if ($chain->chain_type === 'solana') {
+                            $gate = SolanaVoteGate::pass(
+                                $chainId,
+                                array_values($validators),
+                                !$isPartialFetch && $mintBaselineVerified,
+                                !$isPartialFetch,
+                                $runAt
+                            );
+                            $validators = $gate->validators();
+                        }
+
                         $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
 
                         // Persist per-chain stats for the admin dashboard.
@@ -828,11 +843,13 @@ class ChainRefreshService
                             if (ValidatorRepository::markIndexed($chainId, $listed, $runAt)) {
                                 // Retiring is destructive, so it asks for more
                                 // than a clean verdict: the same verified
-                                // baseline page creation needs (below), and
-                                // addresses to have been stamped at all.
+                                // baseline page creation needs (below),
+                                // addresses to have been stamped at all, and no
+                                // brake: what it stops is listed, only unstamped.
                                 if (ValidatorIndexCleanRuns::record($chainId, $runAt)
                                     && $mintBaselineVerified
                                     && $listed !== []
+                                    && !($gate?->braked() ?? false)
                                 ) {
                                     self::retireUnlisted($chainId, (string) $chain->name, $runAt);
                                 }
@@ -907,7 +924,7 @@ class ChainRefreshService
                             // ⚠ AN EXACT ALLOWLIST, NOT JUST THE CHAIN ID. A healthy
                             // chain proves the FETCH was good; it does not prove any
                             // particular stored row is still in the set. Eligibility
-                            // reads `wallet_link_id IS NULL` + no page meta and never
+                            // reads "has no page yet" and never
                             // consults currency, and `status` cannot stand in for it:
                             // measured 2026-11-02, 149 of 693 staging candidates were
                             // absent from their chain's latest complete fetch and all
@@ -946,6 +963,10 @@ class ChainRefreshService
                                 );
                             }
                         }
+
+                        // Last for this chain: it waits on two services, and
+                        // nothing above does.
+                        $gate?->settle();
 
                         // F-157: this chain was actually indexed this run, so
                         // its rows are eligible for the dead-marking sweep. A
@@ -1201,7 +1222,7 @@ class ChainRefreshService
      * to "every pageless row this chain owns", which is what makes a page a
      * durable identity rather than a statement about current set membership.
      * findMissingPlaceholderPage() still scopes by $chainId and still excludes
-     * rows that have a page, are claimed, or sit on a chain with no
+     * rows that have a page, may have one, or sit on a chain with no
      * bcc_chains row — and it has never had a `status` predicate, so an
      * `inactive` validator is eligible by construction once the fetch-scoped
      * allowlist is lifted.

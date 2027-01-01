@@ -16,8 +16,8 @@ use PHPUnit\Framework\TestCase;
  * batch ingest. If ingest throws, the marked signatures must be unmarked
  * so Helius's redelivery can re-process — otherwise the batch is lost
  * permanently (Solana has no polling walker; a resend is refused as a
- * replay). A failed INGEST stays 200; only a failed DEDUPE WRITE (F-67)
- * answers 503 so Helius redelivers.
+ * replay). Both "nothing was stored" cases, a failed ingest and a failed
+ * DEDUPE WRITE (F-67), answer 503 so Helius redelivers.
  *
  * ## Isolation
  * Subprocess-only; setUp() pulls in tests/Stubs/helius-webhook-stubs.php
@@ -80,7 +80,10 @@ final class HeliusIngestUnmarkTest extends TestCase
 
         $resp = HeliusWebhookEndpoint::handle(self::request(['sig-a', 'old-replayed', 'sig-b']));
 
-        self::assertSame(200, $resp->get_status());
+        self::assertSame(503, $resp->get_status(), 'reopened signatures only help if a redelivery is asked for');
+        self::assertSame(['ok' => false], $resp->data, 'minimal body, no processing detail');
+        self::assertSame(['ingest_failed'], self::outcomes(), 'one row, and never a processed one');
+        self::assertSame(0, $f['delivery_log'][0]['events'], 'nothing was ingested');
         // Only the two newly-marked signatures are unmarked — the replay is excluded.
         self::assertSame([['sig-a', 'sig-b']], $f['deleted_args']);
         self::assertContains(['helius_dedup', 'ingest_failed_unmarked'], $f['metrics']);
@@ -95,7 +98,8 @@ final class HeliusIngestUnmarkTest extends TestCase
 
         $resp = HeliusWebhookEndpoint::handle(self::request(['sig-a', 'sig-b']));
 
-        self::assertSame(200, $resp->get_status());
+        self::assertSame(503, $resp->get_status(), 'the reopen may have worked for some of them');
+        self::assertSame(['ingest_failed'], self::outcomes());
         self::assertSame([['sig-a', 'sig-b']], $f['deleted_args']);
         self::assertContains(['helius_dedup', 'unmark_failed'], $f['metrics']);
         self::assertNotContains(['helius_dedup', 'ingest_failed_unmarked'], $f['metrics']);
@@ -190,5 +194,28 @@ final class HeliusIngestUnmarkTest extends TestCase
         self::assertSame([], $f['deleted_args']);
         self::assertNotContains(['helius_dedup', 'ingest_failed_unmarked'], $f['metrics']);
         self::assertNotContains(['helius_dedup', 'unmark_failed'], $f['metrics']);
+    }
+
+    /** The endpoint answers 503 only to a caller that sent the right header. */
+    public function testAWrongHeaderIsAlways200EvenWhileIngestFails(): void
+    {
+        $f = &$GLOBALS['__bcc_helius_fixture'];
+        $f['ingest_throws'] = true;
+
+        $resp = HeliusWebhookEndpoint::handle(new \WP_REST_Request('wrong', [['signature' => 'sig-a']]));
+
+        self::assertSame(200, $resp->get_status());
+        self::assertSame(0, $f['ingest_calls']);
+    }
+
+    /** A signature repeated inside one delivery contributes its events once. */
+    public function testASignatureRepeatedInOneDeliveryIsIngestedOnce(): void
+    {
+        $f = &$GLOBALS['__bcc_helius_fixture'];
+
+        HeliusWebhookEndpoint::handle(self::request(['sig-a', 'sig-a', 'sig-b']));
+
+        self::assertSame(1, $f['ingest_calls']);
+        self::assertSame(['sig-a', 'sig-b'], array_column($f['ingested'], 'sig'));
     }
 }

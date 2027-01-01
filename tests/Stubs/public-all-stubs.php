@@ -32,6 +32,8 @@ namespace {
             public int $ID = 0;
             public string $post_type = 'peepso-group';
             public string $post_title = '';
+            // WordPress's own default; the resolver reads it.
+            public string $post_status = 'publish';
         }
     }
 

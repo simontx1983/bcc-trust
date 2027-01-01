@@ -15,7 +15,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * E-59: a community without an owner gets one, with the real service, the real
+ * A community without an owner gets one, with the real service, the real
  * bcc-core reads, writer and locks, the real limit and 30-day wait, and the
  * real ownership log, on a real database.
  *

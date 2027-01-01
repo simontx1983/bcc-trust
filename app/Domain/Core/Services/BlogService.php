@@ -23,10 +23,13 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoActivityRepository;
+use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Core\Repositories\PostMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -103,7 +106,11 @@ final class BlogService
     /**
      * Return paginated blog items authored by $userId, newest-first.
      *
+     * Empty when the signed-in viewer and the author have blocked each other,
+     * in either direction, as on the Activity tab (§K1).
+     *
      * @return array{items: list<array<string, mixed>>, pagination: array{next_cursor: ?string, has_more: bool}}
+     * @throws ActivityReadFailedException when a read that decides did not run
      */
     public function getUserBlog(
         int $userId,
@@ -170,6 +177,16 @@ final class BlogService
                 'session_viewer_id'  => $sessionViewerId,
                 'profile_user_id'    => $userId,
             ]);
+        }
+
+        // §K1 blocks, exact for this one author. False without a query for
+        // the author and for a signed-out visitor.
+        $blocked = PeepSoBlockRepository::isMutuallyBlockedOrUnknown($sessionViewerId, $userId);
+        if ($blocked === null) {
+            throw new ActivityReadFailedException('[bcc-trust] BlogService: the block state could not be read.');
+        }
+        if ($blocked) {
+            return self::emptyPage();
         }
 
         // Over-fetch by 1 to detect has_more without a separate count.
@@ -661,33 +678,11 @@ final class BlogService
         if ($viewerId <= 0) {
             return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
         }
-        if ($postId <= 0) {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-
-        $post = get_post($postId);
-        if (!$post instanceof \WP_Post) {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-
-        // Same discriminator as updateBlog: the canonical `peepso-post`
-        // CPT plus the `_bcc_activity_module='blog'` meta marker. A
-        // status / review post (shared CPT) or a foreign post type is
-        // "not found" for the blog-edit surface.
-        if ($post->post_type !== 'peepso-post') {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-        $module = get_post_meta($postId, '_bcc_activity_module', true);
-        if (!is_string($module) || $module !== 'blog') {
-            return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
-        }
-
-        // Ownership — only the author may load their own post for
-        // editing (drafts included). Matches updateBlog's gate verbatim.
         // ⚠ EXISTENCE ORACLE (F-47): someone else's post reads as NOT
         // FOUND, byte-identical to a missing id. A 403 here confirmed that
         // an id was another member's blog, including an unpublished draft.
-        if ((int) $post->post_author !== $viewerId) {
+        $post = self::ownArticle($postId, $viewerId);
+        if ($post === null) {
             return ['error' => 'bcc_not_found', 'message' => 'Blog post not found.'];
         }
 
@@ -700,6 +695,55 @@ final class BlogService
         $body['group'] = $this->editGroupBlock($postId);
 
         return $body;
+    }
+
+    /**
+     * Whether publishing this article now would be its first publication:
+     * what the daily limit on new articles counts. Null when that cannot be
+     * read.
+     *
+     * The proof is `_bcc_activity_sidecar_id`. ActivityStreamWriter writes it
+     * when an article is published, in the same request, and nothing removes
+     * it: not unpublishing, not the trash. An article that is published right
+     * now is no first publication either, with or without it.
+     *
+     * An article that isn't this member's answers false: there is nothing to
+     * count, and the edit itself answers "not found".
+     */
+    public function isFirstPublication(int $postId, int $authorId): ?bool
+    {
+        $post = self::ownArticle($postId, $authorId);
+        if ($post === null || $post->post_status === 'publish') {
+            return false;
+        }
+        $read = PostMetaRepository::valuesOrUnknown([$postId], ['_bcc_activity_sidecar_id']);
+
+        return $read === null ? null : ($read[$postId]['_bcc_activity_sidecar_id'] ?? []) === [];
+    }
+
+    /**
+     * The article with this id when it is this member's own, else null.
+     *
+     * Same discriminator and ownership rule as PostsService::updateBlog: the
+     * canonical `peepso-post` CPT plus the `_bcc_activity_module='blog'` meta
+     * marker. A status or review post (shared CPT), a foreign post type and
+     * another member's article are all null, drafts included. So is an
+     * article that is neither a draft nor published: a deleted article stays
+     * deleted.
+     */
+    private static function ownArticle(int $postId, int $authorId): ?\WP_Post
+    {
+        $post = $postId > 0 ? get_post($postId) : null;
+        if (!$post instanceof \WP_Post
+            || $post->post_type !== 'peepso-post'
+            || !in_array($post->post_status, PostsService::BLOG_EDITABLE_STATUSES, true)
+            || get_post_meta($postId, '_bcc_activity_module', true) !== 'blog'
+            || (int) $post->post_author !== $authorId
+        ) {
+            return null;
+        }
+
+        return $post;
     }
 
     /**

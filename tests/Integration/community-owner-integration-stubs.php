@@ -25,6 +25,14 @@ namespace {
         return '';
     }
 
+    if (!function_exists('clean_post_cache')) {
+        // bcc-core forgets the cached community before it moves the owner. There
+        // is no post cache here: every read asks the database.
+        function clean_post_cache(int $postId): void
+        {
+        }
+    }
+
     if (!function_exists('do_action')) {
         function do_action(string $hook, mixed ...$args): void
         {
@@ -57,12 +65,18 @@ namespace {
 
     final class PeepSoGroupUsers
     {
-        public function __construct(int $groupId)
+        public function __construct(private int $groupId)
         {
         }
 
-        public function update_members_count(): void
+        public function update_members_count(): int
         {
+            global $wpdb;
+
+            return (int) $wpdb->get_var($wpdb->prepare(
+                "SELECT COUNT(*) FROM {$wpdb->prefix}peepso_group_members WHERE gm_group_id = %d AND gm_user_status LIKE 'member%%'",
+                $this->groupId
+            ));
         }
     }
 }

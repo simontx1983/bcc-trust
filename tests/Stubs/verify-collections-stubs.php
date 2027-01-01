@@ -432,6 +432,26 @@ namespace BCC\Trust\Onchain\Repositories {
                 return ['row' => self::buildProvisioningRow($collectionId), 'available' => true];
             }
 
+            /** The standard could not be read (never "unknown standard"). */
+            public static bool $standardReadFails = false;
+
+            /** The stored standard of a seeded row; null when none is stored. */
+            public static function findTokenStandardOrThrow(int $chainId, string $contract): ?string
+            {
+                if (self::$standardReadFails) {
+                    throw new RepositoryReadFailure('findTokenStandardOrThrow');
+                }
+                foreach (self::$rows as $row) {
+                    if ((int) ($row->chain_id ?? 0) === $chainId
+                        && ($row->canonical_identifier ?? null) === $contract
+                    ) {
+                        return $row->token_standard ?? null;
+                    }
+                }
+
+                return null;
+            }
+
             /**
              * Shape a provisioning row without consulting any fault flag.
              *
@@ -643,6 +663,7 @@ namespace BCC\Trust\Onchain\Repositories {
                 self::$readRowUnavailable = false;
                 self::$readRowUnavailableAfter = 0;
                 self::$listRequestedUnavailable = false;
+                self::$standardReadFails = false;
             }
         }
     }
@@ -881,6 +902,9 @@ namespace BCC\Trust\Onchain\Fetchers {
             // is UNAVAILABLE — the same "never claim it is not an NFT" answer
             // those tests were written to pin.
 
+            /** The node says that no contract exists at the address. */
+            public static bool $noContract = false;
+
             /** @var int|null `num_tokens` count, when the probe answered. */
             public static ?int $numTokens = 7;
 
@@ -891,6 +915,10 @@ namespace BCC\Trust\Onchain\Fetchers {
 
                 if (self::$throws !== null) {
                     throw self::$throws;
+                }
+
+                if (self::$noContract) {
+                    return [['probe' => 'num_tokens', 'ok' => false, 'kind' => 'no_contract', 'excerpt' => '']];
                 }
 
                 if (self::$contractInfo === null) {
@@ -953,6 +981,7 @@ namespace BCC\Trust\Onchain\Fetchers {
                 self::$contractInfo = ['name' => 'Seeded CW721', 'symbol' => 'SEED'];
                 self::$probes = [];
                 self::$numTokens = 7;
+                self::$noContract = false;
                 self::$chainHasNoWasm = false;
             }
         }

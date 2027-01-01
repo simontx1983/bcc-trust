@@ -21,9 +21,14 @@ use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
+use BCC\Trust\Onchain\Support\ValidatorDisplayName;
+use BCC\Trust\Onchain\Support\VoteCreditHistory;
 use BCC\Core\Security\Throttle;
 use BCC\Core\Crypto\Bech32;
 
@@ -99,7 +104,7 @@ class ClaimService {
      * audit log and handed to `bcc_onchain_claim_revoked` listeners.
      */
     public const REVOKE_REASONS = [
-        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_creator', 'wallet_unlinked', 'account_deleted',
+        'wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'wallet_unlinked', 'account_deleted',
         // Validator relationship changes (ValidatorRelationshipService):
         // a staff revoke's reasons, a staff link cancelled, a staff owner
         // replaced by a wallet proof, and a Solana node-key owner replaced by
@@ -193,17 +198,19 @@ class ClaimService {
         // holder gets `holder_not_owner` and a creator can still claim.
         // Rationale: F-604 (private tracker).
         //
-        // A member who owns a Solana validator by its NODE key may still prove
-        // its OWNER key: that upgrades the claim in place (rev 3.13 R4), so a
-        // node-key claim does not stop here.
+        // A stronger proof upgrades the member's own claim in place, so these
+        // two do not stop here: a Solana NODE-key owner may still prove the
+        // OWNER key (rev 3.13 R4), and an owner linked by staff may still
+        // prove the validator with their own wallet.
         $existing = ClaimRepository::getUserClaim($userId, $entityType, $entityId, PageClaimRolePolicy::OWNER_ROLES);
-        if ($existing && $existing->status === 'verified' && !self::upgradableToOwnerKey($existing->verification_method)) {
+        if ($existing && $existing->status === 'verified' && !self::upgradableByProof($entityType, $existing->verification_method)) {
             return ['success' => false, 'message' => 'You have already claimed this.'];
         }
-        // From here a verified claim is a node-key one. Only an owner-key
-        // proof changes it; any other outcome leaves the member the verified
-        // owner they already are, never "not claimable" or "no match".
-        $heldByNodeKey = $existing !== null && $existing->status === 'verified';
+        // From here a verified claim is a node-key or a staff-linked one. Only
+        // a proof that outranks it changes it; any other outcome leaves the
+        // member the verified owner they already are, never "not claimable" or
+        // "no match".
+        $alreadyOwner = $existing !== null && $existing->status === 'verified';
         $alreadyVerified = ['success' => false, 'error' => self::ERROR_ALREADY_VERIFIED, 'message' => 'You have already claimed this.'];
 
         // Load entity data.
@@ -235,7 +242,7 @@ class ClaimService {
                 );
             }
             if (!$support['claimable']) {
-                if ($heldByNodeKey) {
+                if ($alreadyOwner) {
                     return $alreadyVerified;
                 }
                 return [
@@ -251,7 +258,7 @@ class ClaimService {
         // be eligible for claims (prevents address-squatting attacks).
         $wallets = WalletRepository::getForUser($userId, null, true);
         if (empty($wallets)) {
-            if ($heldByNodeKey) {
+            if ($alreadyOwner) {
                 return $alreadyVerified;
             }
             return [
@@ -275,7 +282,7 @@ class ClaimService {
             $match = self::matchWalletToEntity($wallets, $entity, $entityType);
         }
         if (!$match) {
-            if ($heldByNodeKey) {
+            if ($alreadyOwner) {
                 return $alreadyVerified;
             }
             // Check whether the user has ANY wallet on the entity's chain.
@@ -299,7 +306,7 @@ class ClaimService {
         // ── Exclusivity gate: only one operator/creator per entity ────────
         if (in_array($match['role'], self::EXCLUSIVE_ROLES, true)) {
             $result = ($entityType === 'validator' && $match['role'] === 'operator')
-                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId, $match['owner_key'] ?? false)
+                ? ValidatorRelationshipService::claimByWallet($userId, $entityId, $match['wallet_address'], $match['chain_id'], $pageId, $match['owner_key'] ?? false, $match['proven'] ?? null)
                 : ClaimRepository::createExclusiveClaim(
                     $userId,
                     $entityType,
@@ -310,7 +317,7 @@ class ClaimService {
                 );
 
             if (!$result['success']) {
-                return $result;
+                return $alreadyOwner && ($result['error'] ?? '') === 'already_claimed' ? $alreadyVerified : $result;
             }
 
             $claimId = $result['claim_id'];
@@ -427,6 +434,18 @@ class ClaimService {
         return $method === 'solana_identity';
     }
 
+    /**
+     * May the member who holds a verified owner claim proven by $method still
+     * bring a stronger proof for it? On a validator: a node-key owner the owner
+     * key, and an owner linked by staff any wallet proof. Which proof is strong
+     * enough is decided by {@see ValidatorRelationshipService::claimByWallet()}.
+     */
+    public static function upgradableByProof(string $entityType, ?string $method): bool
+    {
+        return $entityType === 'validator'
+            && (self::upgradableToOwnerKey($method) || !ValidatorRelationshipService::lockedForStaff($method));
+    }
+
     /** @param EntityForClaim $entity */
     private static function isOwnerKeyChain(object $entity): bool
     {
@@ -455,10 +474,14 @@ class ClaimService {
      *    withdraw authority (unconfigured, unavailable, disagreement, not a
      *    vote account, another identity) is `owner_key_unavailable`: "not
      *    now", nothing decided, nothing cached.
+     *  - The same "not now" unless BOTH endpoints show the credit history that
+     *    is stored for this vote account going on (SolanaRowDecision). A
+     *    validator without a stored history, or with an open question about
+     *    it, can't be claimed yet, and the chain isn't read for it.
      *
      * @param list<WalletWithChain> $wallets
      * @param EntityForClaim $entity
-     * @return array{match: array{wallet_address: string, chain_id: int, role: string, owner_key: true}|null}|array{error: self::ERROR_*, message: string}
+     * @return array{match: array{wallet_address: string, chain_id: int, role: string, owner_key: true, proven: array{vote_account: string, identity: string}}|null}|array{error: self::ERROR_*, message: string}
      */
     private static function matchOwnerKey(int $userId, array $wallets, object $entity): array
     {
@@ -484,6 +507,21 @@ class ClaimService {
             return $refused;
         }
 
+        $notNow = [
+            'error'   => self::ERROR_OWNER_KEY_UNAVAILABLE,
+            'message' => "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
+        ];
+        try {
+            $stored = SolanaVoteRepository::find((int) $entity->id);
+        } catch (RepositoryReadFailure) {
+            return $notNow;
+        }
+        if ($stored === null || $stored['state']['epoch'] === null || $stored['state']['vote_account'] !== $vote
+            || in_array($stored['state']['case_state'], SolanaRowDecision::BLOCKED, true)
+        ) {
+            return $notNow;
+        }
+
         $cacheKey = 'solana_owner_key_answer_' . hash('sha256', $chainId . '|' . $vote . '|' . $identity);
         $answer   = self::settledOwnerKeyAnswer(wp_cache_get($cacheKey, self::OWNER_KEY_ANSWER_GROUP));
         if ($answer === null) {
@@ -495,11 +533,10 @@ class ClaimService {
                 wp_cache_set($cacheKey, $answer, self::OWNER_KEY_ANSWER_GROUP, self::OWNER_KEY_ANSWER_TTL);
             }
         }
-        if ($answer['ok'] !== true) {
-            return [
-                'error'   => self::ERROR_OWNER_KEY_UNAVAILABLE,
-                'message' => "We couldn't check this validator's owner key on-chain right now. Try again in a few minutes.",
-            ];
+        if ($answer['ok'] !== true
+            || SolanaVoteGate::together($answer['histories'], $stored['state'], $vote) !== VoteCreditHistory::GOES_ON
+        ) {
+            return $notNow;
         }
         foreach ($candidates as $wallet) {
             if (hash_equals($answer['withdrawer'], trim((string) $wallet->wallet_address))) {
@@ -508,6 +545,7 @@ class ClaimService {
                     'chain_id'       => (int) $wallet->chain_id,
                     'role'           => 'operator',
                     'owner_key'      => true,
+                    'proven'         => ['vote_account' => $vote, 'identity' => $identity],
                 ]];
             }
         }
@@ -520,7 +558,7 @@ class ClaimService {
      * authority and node key); anything else, including a miss, is null and
      * is read afresh.
      *
-     * @return array{ok: true, withdrawer: string, node: string}|null
+     * @return array{ok: true, withdrawer: string, node: string, histories: list<list<array{0: int, 1: int, 2: int}>|null>}|null
      */
     private static function settledOwnerKeyAnswer(mixed $cached): ?array
     {
@@ -529,11 +567,17 @@ class ClaimService {
         }
         $withdrawer = $cached['withdrawer'] ?? null;
         $node       = $cached['node'] ?? null;
-        if (!is_string($withdrawer) || $withdrawer === '' || !is_string($node) || $node === '') {
+        $histories  = $cached['histories'] ?? null;
+        if (!is_string($withdrawer) || $withdrawer === '' || !is_string($node) || $node === '' || !is_array($histories)) {
             return null;
         }
 
-        return ['ok' => true, 'withdrawer' => $withdrawer, 'node' => $node];
+        return [
+            'ok'         => true,
+            'withdrawer' => $withdrawer,
+            'node'       => $node,
+            'histories'  => array_map(static fn (mixed $h): ?array => VoteCreditHistory::from($h)->entries(), array_values($histories)),
+        ];
     }
 
     /**
@@ -858,7 +902,7 @@ class ClaimService {
      */
     private static function noMatchMessage(string $entityType, object $entity): string {
         if ($entityType === 'validator') {
-            $moniker = $entity->moniker ?? 'this validator';
+            $moniker = ValidatorDisplayName::shown($entity->moniker ?? null, $entity->operator_address ?? '') ?: 'this validator';
             return "None of your connected wallets match the operator address for {$moniker}. Connect the wallet that runs this validator.";
         }
         $name = $entity->collection_name ?? 'this collection';

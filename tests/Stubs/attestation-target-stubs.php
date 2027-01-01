@@ -32,10 +32,16 @@ namespace {
         public static ?object $attestation = null;
         /** @var int how often the reaffirm reached its per-attestor lock */
         public static int $lockAttempts = 0;
-        /** @var list<int> attestors Permissions::is_not_suspended() refuses */
+        /** @var list<int> suspended attestors */
         public static array $suspended = [];
+        /** The suspension state could not be read. */
+        public static bool $suspensionUnreadable = false;
         /** @var list<int> attestors with no rank_state row (New Members) */
         public static array $newMembers = [];
+        /** The rank row could not be read. */
+        public static bool $rankUnreadable = false;
+        /** How often the rank row was read. */
+        public static int $rankReads = 0;
         /** The attestor's reputation tier; null = the test helper's default. */
         public static ?string $tier = null;
         /** F-469: the attestor's reputation row could not be read. */
@@ -56,7 +62,10 @@ namespace {
             self::$attestation  = null;
             self::$lockAttempts = 0;
             self::$suspended    = [];
+            self::$suspensionUnreadable = false;
             self::$newMembers   = [];
+            self::$rankUnreadable = false;
+            self::$rankReads    = 0;
             self::$tier         = null;
             self::$tierUnreadable = false;
             self::$fraudScore   = 0;
@@ -158,6 +167,14 @@ namespace BCC\Core\Permissions {
                 }
                 return !in_array((int) $userId, \AttestTargetWorld::$suspended, true);
             }
+
+            /** The same, with a third answer: null = could not be read. */
+            public static function suspensionState(?int $userId, bool $allowAdminBypass = true): ?bool
+            {
+                return \AttestTargetWorld::$suspensionUnreadable
+                    ? null
+                    : !self::is_not_suspended($userId, $allowAdminBypass);
+            }
         }
     }
 }
@@ -243,9 +260,29 @@ namespace BCC\Trust\Core {
             public function rankStateRepository(): object
             {
                 return new class {
-                    public function getForUser(int $userId): ?object
+                    public function getForUserOrFail(int $userId): ?object
                     {
+                        \AttestTargetWorld::$rankReads++;
+                        if (\AttestTargetWorld::$rankUnreadable) {
+                            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('RankStateRepository', 'getForUserOrFail', 'gone away');
+                        }
                         return in_array($userId, \AttestTargetWorld::$newMembers, true) ? null : (object) ['user_id' => $userId];
+                    }
+                };
+            }
+
+            public function rankScoringConfig(): \BCC\Trust\Rank\Support\RankScoringConfig
+            {
+                return \BCC\Trust\Rank\Support\RankScoringConfig::fromDefaultFile();
+            }
+
+            /** The member's tier, for a gate that asks through the Plugin. */
+            public function reputationRepository(): object
+            {
+                return new class {
+                    public function getTierOrUnknown(int $userId): ?string
+                    {
+                        return \AttestTargetWorld::$tierUnreadable ? null : (\AttestTargetWorld::$tier ?? 'neutral');
                     }
                 };
             }

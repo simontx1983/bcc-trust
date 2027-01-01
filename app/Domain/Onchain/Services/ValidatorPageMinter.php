@@ -30,7 +30,8 @@
  *   post_status  = publish
  *   post_author  = 0  (no human owner until a real claim transfers it;
  *                       see PeepSoIntegration::onPageClaimed for the
- *                       handoff that fires from bcc_page_claimed)
+ *                       handoff that fires from bcc_page_claimed. A claim
+ *                       older than the page: see giveOwner())
  *   post_title   = moniker  (followed afterwards by ValidatorPageTitleSync)
  *   post_name    = {moniker-sanitized}-{chain-slug}-{addr-tail-6}
  *                  (locked at creation; never recomputed — links must be
@@ -63,6 +64,8 @@ namespace BCC\Trust\Onchain\Services;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 
@@ -156,8 +159,8 @@ final class ValidatorPageMinter
         //          It is bounded: $chainId scopes the query, $maxToMint and
         //          the caller's MINT_SCAN_BUDGET scope the volume, and
         //          findMissingPlaceholderPage() already excludes rows that
-        //          have a page, are claimed, or sit on a chain with no
-        //          bcc_chains row.
+        //          have a page, may have one, or sit on a chain with no
+        //          bcc_chains row. A linked wallet alone is not a page.
         //   []   — MINT NONE, immediately. An allowlist that resolved to
         //          nothing must never widen back to 'every validator'; that is
         //          the difference between failing closed and failing open.
@@ -425,6 +428,8 @@ final class ValidatorPageMinter
 
         $pageId = (int) $insert;
 
+        self::giveOwner($pageId);
+
         // ⚠ NO SCORE ROW IS SEEDED HERE, DELIBERATELY.
         //
         // A placeholder is UNOWNED by design — `post_author => 0` above,
@@ -440,18 +445,13 @@ final class ValidatorPageMinter
         // Nothing here needs one. `PageReadModelRepository::syncPage()`
         // treats a null score row as 'no score yet' and projects the neutral
         // default (it fails closed only on a read that did not RUN), which
-        // is why all 2,920 production `peepso-page` rows render correctly
-        // with no score row at all. The row is created later, with a REAL
-        // owner: by `PeepSoIntegration::onPageCreated()` for a user-created
-        // page, or lazily by `VoteService` on the first vote.
+        // is why such a page renders correctly with no score row at all. The
+        // row is created later, with a REAL owner: by
+        // `PeepSoIntegration::onPageCreated()` for a user-created page, or by
+        // `ScoreRepository::createIfNotExists()` with the first review, vouch
+        // or bonus once somebody owns the page.
         //
-        // ⚠ This previously called `createDefault($pageId, 0)` inside a
-        // try/catch that swallowed the guaranteed throw and logged it at
-        // ERROR — one production error line per minted page (76 of them in
-        // the 2026-11-02 Cosmos backfill), for an operation that could never
-        // succeed. The command still reported `errors=0`, because the catch
-        // kept it out of the result counter. Pinned by
-        // ValidatorPlaceholderScoreTest.
+        // Pinned by ValidatorPlaceholderScoreTest.
 
         // Project into the denormalized read model so the new page shows up
         // in /directory?kind=validator immediately (rather than waiting for
@@ -468,6 +468,28 @@ final class ValidatorPageMinter
         }
 
         return $pageId;
+    }
+
+    /**
+     * The validator may have been claimed before it had a page. That claim
+     * counts on the page from its first second, so the page must also say that
+     * it is claimed (its owner row), and its PeepSo owner follows from the
+     * aligner's queue. What fails here the aligner does again.
+     */
+    private static function giveOwner(int $pageId): void
+    {
+        try {
+            if (ClaimRepository::resolveVerifiedOperatorForPageStrict($pageId)['state'] !== ClaimRepository::OPERATOR_RESOLVED) {
+                return;
+            }
+            ValidatorRelationshipService::giveNewPageItsOwner($pageId);
+        } catch (RepositoryReadFailure $e) {
+            \BCC\Core\Log\Logger::warning('[ValidatorPageMinter] could not read who owns the new page; the aligner asks again', [
+                'page_id' => $pageId,
+                'error'   => $e->getMessage(),
+            ]);
+        }
+        PageOwnershipAligner::schedule($pageId);
     }
 
     /**

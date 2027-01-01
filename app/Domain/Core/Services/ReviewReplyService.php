@@ -415,9 +415,11 @@ final class ReviewReplyService
         // ⚠ F-361 — pinned. #772 pinned the reply PUBLISH (in
         // ActivityStreamWriter); this is the EDIT, a separate write on the
         // same post from the operator's own request.
+        // wp_slash(): wp_update_post() unslashes what it is given, as for the
+        // publish.
         $updated = PeepSoAddPostGuard::pinOnly(
             [], // a reply edit drives nothing through the request
-            static fn () => wp_update_post(['ID' => $reply['post_id'], 'post_content' => $clean], true)
+            static fn () => wp_update_post(wp_slash(['ID' => $reply['post_id'], 'post_content' => $clean]), true)
         );
         if (is_wp_error($updated) || (int) $updated <= 0) {
             return self::unavailable();

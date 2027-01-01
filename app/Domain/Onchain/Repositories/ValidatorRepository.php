@@ -198,7 +198,7 @@ final class ValidatorRepository
                  uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
                  jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
-                 identity, logo_url, logo_source_ref, logo_checked_at';
+                 identity, vote_account, logo_url, logo_source_ref, logo_checked_at';
 
     /** The figures a fetcher may ask to have cleared (see clearedColumns()). */
     private const CLEARABLE = ['total_stake', 'self_stake', 'commission_rate'];
@@ -462,7 +462,7 @@ final class ValidatorRepository
      * is the realistic ceiling), no LIMIT needed but kept defensively
      * to cap pathological data at 32.
      *
-     * @return list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string}>
+     * @return list<object{validator_id: int, chain_slug: string, chain_name: string, operator_address: string, moniker: string|null}>
      */
     public static function findAllByPageId(int $pageId): array
     {
@@ -481,14 +481,16 @@ final class ValidatorRepository
          *     validator_id: numeric-string,
          *     chain_slug: string,
          *     chain_name: string,
-         *     operator_address: string
+         *     operator_address: string,
+         *     moniker: string|null
          * }> $rows
          */
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT v.id AS validator_id,
                     c.slug AS chain_slug,
                     c.name AS chain_name,
-                    v.operator_address AS operator_address
+                    v.operator_address AS operator_address,
+                    v.moniker
                FROM {$table} v
                JOIN {$wallets} w ON w.id = v.wallet_link_id
                JOIN {$chains}  c ON c.id = v.chain_id
@@ -506,14 +508,16 @@ final class ValidatorRepository
              *     validator_id: numeric-string,
              *     chain_slug: string,
              *     chain_name: string,
-             *     operator_address: string
+             *     operator_address: string,
+             *     moniker: string|null
              * }> $rows
              */
             $rows = $wpdb->get_results($wpdb->prepare(
                 "SELECT v.id AS validator_id,
                         c.slug AS chain_slug,
                         c.name AS chain_name,
-                        v.operator_address AS operator_address
+                        v.operator_address AS operator_address,
+                        v.moniker
                    FROM {$wpdb->postmeta} pm
                    JOIN {$table} v  ON v.id = CAST(pm.meta_value AS UNSIGNED)
                    JOIN {$chains} c ON c.id = v.chain_id
@@ -532,6 +536,7 @@ final class ValidatorRepository
                 'chain_slug'       => $row->chain_slug,
                 'chain_name'       => $row->chain_name,
                 'operator_address' => $row->operator_address,
+                'moniker'          => $row->moniker,
             ];
         }
         return $out;
@@ -871,7 +876,8 @@ final class ValidatorRepository
             $sets[] = "{$col} = NULL";
         }
 
-        if (empty($sets)) {
+        // `retired` is an answer of its own, also without a figure beside it.
+        if ($sets === [] && ($data['retired'] ?? false) !== true) {
             return false;
         }
 
@@ -1190,6 +1196,14 @@ final class ValidatorRepository
      * Write budget at 500 validators, ~20 changed, ~80 stale fetched_at:
      *   20 individual UPDATEs + 1 batch UPDATE = 21 queries (down from 500).
      *
+     * ⚠ A STORED VOTE ACCOUNT IS NEVER REPLACED HERE. An entry with another
+     * one (or, for a row that has none, with any) belongs to another validator
+     * until {@see \BCC\Trust\Onchain\Support\SolanaRowDecision} says
+     * otherwise (`accept_vote_account`): it is skipped, and counted as
+     * unchanged. An unknown address whose vote account another row has is not
+     * added either. The write itself names the identity and vote account it
+     * was decided on, so a row that changed in between is left alone.
+     *
      * @param array<int, array<string, mixed>> $validators Array of validator data arrays from fetch_all_validators().
      * @param int     $ttlSeconds TTL for expires_at.
      * @return array{total: int, new: int, updated: int, unchanged: int, refreshed: int}
@@ -1245,9 +1259,13 @@ final class ValidatorRepository
             $chainId
         ));
 
-        $existing = [];
+        $existing    = [];
+        $storedVotes = [];
         foreach ($existingRows ?: [] as $row) {
             $existing[$row->operator_address] = $row;
+            if (($row->vote_account ?? null) !== null) {
+                $storedVotes[$row->vote_account] = true;
+            }
         }
 
         $stats['total'] = count($validators);
@@ -1278,11 +1296,9 @@ final class ValidatorRepository
             $prev = $existing[$addr] ?? null;
 
             // F-550: only a fetcher that knows vote accounts (Solana) sends
-            // the key, and then its value is the truth, null included (an
-            // identity it can't trust clears a stored value). Without the
-            // key the column is left exactly as it is. Only the base58
-            // alphabet is accepted, so the SQL fragment built from it can
-            // carry no quote and no `%` into the prepare() below.
+            // the key. Without it the column is left exactly as it is. Only
+            // the base58 alphabet is accepted, so the SQL fragment built from
+            // it can carry no quote and no `%` into the prepare() below.
             // A list that carries no fee (NEAR) leaves the key out; the fee
             // enrichment stored is then kept.
             $ownsCommission = array_key_exists('commission_rate', $data);
@@ -1297,7 +1313,19 @@ final class ValidatorRepository
             // `keep_moniker`: a stored moniker is then neither compared nor
             // rewritten, so a failed, refused or empty names read can never
             // blank a stored name. A NEW row still starts from its moniker.
-            $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+            // `keep_stored_name` says the same of this one row (a Solana
+            // validator whose list entry stands under another identity).
+            $keepMoniker = ($data['keep_moniker'] ?? false) === true
+                || ($data['keep_stored_name'] ?? false) === true;
+
+            $storedVote = $prev->vote_account ?? null;
+            if ($ownsVote && ($prev === null
+                ? $voteAccount !== null && isset($storedVotes[$voteAccount])
+                : $voteAccount !== $storedVote && ($data['accept_vote_account'] ?? false) !== true)
+            ) {
+                $stats['unchanged']++;
+                continue;
+            }
 
             if ($prev === null) {
                 // ── NEW ─────────────────────────────────────────────────
@@ -1343,7 +1371,7 @@ final class ValidatorRepository
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
                 || (int) ($data['voting_power_rank'] ?? 0)  !== (int) ($prev->voting_power_rank ?? 0)
-                || ($ownsVote && $voteAccount !== ($prev->vote_account ?? null))  // F-550, incl. the first backfill
+                || ($ownsVote && $voteAccount !== $storedVote)
                 || (int) ($prev->enrichment_attempts ?? 0)  > 0;  // reset stuck validators
 
             if (!$changed) {
@@ -1381,6 +1409,11 @@ final class ValidatorRepository
 
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
+            // Only the row this was decided on: see the method's note.
+            $sqlStillIt  = $ownsVote
+                ? $wpdb->prepare(' AND operator_address = %s', $addr)
+                    . ($storedVote !== null ? $wpdb->prepare(' AND vote_account = %s', $storedVote) : ' AND vote_account IS NULL')
+                : '';
 
             // The moniker is stranger-written text, so it goes through the
             // outer prepare() as an ARGUMENT, never spliced in as a fragment
@@ -1401,7 +1434,7 @@ final class ValidatorRepository
                      expires_at          = %s,
                      enrichment_attempts = 0,
                      retry_after         = NULL
-                 WHERE id = %d",
+                 WHERE id = %d{$sqlStillIt}",
                 $monikerToWrite,
                 $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
@@ -1442,6 +1475,31 @@ final class ValidatorRepository
         wp_cache_delete('counts_by_chain', 'bcc_onchain_validators');
 
         return $stats;
+    }
+
+    /**
+     * Give a Solana validator its new identity address, if it still has the
+     * old one and this vote account. False: nothing was changed.
+     *
+     * @throws \RuntimeException when the write itself failed
+     */
+    public static function changeIdentity(int $validatorId, string $voteAccount, string $from, string $to): bool
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET operator_address = %s WHERE id = %d AND operator_address = %s AND vote_account = %s",
+            $to,
+            $validatorId,
+            $from,
+            $voteAccount
+        ));
+        if ($changed === false) {
+            throw new \RuntimeException('The identity address could not be changed.');
+        }
+
+        return $changed === 1;
     }
 
     /**
@@ -1971,6 +2029,19 @@ final class ValidatorRepository
     }
 
     /**
+     * Take a removed wallet's link off the validators that point at it. The rows
+     * themselves stay: they are the site's, not the member's.
+     *
+     * Only for a link that is gone (the caller has looked). Whether it
+     * worked is read back with {@see WalletRepository::linkDataLeftOrThrow()}.
+     */
+    public static function forgetWalletLink(int $walletLinkId): void
+    {
+        global $wpdb;
+        $wpdb->update(self::table(), ['wallet_link_id' => null], ['wallet_link_id' => $walletLinkId], ['%d'], ['%d']);
+    }
+
+    /**
      * Check whether any validator rows exist for a given wallet_link.
      * Used by WalletSeedService to skip redundant API calls.
      */
@@ -2051,9 +2122,98 @@ final class ValidatorRepository
     }
 
     /**
-     * Enumerate validators that have NO peepso-page backing yet — neither
-     * a user-linked wallet (wallet_link_id IS NULL) nor a system-minted
-     * placeholder page (no post_meta `_bcc_onchain_validator_id` row).
+     * What "this validator has no page yet" means, in ONE place: the list the
+     * page job works through, and both counts, are built from it.
+     *
+     * A validator HAS a page when
+     *  - a page carries its mark (`_bcc_onchain_validator_id`), also one in
+     *    the trash, or
+     *  - the wallet linked to it names a page, as links did before the mark
+     *    existed, and that page is this validator's: it carries no other
+     *    validator's mark and is not a page of another kind.
+     * A linked wallet alone is not a page: the page is where its owner claims.
+     *
+     * No page is made while it can't be told ({@see countUnclearPlaceholderPage()}):
+     *  - the page the wallet names says nothing about its kind, or two
+     *    validators share that wallet;
+     *  - the validator has a verified claim that must not count on a new page:
+     *    its wallet is no longer linked, or PeepSo has banned its member. The
+     *    page is made on the next run after that claim has ended.
+     *
+     * A stopped network's pages stay, but it gets no new ones.
+     *
+     * THORChain only: a row gets a page once the network's node list has
+     * returned it (`last_indexed_at`, stamped before the page job of the same
+     * run). There a node and an ordinary wallet have the same kind of address,
+     * so the list is what says that a row is a node.
+     *
+     * Aliases: v = the validator, c = its chain. The params go first.
+     *
+     * @param bool $unclear the cases that can't be told, instead of the rest
+     * @return array{sql: string, params: list<int>}
+     */
+    private static function withoutPage(?int $chainId, bool $unclear = false): array
+    {
+        global $wpdb;
+        $table   = self::table();
+        $chains  = ChainRepository::table();
+        $wallets = WalletRepository::table();
+        $claims  = ClaimRepository::table();
+
+        $named = "EXISTS (
+                    SELECT 1
+                      FROM {$wallets} w
+                      JOIN {$wpdb->posts} wp ON wp.ID = w.post_id AND wp.post_type = 'peepso-page'
+                      LEFT JOIN {$wpdb->postmeta} mark
+                             ON mark.post_id = wp.ID AND mark.meta_key = '_bcc_onchain_validator_id'
+                      LEFT JOIN {$wpdb->postmeta} kind
+                             ON kind.post_id = wp.ID AND kind.meta_key = '_bcc_page_type'
+                     WHERE w.id = v.wallet_link_id AND w.post_id > 0
+                       AND mark.meta_id IS NULL
+                       AND %s)";
+        $maybeHasPage  = sprintf($named, "(kind.meta_value IS NULL OR kind.meta_value = 'validator')");
+        $namedNotClear = sprintf($named, "(kind.meta_value IS NULL OR (kind.meta_value = 'validator' AND EXISTS (
+                           SELECT 1 FROM {$table} twin WHERE twin.wallet_link_id = w.id AND twin.id <> v.id)))");
+        $claimMustNotCount = "EXISTS (
+                    SELECT 1
+                      FROM {$claims} cl
+                      LEFT JOIN {$wpdb->prefix}peepso_users member ON member.usr_id = cl.user_id
+                     WHERE cl.entity_type = 'validator' AND cl.entity_id = v.id
+                       AND cl.status = 'verified' AND cl.claim_role = 'operator'
+                       AND (member.usr_role = 'ban' OR (cl.verification_method = 'wallet' AND NOT EXISTS (
+                           SELECT 1 FROM {$wallets} mine
+                            WHERE mine.user_id = cl.user_id AND mine.chain_id = cl.chain_id
+                              AND mine.wallet_address = cl.wallet_address
+                              AND mine.verified_at IS NOT NULL))))";
+
+        $case = $unclear
+            ? "({$namedNotClear} OR {$claimMustNotCount})"
+            : "NOT {$maybeHasPage} AND NOT {$claimMustNotCount}";
+
+        // The marks are read ONCE, as a set: joining them row by row compares
+        // every validator with every page. Meta values are text and v.id is an
+        // int, so the text side is cast. Casting in the other direction
+        // (CAST(v.id AS CHAR)) trips a collation mismatch because wp_postmeta
+        // is utf8mb4_unicode_ci and the CHAR cast inherits
+        // utf8mb4_unicode_520_ci on this MySQL build. ⚠ A NULL in the set
+        // would make NOT IN match nothing, hence IS NOT NULL.
+        $sql = "FROM {$table} v
+               JOIN {$chains} c ON c.id = v.chain_id
+              WHERE v.id NOT IN (
+                    SELECT CAST(pm.meta_value AS UNSIGNED)
+                      FROM {$wpdb->postmeta} pm
+                     WHERE pm.meta_key = '_bcc_onchain_validator_id' AND pm.meta_value IS NOT NULL)
+                AND NOT " . StoppedNetworks::stoppedSql('v.operator_address') . "
+                AND NOT (c.chain_type = 'thorchain' AND v.last_indexed_at IS NULL)
+                AND {$case}";
+
+        return $chainId === null
+            ? ['sql' => $sql, 'params' => []]
+            : ['sql' => $sql . ' AND v.chain_id = %d', 'params' => [$chainId]];
+    }
+
+    /**
+     * Enumerate validators that have no page yet ({@see withoutPage()}).
      *
      * Used by ValidatorPageMinter to backfill missing placeholder pages
      * so the 97 Akash (and any other chain-indexed) validators surface in
@@ -2089,17 +2249,7 @@ final class ValidatorRepository
     ): array
     {
         global $wpdb;
-        $table  = self::table();
-        $chains = ChainRepository::table();
-
-        // A stopped network's pages stay, but it gets no new ones.
-        $where  = ['v.wallet_link_id IS NULL', 'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')];
-        $params = [];
-
-        if ($chainId !== null) {
-            $where[]  = 'v.chain_id = %d';
-            $params[] = $chainId;
-        }
+        ['sql' => $withoutPage, 'params' => $params] = self::withoutPage($chainId);
 
         // ⚠ EMPTY ALLOWLIST MEANS MINT NONE, not 'no filter'. Returning early
         // rather than composing an empty IN () — which is a SQL syntax error,
@@ -2116,15 +2266,13 @@ final class ValidatorRepository
                 return [];
             }
 
-            $idList   = array_keys($ids);
-            $where[]  = 'v.id IN (' . implode(',', array_fill(0, count($idList), '%d')) . ')';
-            $params   = array_merge($params, $idList);
+            $idList       = array_keys($ids);
+            $withoutPage .= ' AND v.id IN (' . implode(',', array_fill(0, count($idList), '%d')) . ')';
+            $params       = array_merge($params, $idList);
         }
 
         $params[] = max(1, min($limit, 500));
         $params[] = max(0, $offset);
-
-        $whereSql = implode(' AND ', $where);
 
         /**
          * @var list<object{
@@ -2137,24 +2285,12 @@ final class ValidatorRepository
          *     chain_name: string
          * }>|null $rows
          */
-        // The LEFT JOIN compares an int (v.id) against postmeta.meta_value
-        // (LONGTEXT) by numeric cast on the text side. Casting in the
-        // other direction (CAST(v.id AS CHAR)) trips a collation mismatch
-        // because wp_postmeta is utf8mb4_unicode_ci and the CHAR cast
-        // inherits utf8mb4_unicode_520_ci on this MySQL build.
-        //
         // F-146: within a chain, ranked validators first (rank 1 up), then
         // unranked ones. A bare `voting_power_rank ASC` put NULL first.
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT v.id, v.operator_address, v.moniker, v.status,
                     v.chain_id, c.slug AS chain_slug, c.name AS chain_name
-               FROM {$table} v
-               JOIN {$chains} c ON c.id = v.chain_id
-               LEFT JOIN {$wpdb->postmeta} pm
-                      ON pm.meta_key = '_bcc_onchain_validator_id'
-                     AND CAST(pm.meta_value AS UNSIGNED) = v.id
-              WHERE {$whereSql}
-                AND pm.meta_id IS NULL
+               {$withoutPage}
               ORDER BY v.chain_id ASC, (v.voting_power_rank IS NULL) ASC, v.voting_power_rank ASC, v.id ASC
               LIMIT %d OFFSET %d",
             ...$params
@@ -2181,33 +2317,46 @@ final class ValidatorRepository
      */
     public static function countMissingPlaceholderPage(?int $chainId): int
     {
+        return self::countWithoutPage($chainId, false);
+    }
+
+    /** Count validators that get no page because it can't be told whether they have one. */
+    public static function countUnclearPlaceholderPage(?int $chainId): int
+    {
+        return self::countWithoutPage($chainId, true);
+    }
+
+    /**
+     * The validators whose new page would have an owner at once: exactly one
+     * member holds a verified claim on them. At most 500, one run's worth.
+     *
+     * @return list<int>
+     */
+    public static function idsWithOwnerAndWithoutPage(?int $chainId): array
+    {
         global $wpdb;
-        $table = self::table();
+        ['sql' => $withoutPage, 'params' => $params] = self::withoutPage($chainId);
+        $claims = ClaimRepository::table();
 
-        // A stopped network's pages stay, but it gets no new ones.
-        $where  = ['v.wallet_link_id IS NULL', 'NOT ' . StoppedNetworks::stoppedSql('v.operator_address')];
-        $params = [];
+        $sql = "SELECT v.id {$withoutPage}
+                   AND (SELECT COUNT(DISTINCT cl.user_id)
+                          FROM {$claims} cl
+                         WHERE cl.entity_type = 'validator' AND cl.entity_id = v.id
+                           AND cl.status = 'verified' AND cl.claim_role = 'operator') = 1
+                 ORDER BY v.id ASC
+                 LIMIT 500";
 
-        if ($chainId !== null) {
-            $where[]  = 'v.chain_id = %d';
-            $params[] = $chainId;
-        }
+        return array_values(array_map('intval', $wpdb->get_col($params === [] ? $sql : $wpdb->prepare($sql, ...$params))));
+    }
 
-        $whereSql = implode(' AND ', $where);
+    private static function countWithoutPage(?int $chainId, bool $unclear): int
+    {
+        global $wpdb;
+        ['sql' => $withoutPage, 'params' => $params] = self::withoutPage($chainId, $unclear);
 
-        $sql = "SELECT COUNT(*)
-                  FROM {$table} v
-                  LEFT JOIN {$wpdb->postmeta} pm
-                         ON pm.meta_key = '_bcc_onchain_validator_id'
-                        AND CAST(pm.meta_value AS UNSIGNED) = v.id
-                 WHERE {$whereSql}
-                   AND pm.meta_id IS NULL";
+        $sql = "SELECT COUNT(*) {$withoutPage}";
 
-        if (empty($params)) {
-            return (int) $wpdb->get_var($sql);
-        }
-
-        return (int) $wpdb->get_var($wpdb->prepare($sql, ...$params));
+        return (int) $wpdb->get_var($params === [] ? $sql : $wpdb->prepare($sql, ...$params));
     }
 
     /**
@@ -2570,6 +2719,8 @@ final class ValidatorRepository
                FROM {$table}
               WHERE chain_id = %d
                 AND operator_address IN ({$in})
+                AND id NOT IN (SELECT held.validator_id FROM " . SolanaVoteRepository::table() . " held
+                                WHERE held.case_state IS NOT NULL)
                 AND (logo_source_ref IS NULL
                      OR (logo_source_ref <> %s
                          AND (logo_checked_at IS NULL OR logo_checked_at < %s)))
@@ -2733,6 +2884,7 @@ final class ValidatorRepository
      * @return array<int, object{
      *     validator_id: int,
      *     moniker: string|null,
+     *     operator_address: string,
      *     status: string|null,
      *     commission_rate: string|null,
      *     total_stake: string|null,
@@ -2769,6 +2921,7 @@ final class ValidatorRepository
          * @var list<object{
          *     validator_id: numeric-string,
          *     moniker: string|null,
+         *     operator_address: string,
          *     status: string|null,
          *     commission_rate: string|null,
          *     total_stake: string|null,
@@ -2783,7 +2936,7 @@ final class ValidatorRepository
          * }>|null $rows
          */
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT v.id AS validator_id, v.moniker, v.status, v.commission_rate,
+            "SELECT v.id AS validator_id, v.moniker, v.operator_address, v.status, v.commission_rate,
                     v.total_stake, v.delegator_count, v.last_indexed_at,
                     c.native_token, c.name AS chain_name, c.slug AS chain_slug, v.chain_id,
                     COALESCE(p_wallet.post_name, p_meta.post_name) AS page_slug,
@@ -2812,6 +2965,7 @@ final class ValidatorRepository
                 $out[$vid] = (object) [
                     'validator_id'    => $vid,
                     'moniker'         => $row->moniker,
+                    'operator_address' => $row->operator_address,
                     'status'          => $row->status,
                     'commission_rate' => $row->commission_rate,
                     'total_stake'     => $row->total_stake,
@@ -2846,52 +3000,5 @@ final class ValidatorRepository
               LIMIT 1",
             (string) $validatorId
         ));
-    }
-
-    /**
-     * The validator moniker currently recorded for a page, for display.
-     *
-     * ⚠ SINGLE-CARD PATH ONLY. A list request arrives with the
-     * findCardRowsByPageIds() bundle, which carries `moniker` already, so
-     * CardViewService prefers that and never reaches this method - otherwise
-     * the name would cost one query PER CARD in the directory grid.
-     *
-     * Resolves the same two ways a validator page can be bound as the other
-     * per-page readers in this class: a wallet link for a claimed validator,
-     * and the `_bcc_onchain_validator_id` post_meta for a system-minted
-     * placeholder. Bounded to one row.
-     */
-    public static function findMonikerByPageId(int $pageId): ?string
-    {
-        if ($pageId <= 0) {
-            return null;
-        }
-
-        global $wpdb;
-        $table   = self::table();
-        $wallets = DB::table('wallet_links');
-
-        $moniker = $wpdb->get_var($wpdb->prepare(
-            "SELECT v.moniker
-               FROM {$table} v
-               JOIN {$wallets} w ON w.id = v.wallet_link_id
-              WHERE w.post_id = %d
-              LIMIT 1",
-            $pageId
-        ));
-
-        if ($moniker === null) {
-            $moniker = $wpdb->get_var($wpdb->prepare(
-                "SELECT v.moniker
-                   FROM {$wpdb->postmeta} pm
-                   JOIN {$table} v ON v.id = CAST(pm.meta_value AS UNSIGNED)
-                  WHERE pm.meta_key = '_bcc_onchain_validator_id'
-                    AND pm.post_id = %d
-                  LIMIT 1",
-                $pageId
-            ));
-        }
-
-        return $moniker === null ? null : (string) $moniker;
     }
 }

@@ -53,6 +53,9 @@ final class FraudInputFixesTest extends TestCase
         $GLOBALS['__fi_cache']    = ['add' => true];
         self::$increments         = [];
         $_SERVER['REMOTE_ADDR']   = '203.0.113.9';
+        if (!defined('BCC_ENCRYPTION_KEY')) {
+            define('BCC_ENCRYPTION_KEY', 'test-key-for-this-suite-only');
+        }
 
         $ns = 'BCC\\Trust\\Core\\Security';
         $stubs = [
@@ -125,6 +128,8 @@ final class FraudInputFixesTest extends TestCase
         $repo = new class extends DeviceFingerprintRepository {
             /** @var list<array<string, mixed>> */
             public array $inserted = [];
+            /** @var list<string> */
+            public array $serverHashes = [];
             public function __construct() {}
             public function getOtherUsersForFingerprint(string $fingerprint, int $excludeUserId): array
             {
@@ -138,7 +143,7 @@ final class FraudInputFixesTest extends TestCase
             public function insert(array $data, array $formats): int|false { $this->inserted[] = $data; return 77; }
             public function updateById(int $id, array $data, array $formats): int|false { return 1; }
             public function getFingerprintUserCount(string $fingerprint): int { return 1; }
-            public function upsertServerFingerprint(int $userId, string $fingerprint, string $ipHash, string $userAgent): void {}
+            public function upsertServerFingerprint(int $userId, string $fingerprint, string $ipHash, string $userAgent): void { $this->serverHashes[] = $ipHash; }
         };
         $analysis = new class extends FraudAnalysisRepository {
             public int $stored = 0;
@@ -163,6 +168,12 @@ final class FraudInputFixesTest extends TestCase
         self::assertSame([], self::$increments, 'four accounts on one device: no fraud points (F-184)');
         self::assertSame('medium', $repo->inserted[0]['risk_level'], 'still flagged for admins');
         self::assertSame(1, $analysis->stored, 'still recorded for admin review');
+
+        // Both rows of a device hold the form that a search looks for.
+        $stored = DeviceFingerprinter::storedIpHash('203.0.113.9');
+        self::assertMatchesRegularExpression('/^[0-9a-f]{16}$/', (string) $stored);
+        self::assertSame($stored, $repo->inserted[0]['ip_address']);
+        self::assertSame([$stored], array_values(array_unique($repo->serverHashes)));
     }
 
     public function testSharingNoLongerRaisesDeviceFraudProbability(): void

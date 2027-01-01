@@ -42,8 +42,9 @@ final class WalletSeedService
             return;
         }
 
-        // If we already have a stored row for this wallet, skip the API call.
-        if (SignalRepository::get_permanent($address, $chain)) {
+        // If this member already has a stored row for this wallet, skip the
+        // API call. A row left by a previous holder doesn't count.
+        if (SignalRepository::get_permanent($userId, $address, $chain)) {
             return;
         }
 
@@ -105,7 +106,10 @@ final class WalletSeedService
 
         try {
             // Seed validator data (Cosmos chains) — skip if already seeded.
-            if ($fetcher->supports_feature('validator')) {
+            // Not on Solana: there a wallet can only be a validator's identity,
+            // and an identity doesn't say which validator it is. The index run
+            // alone writes those rows (SolanaVoteGate).
+            if ($chainObj->chain_type !== 'solana' && $fetcher->supports_feature('validator')) {
                 if (!ValidatorRepository::existsForWalletLink($walletLinkId)) {
                     $validatorData = $fetcher->fetch_validator($address);
                     if (!empty($validatorData)) {

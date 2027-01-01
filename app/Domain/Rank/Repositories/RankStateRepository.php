@@ -78,6 +78,26 @@ class RankStateRepository
     }
 
     /**
+     * getForUser() for a gate: a failed read THROWS, so it can't read as
+     * "no rank yet".
+     *
+     * @phpstan-return RankStateRow|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function getForUserOrFail(int $userId): ?object
+    {
+        global $wpdb;
+
+        /** @var RankStateRow|null $row */
+        $row = self::runReadRow((string) $wpdb->prepare(
+            'SELECT ' . self::COLUMNS . " FROM {$this->table} WHERE user_id = %d",
+            $userId
+        ), __FUNCTION__, true);
+
+        return $row;
+    }
+
+    /**
      * Batched rank read for list surfaces — one bounded IN SELECT.
      * Absent users are New Members (callers default to null rank).
      *
@@ -210,6 +230,49 @@ class RankStateRepository
         }
 
         $this->invalidateCache($userId);
+        return true;
+    }
+
+    /**
+     * Let a running recovery wait: move its deadline by the time since the row
+     * was last evaluated or paused. No recovery → nothing changes.
+     *
+     * One statement and nothing kept beside the row, so a second call at once
+     * moves nothing, and the run after a failed one moves the whole gap.
+     * At least two days stay, so the first ordinary run afterwards (a day
+     * later) cannot already find the deadline passed.
+     *
+     * ⚠ recovery_deadline is set BEFORE updated_at: MySQL and MariaDB assign
+     * from left to right, and the gap is counted from the old updated_at.
+     *
+     * @return bool false = the write failed
+     */
+    public function pauseRecovery(int $userId): bool
+    {
+        global $wpdb;
+        $now = current_time('mysql', true);
+
+        $result = $wpdb->query($wpdb->prepare(
+            "UPDATE {$this->table}
+                SET recovery_deadline = GREATEST(
+                        recovery_deadline + INTERVAL GREATEST(0, TIMESTAMPDIFF(SECOND, updated_at, %s)) SECOND,
+                        CAST(%s AS DATETIME) + INTERVAL 2 DAY
+                    ),
+                    updated_at = %s
+              WHERE user_id = %d
+                AND recovery_status = 'grace'
+                AND recovery_deadline IS NOT NULL",
+            $now,
+            $now,
+            $now,
+            $userId
+        ));
+        if ($result === false) {
+            return false;
+        }
+        if ((int) $result > 0) {
+            $this->invalidateCache($userId);
+        }
         return true;
     }
 
