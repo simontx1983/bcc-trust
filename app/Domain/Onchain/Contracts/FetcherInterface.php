@@ -140,6 +140,16 @@ interface FetcherInterface
      *                          twin of `count_holdings`' null and of
      *                          `fetch_transfers_since`' null.
      *
+     * `read_failed` (optional) only says WHY a list is not complete:
+     *   - `true`  → a read behind it did not land;
+     *   - `false` → every read landed, and the list leaves something out (an
+     *               asset we do not show, a collection beyond the cap, a
+     *               contract that refuses the question). Asking again gives
+     *               the same list.
+     * Left out, an incomplete list counts as a failed read. It changes nothing
+     * about `complete`: a list that is not complete is never stored and never
+     * decides who holds what, whatever this says.
+     *
      * `complete: true` with an empty `items` is a real "wallet holds none" —
      * that distinction is the whole point of the flag.
      *
@@ -150,7 +160,7 @@ interface FetcherInterface
      *
      * @param string  $wallet Wallet / account address.
      * @param ?string $cursor Provider-specific pagination cursor. Pass null for first page.
-     * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool}
+     * @return array{items: list<array{contract_address: string, token_id: string, chain_id: int, collection_name: ?string, name: ?string, image_url: ?string, metadata_uri: ?string, token_standard: ?string}>, truncated: bool, cursor: ?string, complete: bool, read_failed?: bool}
      */
     public function list_holdings(string $wallet, ?string $cursor = null): array;
 
