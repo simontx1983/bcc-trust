@@ -54,6 +54,7 @@ final class RemovalRequestIntegrationTest extends TestCase
         define('BCC_TURNSTILE_SITE_KEY', 'site');
         define('BCC_TURNSTILE_SECRET_KEY', 'secret');
         define('BCC_FRONTEND_ORIGIN', 'https://app.bcc.test');
+        define('BCC_REQUEST_PEOPLE', '3,4');
         global $wpdb;
         $wpdb->clearFaultInjection();
         $wpdb->query('DELETE FROM ' . TableRegistry::removalRequests());
@@ -200,6 +201,14 @@ final class RemovalRequestIntegrationTest extends TestCase
     public function testSwitchedOffTheFormIsNotThere(string $value): void
     {
         $GLOBALS['__bcc_test_options'][RemovalRequestSettings::OPTION] = $value;
+
+        self::assertSame(404, self::send()->status);
+        self::assertSame([], self::rows());
+    }
+
+    public function testWhileNobodyIsNamedToAnswerTheFormIsNotThere(): void
+    {
+        $GLOBALS['__rr']['admins'] = [5];
 
         self::assertSame(404, self::send()->status);
         self::assertSame([], self::rows());

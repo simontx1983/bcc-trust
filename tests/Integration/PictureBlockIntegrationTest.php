@@ -52,6 +52,7 @@ final class PictureBlockIntegrationTest extends TestCase
         define('BCC_TURNSTILE_SITE_KEY', 'site');
         define('BCC_TURNSTILE_SECRET_KEY', 'secret');
         define('BCC_FRONTEND_ORIGIN', 'https://app.bcc.test');
+        define('BCC_REQUEST_PEOPLE', '3,4');
         global $wpdb;
         $wpdb->clearFaultInjection();
         foreach ([$wpdb->prefix . 'peepso_photos', $wpdb->prefix . 'peepso_activities', TableRegistry::postShortcodes()] as $table) {
@@ -527,12 +528,13 @@ final class PictureBlockIntegrationTest extends TestCase
         self::meta('postmeta', 'post_id', 500, '_wp_attached_file', null);
         self::assertSame(PictureBlockService::GONE, $this->blocker()->undo((string) $upload['block'], self::STAFF)['status']);
 
-        // A new cover meanwhile: the old one stays away, until the address is the old one again.
+        // A new cover meanwhile: the old one stays away for good.
         $cover = $this->blocker()->block(self::ROOT . 'peepso/groups/12/5f6e7d8c9b-cover.jpg', 0, self::STAFF);
         self::meta('postmeta', 'post_id', 12, 'group_cover_photo', self::ROOT . 'peepso/groups/12/aaaaaaaaaa-cover.jpg');
         self::assertSame(PictureBlockService::GONE, $this->blocker()->undo((string) $cover['block'], self::STAFF)['status']);
         self::meta('postmeta', 'post_id', 12, 'group_cover_photo', self::ROOT . 'peepso/groups/12/5f6e7d8c9b-cover.jpg');
-        self::assertSame(PictureBlockService::RESTORED, $this->blocker()->undo((string) $cover['block'], self::STAFF)['status']);
+        self::assertSame(PictureBlockService::NOT_FOUND, $this->blocker()->undo((string) $cover['block'], self::STAFF)['status']);
+        $this->store('groups/12/5f6e7d8c9b-cover.jpg', 'community');
 
         // PeepSo removes a community's cover this way: the address goes, the ten signs stay.
         $cover = $this->blocker()->block(self::ROOT . 'peepso/groups/12/5f6e7d8c9b-cover.jpg', 0, self::STAFF);
@@ -588,11 +590,11 @@ final class PictureBlockIntegrationTest extends TestCase
 
     // ── the server by itself ─────────────────────────────────────────
 
-    private function request(string $place, bool $passed = true, int $status = 200): void
+    private function request(string $place, bool $passed = true, int $status = 200, string $contact = ''): void
     {
         $GLOBALS['__rr']['reply'] = ['code' => $status, 'body' => json_encode(['success' => $passed, 'action' => 'removal-request', 'hostname' => 'app.bcc.test', 'error-codes' => []])];
         $requests = new RemovalRequestRepository();
-        $answer   = (new RemovalRequestService($requests, new RemovalRequestMailer($requests), $this->blocker()))->submit(['kind' => 'intimate_picture', 'place' => $place, 'captcha_token' => 'token']);
+        $answer   = (new RemovalRequestService($requests, new RemovalRequestMailer($requests), $this->blocker()))->submit(['kind' => 'intimate_picture', 'place' => $place, 'contact' => $contact, 'captcha_token' => 'token']);
         self::assertSame(['number'], array_keys($answer), 'the answer never says what happened to the picture');
     }
 
@@ -606,6 +608,19 @@ final class PictureBlockIntegrationTest extends TestCase
         self::assertSame('0', $row['blocked_by']);
         self::assertSame($wpdb->get_var('SELECT id FROM ' . TableRegistry::removalRequests()), $row['request_id']);
         self::assertStringNotContainsString(self::PHOTO, (string) json_encode(Logger::$lines), 'no log names the picture');
+    }
+
+    public function testAPostOfWhichOnePictureIsOfflineAlreadyNeedsThatBlockToo(): void
+    {
+        global $wpdb;
+        $this->postWithTwoPhotos();
+        $this->request(self::address());
+        $this->request('https://app.bcc.test/post/900');
+
+        $ids    = array_map('intval', $wpdb->get_col('SELECT id FROM ' . TableRegistry::removalRequests() . ' ORDER BY id'));
+        $blocks = (new BlockedFileRepository())->blocksFor($ids);
+        self::assertSame([[4, 1]], array_map(static fn (array $block): array => [$block['files'], $block['others']], $blocks[$ids[0]]));
+        self::assertSame([[4, 1], [1, 0]], array_map(static fn (array $block): array => [$block['files'], $block['others']], $blocks[$ids[1]]));
     }
 
     public function testWithoutAPassedBotCheckTheServerBlocksNothing(): void
@@ -635,6 +650,28 @@ final class PictureBlockIntegrationTest extends TestCase
         self::assertArrayHasKey("users/8/photos/{$last}.jpg", $this->web());
 
         self::assertSame(PictureBlockService::BLOCKED, $this->blocker()->block(self::ROOT . "peepso/users/8/photos/{$last}.jpg", 0, self::STAFF)['status']);
+    }
+
+    public function testTheServerAsksForItsCeilingBeforeItReadsAFile(): void
+    {
+        $file = $this->base . '/web/users/7/photos/' . self::ANOTHER . '.jpg';
+        $GLOBALS['__rr']['before']['picture_block:server'] = static fn () => unlink($file);
+
+        // The file goes at that moment: whoever reads it afterwards fails.
+        self::assertSame(PictureBlockService::FAILED, $this->blocker()->block(self::address(self::ANOTHER), 0, 0)['status']);
+    }
+
+    public function testTheMailIsQueuedBeforeThePictureGoes(): void
+    {
+        $seen = null;
+        $GLOBALS['__rr']['before'][RemovalRequestMailer::HOOK] = function () use (&$seen): void {
+            $seen = count($this->web());
+        };
+
+        $this->request(self::address(), contact: 'person@example.test');
+
+        self::assertSame(5, $seen, 'every picture was still there');
+        self::assertCount(1, $this->web());
     }
 
     public function testNoErrorOfTheBlockReachesTheSender(): void

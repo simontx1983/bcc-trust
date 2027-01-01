@@ -746,6 +746,10 @@ add_action('bcc_trust_daily_cleanup', [\BCC\Trust\Core\Services\FeedbackMailer::
 add_action('bcc_avatar_removed', [\BCC\Trust\Core\Services\PictureBlockService::class, 'onAvatarRemoved']);
 // The confirmation of one removal request.
 add_action(\BCC\Trust\Core\Services\RemovalRequestMailer::HOOK, [\BCC\Trust\Core\Services\RemovalRequestMailer::class, 'run']);
+// Rings when one waits.
+add_action(\BCC\Trust\Core\Services\RemovalRequestWatch::HOOK, [\BCC\Trust\Core\Services\RemovalRequestWatch::class, 'run']);
+// Rings when the server has blocked all it may in an hour.
+add_action(\BCC\Trust\Core\Services\RemovalRequestAlerts::HOOK, [\BCC\Trust\Core\Services\RemovalRequestAlerts::class, 'ringLimit']);
 // F-618: age out the digest send ledger (14-day TTL + row cap).
 //
 // Hung on the existing daily-cleanup hook rather than a new recurring one:

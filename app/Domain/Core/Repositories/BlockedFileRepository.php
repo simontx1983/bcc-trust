@@ -104,21 +104,61 @@ final class BlockedFileRepository
     }
 
     /**
-     * The latest block that still holds this picture, or null.
+     * The blocks made for these requests, and the earlier one that holds a
+     * picture they name too.
      *
+     * @param list<int> $requestIds
+     * @return array<int, list<array{block: string, files: int, closed: int, gone: int, others: int, by: int, at: string}>>
+     *         by request. closed = files that are offline now, others = more requests that need this block
      * @throws RepositoryReadFailure
      */
-    public function blockOf(string $picture): ?string
+    public function blocksFor(array $requestIds): array
+    {
+        global $wpdb;
+
+        if ($requestIds === []) {
+            return [];
+        }
+        $requests = TableRegistry::removalRequests();
+
+        /** @var list<object{request_id: string, block: string, files: string, closed: string, gone: string, others: string, blocked_by: string, blocked_at: string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT r.id AS request_id, f.block, COUNT(*) AS files, SUM(f.restored_at IS NULL AND f.gone = 0) AS closed, SUM(f.gone) AS gone,
+                    MIN(f.blocked_by) AS blocked_by, MIN(f.blocked_at) AS blocked_at,
+                    (MIN(f.request_id) NOT IN (0, r.id)) + (SELECT COUNT(*) FROM {$requests} o WHERE o.also_block = f.block AND o.id <> r.id) AS others
+               FROM {$requests} r
+               INNER JOIN " . TableRegistry::blockedFiles() . " f ON f.request_id = r.id OR (r.also_block <> '' AND f.block = r.also_block)
+              WHERE r.id IN (" . implode(', ', array_fill(0, count($requestIds), '%d')) . ')
+              GROUP BY r.id, f.block
+              ORDER BY MIN(f.id)
+              LIMIT %d',
+            ...[...$requestIds, self::MAX_FILES]
+        ), __FUNCTION__, true);
+        $found = [];
+        foreach ($rows as $row) {
+            $found[(int) $row->request_id][] = ['block' => $row->block, 'files' => (int) $row->files, 'closed' => (int) $row->closed, 'gone' => (int) $row->gone, 'others' => (int) $row->others, 'by' => (int) $row->blocked_by, 'at' => $row->blocked_at];
+        }
+
+        return $found;
+    }
+
+    /**
+     * The latest block that still holds one of these pictures, or null.
+     *
+     * @param non-empty-list<string> $pictures
+     * @throws RepositoryReadFailure
+     */
+    public function blockOf(array $pictures): ?string
     {
         global $wpdb;
 
         /** @var list<object{block: string}> $rows */
         $rows = self::runRead((string) $wpdb->prepare(
             'SELECT block FROM ' . TableRegistry::blockedFiles() . '
-              WHERE picture = %s AND restored_at IS NULL AND gone = 0
+              WHERE picture IN (' . implode(', ', array_fill(0, count($pictures), '%s')) . ') AND restored_at IS NULL AND gone = 0
               ORDER BY id DESC
               LIMIT 1',
-            $picture
+            ...$pictures
         ), __FUNCTION__, true);
 
         return $rows[0]->block ?? null;
@@ -163,6 +203,25 @@ final class BlockedFileRepository
                 'UPDATE ' . TableRegistry::blockedFiles() . ' SET restored_at = %s, restored_by = %d
                   WHERE block = %s AND restored_at IS NULL AND part IN (' . implode(', ', array_fill(0, count($parts), '%d')) . ')',
                 ...[$at, $userId, $block, ...$parts]
+            ));
+        }
+    }
+
+    /**
+     * These pictures were deleted or replaced while they were blocked. They
+     * can't come back any more. Their files stay where they are.
+     *
+     * @param list<int> $parts
+     */
+    public function markGone(string $block, array $parts): void
+    {
+        global $wpdb;
+
+        if ($parts !== []) {
+            $wpdb->query((string) $wpdb->prepare(
+                'UPDATE ' . TableRegistry::blockedFiles() . ' SET gone = 1
+                  WHERE block = %s AND restored_at IS NULL AND part IN (' . implode(', ', array_fill(0, count($parts), '%d')) . ')',
+                ...[$block, ...$parts]
             ));
         }
     }

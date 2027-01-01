@@ -788,6 +788,8 @@ require_once dirname(__DIR__, 2) . '/includes/database/schema-removal-requests.p
 bcc_trust_create_removal_requests_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-blocked-files.php';
 bcc_trust_create_blocked_files_table();
+require_once dirname(__DIR__, 2) . '/includes/database/schema-removal-request-log.php';
+bcc_trust_create_removal_request_log_table();
 
 // WordPress core wp_options (the rate limiter is option-backed via $wpdb->options).
 $GLOBALS['wpdb']->query(

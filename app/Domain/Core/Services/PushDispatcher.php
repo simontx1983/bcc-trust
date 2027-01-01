@@ -396,6 +396,20 @@ final class PushDispatcher
     }
 
     /**
+     * Send one push to every device of this person now: no waiting window, and
+     * not asking which pushes they chose. Only for what a person must not miss.
+     *
+     * @param array{title: string, body: string, url: string} $body
+     */
+    public function sendNow(int $recipientId, string $eventType, array $body): void
+    {
+        $subs = $this->subscriptionRepo->findAllForUser($recipientId);
+        if ($subs !== []) {
+            $this->sendToSubscriptions($subs, $body, $eventType);
+        }
+    }
+
+    /**
      * @param list<object> $subs Rows from PushSubscriptionRepository
      * @param array<string, mixed> $body PushPayload output
      */
