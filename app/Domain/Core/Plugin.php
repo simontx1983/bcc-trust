@@ -861,6 +861,16 @@ final class Plugin
         );
     }
 
+    /** The small "me" of GET /me/badges and GET /me/greeting. */
+    private ?Services\ViewerCardService $viewerCardService = null;
+    public function viewerCardService(): Services\ViewerCardService
+    {
+        return $this->viewerCardService ??= new Services\ViewerCardService(
+            $this->reputationRepository(),
+            $this->rankStateService()
+        );
+    }
+
     private ?Services\LivingService $livingService = null;
     public function livingService(): Services\LivingService
     {
@@ -1735,6 +1745,10 @@ final class Plugin
         // NotificationsEndpoint::markRead, MessagesService::sendMessage,
         // and MessagesService::markRead.
         \BCC\Trust\Core\REST\MeBadgesEndpoint::register();
+
+        // Home's own small question: the greeting and the same `me` as the
+        // bell, instead of the member's whole profile.
+        \BCC\Trust\Core\REST\MeGreetingEndpoint::register();
 
         // V2 Phase 2.5: PeepSo profile-fields mirror — the headless
         // analogue of PeepSo's About sub-tab:

@@ -75,14 +75,30 @@ final class LivingService
      */
     public function compose(int $userId): array
     {
-        $today = $this->today($userId);
-        $streak = $this->streakDays($userId);
+        $greeting = $this->greeting($userId);
 
         return [
-            'streak_days'   => $streak,
-            'today'         => $today,
-            'recent_impact' => self::recentImpactHeadline($today),
-            'comparison'    => self::networkComparison($userId),
+            'streak_days'   => $this->streakDays($userId),
+            'today'         => $greeting['today'],
+            'recent_impact' => self::recentImpactHeadline($greeting['today']),
+            'comparison'    => $greeting['comparison'],
+        ];
+    }
+
+    /**
+     * The two parts Home's greeting shows (GET /me/greeting), without the
+     * 365-day streak read.
+     *
+     * @return array{
+     *   today: array{reviews: int, solids_received: int, disputes_signed: int},
+     *   comparison: array{headline: string, kind: string, as_of: string}|null
+     * }
+     */
+    public function greeting(int $userId): array
+    {
+        return [
+            'today'      => $this->today($userId),
+            'comparison' => self::networkComparison($userId),
         ];
     }
 
