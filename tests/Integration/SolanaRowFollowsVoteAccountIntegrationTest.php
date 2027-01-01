@@ -54,6 +54,11 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
 
     private const PAGE = 976201;
 
+    /** Its own: other suites drop columns from the shared wp_posts. */
+    private const POSTS = 'wp_bcc_vote_account_posts';
+
+    private string $sharedPosts = '';
+
     private int $chainId = 0;
     private string $now  = '';
 
@@ -77,7 +82,18 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         $GLOBALS['__vote_wire']        = [];
         $GLOBALS['__vote_reads']       = [];
         $GLOBALS['__bcc_current_user'] = 976001;
+        if (!function_exists('clean_post_cache')) {
+            eval('function clean_post_cache($post): void { $GLOBALS["__vote_account_cleaned"][] = (int) $post; }');
+        }
+        $GLOBALS['__vote_account_cleaned'] = [];
         $GLOBALS['wpdb']->clearFaultInjection();
+        $GLOBALS['wpdb']->query('DROP TABLE IF EXISTS `' . self::POSTS . '`');
+        self::assertNotFalse($GLOBALS['wpdb']->query('CREATE TABLE `' . self::POSTS . "` (
+            ID BIGINT UNSIGNED NOT NULL, post_title TEXT NOT NULL, post_name VARCHAR(200) NOT NULL DEFAULT '',
+            post_author BIGINT UNSIGNED NOT NULL DEFAULT 0, post_type VARCHAR(20) NOT NULL DEFAULT 'post', PRIMARY KEY (ID)
+        ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"), $GLOBALS['wpdb']->last_error);
+        $this->sharedPosts      = $GLOBALS['wpdb']->posts;
+        $GLOBALS['wpdb']->posts = self::POSTS;
         $this->now = gmdate('Y-m-d H:i:s');
         $this->cleanUp();
 
@@ -89,6 +105,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->cleanUp();
+        $GLOBALS['wpdb']->query('DROP TABLE IF EXISTS `' . self::POSTS . '`');
+        $GLOBALS['wpdb']->posts = $this->sharedPosts;
         parent::tearDown();
     }
 
@@ -719,6 +737,83 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertCount(3, $ids(true));
         self::assertNotContains($short, $ids(true));
         self::assertSame(1, SolanaVoteRepository::counts(SolanaVoteGate::unclearBefore())['unclear']);
+    }
+
+    // ── the page's title ───────────────────────────────────────────────
+
+    /** @return array<string, array{bool, string, string}> staff?, title before, title after */
+    public static function titles(): array
+    {
+        $out   = [];
+        $cases = [
+            'the whole address'                => [self::a('J'), self::a('N')],
+            'its short form'                   => ['JJJJJJ...JJJJ', 'NNNNNN...NNNN'],
+            'its longer short form'            => ['JJJJJJJJ...JJJJ', 'NNNNNNNN...NNNN'],
+            'a name'                           => ['My validator', 'My validator'],
+            'a name with the address in it'    => ['JJJJJJ...JJJJ Staking', 'JJJJJJ...JJJJ Staking'],
+            'another short form'               => ['JJJJJ...JJJJ', 'JJJJJ...JJJJ'],
+            'the short form in small letters'  => ['jjjjjj...jjjj', 'jjjjjj...jjjj'],
+        ];
+        foreach (self::ways() as $way => [$staff]) {
+            foreach ($cases as $name => [$before, $after]) {
+                $out[$way . ': ' . $name] = [$staff, $before, $after];
+            }
+        }
+
+        return $out;
+    }
+
+    private function page(string $title): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->posts, [
+            'ID' => self::PAGE, 'post_title' => $title, 'post_name' => 'jjjjjj-jjjj', 'post_author' => 976001, 'post_type' => 'peepso-page',
+        ]), $wpdb->last_error);
+    }
+
+    /** @return array{string, string, int} title, web address, author */
+    private static function storedPage(): array
+    {
+        $row = $GLOBALS['wpdb']->get_row('SELECT post_title, post_name, post_author FROM `' . self::POSTS . '` WHERE ID = ' . self::PAGE);
+
+        return [(string) $row->post_title, (string) $row->post_name, (int) $row->post_author];
+    }
+
+    /** ⭐ A title that is exactly a form of the old address gets the same form of the new one, on a page with an owner too. Every other title stays. */
+    #[DataProvider('titles')]
+    public function testATitleThatIsOnlyTheOldAddressFollows(bool $staff, string $before, string $after): void
+    {
+        $this->page($before);
+        $id = $this->waiting();
+        self::assertSame($before, self::storedPage()[0], 'an open case changes no title');
+        $GLOBALS['__vote_account_cleaned'] = [];
+
+        $staff ? self::assertSame('changed', SolanaIdentityChange::confirm($id, self::a('N'))) : $this->laterRun([$this->entry('N', 'V')]);
+
+        self::assertSame('N', $this->row($id)[0]);
+        self::assertSame([$after, 'jjjjjj-jjjj', 976001], self::storedPage());
+        self::assertSame($before === $after ? [] : [self::PAGE], $GLOBALS['__vote_account_cleaned']);
+    }
+
+    /** ⭐ The address and the title change together or not at all. */
+    #[DataProvider('ways')]
+    public function testWithoutTheTitleNothingChanges(bool $staff): void
+    {
+        $this->page('JJJJJJ...JJJJ');
+        $id = $this->waiting();
+        $GLOBALS['wpdb']->failQueriesMatching = '/UPDATE .*' . self::POSTS . '/s';
+
+        try {
+            $staff ? SolanaIdentityChange::confirm($id, self::a('N')) : $this->laterRun([$this->entry('N', 'V')]);
+            self::assertFalse($staff);
+        } catch (\RuntimeException) {
+            self::assertTrue($staff);
+        }
+        self::assertGreaterThan(0, $GLOBALS['wpdb']->injectedFailures);
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        self::assertSame(['J', 'JJJJJJ...JJJJ'], [$this->row($id)[0], self::storedPage()[0]]);
+        self::assertSame([[], []], [self::former(), self::log()]);
     }
 
     // ── the run follows by itself ──────────────────────────────────────

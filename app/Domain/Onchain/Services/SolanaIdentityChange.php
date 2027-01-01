@@ -86,7 +86,7 @@ final class SolanaIdentityChange
             return 'running';
         }
         try {
-            return TransactionManager::run(static fn (): string => self::change($validatorId, $row, $seenIdentity, $validator, 'staff'));
+            return self::inOneStep($validatorId, $row, $seenIdentity, $validator, 'staff');
         } finally {
             AdvisoryLock::release(ChainRefreshService::INDEX_VALIDATORS_LOCK);
         }
@@ -120,7 +120,7 @@ final class SolanaIdentityChange
             return false;
         }
 
-        return TransactionManager::run(static fn (): string => self::change($validatorId, $row, $to, $validator, 'run')) === 'changed';
+        return self::inOneStep($validatorId, $row, $to, $validator, 'run') === 'changed';
     }
 
     /**
@@ -128,7 +128,27 @@ final class SolanaIdentityChange
      * @param 'staff'|'run' $by
      * @return 'changed'|'not_open'|'taken'
      */
-    private static function change(int $validatorId, array $proven, string $to, object $validator, string $by): string
+    private static function inOneStep(int $validatorId, array $proven, string $to, object $validator, string $by): string
+    {
+        $pages  = [];
+        $answer = TransactionManager::run(static function () use ($validatorId, $proven, $to, $validator, $by, &$pages): string {
+            $pages = []; // this may run again after a deadlock
+            return self::change($validatorId, $proven, $to, $validator, $by, $pages);
+        });
+        foreach ($pages as $pageId) {
+            clean_post_cache($pageId);
+        }
+
+        return $answer;
+    }
+
+    /**
+     * @param SolanaRow     $proven
+     * @param 'staff'|'run' $by
+     * @param list<int>     $retitled out: pages whose title was the old address
+     * @return 'changed'|'not_open'|'taken'
+     */
+    private static function change(int $validatorId, array $proven, string $to, object $validator, string $by, array &$retitled): string
     {
         $now = SolanaVoteRepository::find($validatorId, true);
         if ($now === null || !self::isOpen($now, $to)
@@ -146,6 +166,7 @@ final class SolanaIdentityChange
             return 'not_open';
         }
         FormerAddressRepository::add($validatorId, (int) ($validator->chain_id ?? 0), $from, $by);
+        $retitled = ValidatorPageTitleSync::followAddress($validatorId, $from, $to);
         $moniker = (string) ($validator->moniker ?? '');
         SolanaVoteRepository::save([$validatorId => array_replace(SolanaRowDecision::closed($now['state']), [
             // A name of its own stays until the new identity publishes one.
