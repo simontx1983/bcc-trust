@@ -38,6 +38,7 @@ final class ApprenticeSweepFinishesAStoppedRunIntegrationTest extends TestCase
     use PeepSoUsersTableFixture;
 
     private const MEMBER = 938792;
+    private const SECOND = 938793;
     private const TOLD   = [['bcc_rank_awarded', self::MEMBER, 'apprentice', '']];
 
     private const RANK_WRITE = '/INSERT IGNORE INTO \S*bcc_trust_rank_state/';
@@ -49,6 +50,7 @@ final class ApprenticeSweepFinishesAStoppedRunIntegrationTest extends TestCase
         require_once __DIR__ . '/member-ban-integration-stubs.php';
         $GLOBALS['bcc_itest_admins'] = [];
         $GLOBALS['bcc_itest_author'] = self::MEMBER;
+        $GLOBALS['bcc_itest_authors'] = [];
         $GLOBALS['bcc_itest_told']   = [];
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->ensurePeepSoUsersTable();
@@ -102,6 +104,24 @@ final class ApprenticeSweepFinishesAStoppedRunIntegrationTest extends TestCase
         self::assertSame(1, $this->sweep());
         self::assertSame(['apprentice', 'confirmed'], $this->rows());
         self::assertSame(self::TOLD, $GLOBALS['bcc_itest_told']);
+    }
+
+    /** One member's failed write doesn't hold up whoever comes after them. */
+    public function testAFailedRankWriteDoesNotStopTheMembersAfterIt(): void
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_users', ['usr_id' => self::SECOND, 'usr_role' => 'member']));
+        $GLOBALS['bcc_itest_authors'] = [202 => self::SECOND];
+        self::assertTrue((new RankPendingRepository())->start(self::SECOND, 'post', 202, 0, 0));
+        // The member whose write fails has waited longer, so they come first.
+        self::assertSame(1, $wpdb->query('UPDATE ' . TableRegistry::rankPending() . ' SET due_at = due_at - INTERVAL 1 HOUR WHERE user_id = ' . self::MEMBER));
+
+        $wpdb->failQueriesMatching = '/INSERT IGNORE INTO \S*bcc_trust_rank_state.*' . self::MEMBER . '/s';
+        self::assertSame(1, $this->sweep());
+        self::assertSame(1, $wpdb->injectedFailures);
+        self::assertSame([null, 'pending'], $this->rows());
+        self::assertSame(['apprentice', 'confirmed'], $this->rows(self::SECOND));
+        self::assertSame([['bcc_rank_awarded', self::SECOND, 'apprentice', '']], $GLOBALS['bcc_itest_told']);
     }
 
     /** Told only by the run that closed the row, or the next one would tell again. */
@@ -170,21 +190,22 @@ final class ApprenticeSweepFinishesAStoppedRunIntegrationTest extends TestCase
     }
 
     /** @return array{string|null, string|null} the rank, the waiting row's state */
-    private function rows(): array
+    private function rows(int $member = self::MEMBER): array
     {
         global $wpdb;
 
         return [
-            $wpdb->get_var('SELECT rank_slug FROM ' . TableRegistry::rankState() . ' WHERE user_id = ' . self::MEMBER),
-            $wpdb->get_var('SELECT status FROM ' . TableRegistry::rankPending() . ' WHERE user_id = ' . self::MEMBER),
+            $wpdb->get_var('SELECT rank_slug FROM ' . TableRegistry::rankState() . ' WHERE user_id = ' . $member),
+            $wpdb->get_var('SELECT status FROM ' . TableRegistry::rankPending() . ' WHERE user_id = ' . $member),
         ];
     }
 
     private function purge(): void
     {
         global $wpdb;
-        $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id = " . self::MEMBER);
-        $wpdb->query('DELETE FROM ' . TableRegistry::rankState() . ' WHERE user_id = ' . self::MEMBER);
-        $wpdb->query('DELETE FROM ' . TableRegistry::rankPending() . ' WHERE user_id = ' . self::MEMBER);
+        $members = self::MEMBER . ', ' . self::SECOND;
+        $wpdb->query("DELETE FROM {$wpdb->prefix}peepso_users WHERE usr_id IN ({$members})");
+        $wpdb->query('DELETE FROM ' . TableRegistry::rankState() . " WHERE user_id IN ({$members})");
+        $wpdb->query('DELETE FROM ' . TableRegistry::rankPending() . " WHERE user_id IN ({$members})");
     }
 }

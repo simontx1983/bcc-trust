@@ -14,7 +14,7 @@ namespace BCC\Trust\Rank\Services {
         /** Every post is published and written by the member the test names. */
         function get_post(int $id): object
         {
-            return (object) ['ID' => $id, 'post_status' => 'publish', 'post_author' => (string) $GLOBALS['bcc_itest_author']];
+            return (object) ['ID' => $id, 'post_status' => 'publish', 'post_author' => (string) ($GLOBALS['bcc_itest_authors'][$id] ?? $GLOBALS['bcc_itest_author'])];
         }
     }
 
