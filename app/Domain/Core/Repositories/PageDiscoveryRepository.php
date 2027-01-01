@@ -5,6 +5,7 @@ namespace BCC\Trust\Core\Repositories;
 use BCC\Core\Repositories\PeepSoPagePrivacy;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Services\UserViewService;
+use BCC\Trust\Onchain\Repositories\ValidatorAddressRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -494,9 +495,8 @@ final class PageDiscoveryRepository
             $params[] = $max_votes;
         }
         if ($search !== '') {
-            $like     = '%' . $wpdb->esc_like($search) . '%';
-            $where[]  = 'p.post_title LIKE %s';
-            $params[] = $like;
+            [$where[], $searchParams] = self::searchSql($search);
+            $params = array_merge($params, $searchParams);
         }
 
         $where_clause = implode(' AND ', $where);
@@ -737,9 +737,8 @@ final class PageDiscoveryRepository
             $join   .= " INNER JOIN {$user_info_table} ui ON ui.user_id = COALESCE(pm_owner.meta_value, p.post_author) AND ui.is_verified = 1";
         }
         if ($search !== '') {
-            $like     = '%' . $wpdb->esc_like($search) . '%';
-            $where[]  = 'p.post_title LIKE %s';
-            $params[] = $like;
+            [$where[], $searchParams] = self::searchSql($search);
+            $params = array_merge($params, $searchParams);
         }
 
         $join .= " LEFT JOIN {$scores_table} ps ON ps.page_id = p.ID AND ps.category_id = 0";
@@ -951,6 +950,27 @@ final class PageDiscoveryRepository
             'what'  => $what,
             'error' => (string) $wpdb->last_error,
         ] + $context);
+    }
+
+    /**
+     * What a search text matches: the page's title, or a whole public
+     * validator address the page stands for. Only a text that looks like an
+     * address costs a read.
+     *
+     * @return array{string, list<int|string>} the condition and its placeholders' values
+     */
+    private static function searchSql(string $search): array
+    {
+        global $wpdb;
+
+        $like    = '%' . $wpdb->esc_like($search) . '%';
+        $pageIds = ValidatorAddressRepository::pageIdsFor($search);
+        if ($pageIds === []) {
+            return ['p.post_title LIKE %s', [$like]];
+        }
+        $ph = implode(',', array_fill(0, count($pageIds), '%d'));
+
+        return ["(p.post_title LIKE %s OR p.ID IN ({$ph}))", [$like, ...$pageIds]];
     }
 
     /**
