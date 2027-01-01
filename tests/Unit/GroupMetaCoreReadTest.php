@@ -222,10 +222,23 @@ final class GroupMetaCoreReadTest extends TestCase
         $this->seedGroup(11, []);
         PostMetaRepository::$failAll = true;
 
-        $out = (new GroupContextResolver())->forManyGroups([10, 11]);
+        $resolver = new GroupContextResolver();
+        $out      = $resolver->forManyGroups([10, 11]);
 
         self::assertSame([], $out);
         self::assertCount(1, PostMetaRepository::$calls, 'exactly the one failed batch');
+        self::assertFalse($resolver->couldRead([10, 11]));
+        self::assertTrue($resolver->couldRead([12]), 'it says so only of the groups it tried');
+    }
+
+    /** Rows that disagree were read: no context, but not a failure. */
+    public function testRowsThatDisagreeAreNotAFailedRead(): void
+    {
+        $this->seedGroup(10, ['_bcc_group_kind' => ['holders', 'hall']]);
+        $resolver = new GroupContextResolver();
+
+        self::assertSame([], $resolver->forManyGroups([10]));
+        self::assertTrue($resolver->couldRead([10]));
     }
 
     public function testALargePageIsReadInBoundedChunks(): void

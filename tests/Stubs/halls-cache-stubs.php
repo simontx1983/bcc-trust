@@ -22,6 +22,8 @@
  *   slugs     => list<string>  slugs getHall() was asked about
  *   service   => object  a real HallsService to use instead of the fake
  *                (HallsListReadFailureTest)
+ *   groups, resolver => object  the real GroupsService and
+ *                GroupContextResolver (CommunityReadFailureTest)
  */
 
 declare(strict_types=1);
@@ -124,6 +126,16 @@ namespace BCC\Trust\Core {
                     return ['member_state' => 'ranked', 'rank' => 'journeyman', 'rank_label' => 'Journeyman'];
                 }
             };
+        }
+
+        public function groupsService(): object
+        {
+            return $GLOBALS['__bcc_halls_cache']['groups'];
+        }
+
+        public function groupContextResolver(): object
+        {
+            return $GLOBALS['__bcc_halls_cache']['resolver'];
         }
 
         public function hallsService(): object

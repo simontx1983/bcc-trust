@@ -11,7 +11,7 @@
  * Composition (verbatim from the HallsService recipe, generalized
  * across kinds):
  *
- *   1. PeepSoGroupRepository::findGroupBySlug → display row
+ *   1. PeepSoGroupRepository::findGroupBySlugOrUnknown → display row
  *   2. GroupContextResolver::forGroup → type / privacy / verification
  *   3. PRIVACY GATE (defense-in-depth):
  *       - secret + viewer not member → null (endpoint maps to 404,
@@ -56,6 +56,7 @@ use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -109,6 +110,13 @@ final class GroupsService
      *
      * The endpoint maps a null return to a 404 envelope.
      *
+     * Only the look-up of the slug can answer "could not be read", because
+     * it fails alike for a group that exists and one that doesn't. From
+     * there on a group whose kind can't be read stays null: any other answer
+     * would tell a non-member that a secret group is there.
+     *
+     * @throws RepositoryReadFailure when the look-up did not run
+     *
      * @return array{
      *   id: int,
      *   slug: string,
@@ -145,7 +153,10 @@ final class GroupsService
             return null;
         }
 
-        $row = PeepSoGroupRepository::findGroupBySlug($slug);
+        $row = PeepSoGroupRepository::findGroupBySlugOrUnknown($slug);
+        if ($row === false) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the group could not be looked up');
+        }
         if ($row === null) {
             return null;
         }
