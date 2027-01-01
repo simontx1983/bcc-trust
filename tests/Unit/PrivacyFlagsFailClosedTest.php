@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * An unreadable §K2 privacy flag reads as HIDDEN, on every reader
- * (flag(), readProfile(), readAll()) and on the real-name mask that rides
+ * (flag(), readProfile()) and on the real-name mask that rides
  * on it. Flags come from bcc-core UserMetaRepository's three-way answer.
  * Rationale: M3 (private tracker).
  *
@@ -70,14 +70,22 @@ final class PrivacyFlagsFailClosedTest extends TestCase
 
     public function testAnUnreadableMembersProfileFlagsAreAllHidden(): void
     {
+        $unread = PrivacySettings::unreadReads();
         self::assertSame(
             array_fill_keys(PrivacySettings::PROFILE_KEYS, true),
             PrivacySettings::readProfile(self::UNREADABLE)
         );
-        self::assertSame(
-            array_fill_keys(PrivacySettings::ALL_KEYS, true),
-            PrivacySettings::readAll(self::UNREADABLE)
-        );
+        self::assertSame($unread + 1, PrivacySettings::unreadReads(), 'a page built from this is not kept');
+    }
+
+    /** The one exception: the member's own settings page is told the truth. */
+    public function testTheMembersOwnSettingsAreUnknownNotHidden(): void
+    {
+        $unread = PrivacySettings::unreadReads();
+
+        self::assertNull(PrivacySettings::readAllOrUnknown(self::UNREADABLE));
+        self::assertSame($unread, PrivacySettings::unreadReads(), 'nothing was masked');
+        self::assertSame(PrivacySettings::ALL_KEYS, array_keys(PrivacySettings::readAllOrUnknown(self::MEMBER) ?? []));
     }
 
     public function testAReadableProfileIsUnchanged(): void

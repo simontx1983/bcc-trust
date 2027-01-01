@@ -153,8 +153,10 @@ use BCC\Trust\Core\Repositories\UserSyncRepository;
 use BCC\Trust\Core\Repositories\DbWriteCheck;
 use BCC\Trust\Core\Security\SuspendedWriteGate;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\StrictBoolParam;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -167,6 +169,7 @@ if (!defined('ABSPATH')) {
 final class MyProfilePrefsEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
+    private const UNREADABLE      = 'Your profile preferences could not be read. Try again.';
 
     /** PeepSo access constants — duplicated as ints to keep the file phpstan-clean
      *  even when PeepSo isn't loaded. Verified against peepso.php:70-72.
@@ -240,6 +243,15 @@ final class MyProfilePrefsEndpoint
         'private' => 40,
     ];
 
+    /** The show switches with their own storage: request field => user_meta key. */
+    private const SHOW_FIELDS = [
+        'show_groups_on_profile'        => ProfileAccess::META_SHOW_GROUPS,
+        'show_about_on_profile'         => 'bcc_show_about_on_profile',
+        'show_verifications_on_profile' => 'bcc_show_verifications_on_profile',
+        'show_operator_on_profile'      => 'bcc_show_operator_on_profile',
+        'show_blogs_on_profile'         => 'bcc_show_blogs_on_profile',
+    ];
+
     public static function register(): void
     {
         $instance = new self();
@@ -277,21 +289,15 @@ final class MyProfilePrefsEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        // ⚠ F-610: refuse rather than report a hide list we could not read.
-        // Retryable, and it is the whole payload rather than one field,
-        // because this is a settings FORM: showing the other fields beside a
-        // silently-empty hide list is how an owner concludes they un-hid
-        // something they did not.
-        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
-        if ($hiddenHallIds === null) {
-            return ApiResponse::error(
-                'bcc_unavailable',
-                'Your profile preferences could not be read. Try again.',
-                503
-            );
+        // F-610: refuse rather than report a setting we could not read. The
+        // whole payload, not one field: this is a settings FORM, and a
+        // guess in it would be saved back as the member's choice.
+        $switches = self::switchesOrUnknown($userId);
+        if ($switches === null) {
+            return FeedUnavailable::response(self::UNREADABLE);
         }
 
-        $resp = ApiResponse::ok(self::readAll($userId, $hiddenHallIds));
+        $resp = ApiResponse::ok(self::readAll($userId, $switches));
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }
@@ -377,14 +383,9 @@ final class MyProfilePrefsEndpoint
             'hide_birthday_year'     => 'peepso_hide_birthday_year',
             'hide_online'            => 'peepso_hide_online_status',
             'hide_from_search'       => 'peepso_is_hide_profile_from_user_listing',
-            'show_groups_on_profile' => ProfileAccess::META_SHOW_GROUPS,
-            // F-341 section switches with their own storage. Halls is the
-            // line above (F-270's key); reviews/disputes are handled after
-            // this loop, because their storage is a §K2 HIDE flag.
-            'show_about_on_profile'         => 'bcc_show_about_on_profile',
-            'show_verifications_on_profile' => 'bcc_show_verifications_on_profile',
-            'show_operator_on_profile'      => 'bcc_show_operator_on_profile',
-            'show_blogs_on_profile'         => 'bcc_show_blogs_on_profile',
+            // Reviews and disputes are handled after this loop, because
+            // their storage is a §K2 HIDE flag.
+            ...self::SHOW_FIELDS,
         ] as $param => $metaKey) {
             $raw = $request->get_param($param);
             if ($raw !== null) {
@@ -406,10 +407,7 @@ final class MyProfilePrefsEndpoint
         // contract and nowhere else — a second place that flipped it would
         // silently disagree with /me/privacy.
         $privacyFlags = [];
-        foreach ([
-            'show_reviews_on_profile'  => 'reviews_hidden',
-            'show_disputes_on_profile' => 'disputes_hidden',
-        ] as $param => $flag) {
+        foreach (self::PRIVACY_FIELDS as $flag => $param) {
             $rawFlag = $request->get_param($param);
             if ($rawFlag !== null) {
                 $bool = StrictBoolParam::parse($rawFlag);
@@ -528,24 +526,14 @@ final class MyProfilePrefsEndpoint
             );
         }
 
-        // ⚠⚠ THE HIDE-LIST READ IS A PHASE-1 PRECONDITION (F-97). The
-        // response echoes the whole settings form, so a hide list that
-        // cannot be read has to refuse -- but refusing from the ECHO, where
-        // this check used to sit, answered 503 after Phase 2 had already
-        // committed. The member was told "Couldn't save" about a change that
-        // WAS saved, and a member who then discards believes nothing
-        // changed. Reading it here keeps the rule stated at the top of this
-        // method: a 422 or 503 writes nothing.
-        //
-        // It is the LAST validation, after the "nothing provided" 422, so an
-        // empty request still hears that it sent nothing.
-        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
-        if ($hiddenHallIds === null) {
-            return ApiResponse::error(
-                'bcc_unavailable',
-                'Your profile preferences could not be read. Try again.',
-                503
-            );
+        // ⚠⚠ THE READ IS A PHASE-1 PRECONDITION (F-97). The response echoes
+        // the whole settings form, so settings that cannot be read have to
+        // refuse, and here, before anything is saved: a 422 or 503 writes
+        // nothing. It is the LAST validation, after the "nothing provided"
+        // 422, so an empty request still hears that it sent nothing.
+        $before = self::switchesOrUnknown($userId);
+        if ($before === null) {
+            return FeedUnavailable::response(self::UNREADABLE);
         }
 
         // ── Phase 2: every field validated; write them ───────────────────
@@ -589,12 +577,10 @@ final class MyProfilePrefsEndpoint
         foreach ($privacyFlags as $flag => $hidden) {
             // One flag per call, so `saved`/`failed` can name the REQUEST
             // field that failed — the v1.108 partial-failure contract.
-            $ok = self::checkedWrite(static function () use ($userId, $flag, $hidden): void {
-                PrivacySettings::writePartial($userId, [$flag => $hidden]);
-            });
-            $field = $flag === 'reviews_hidden'
-                ? 'show_reviews_on_profile'
-                : 'show_disputes_on_profile';
+            // ⚠ Its own answer, not checkedWrite(): it logs a refused write,
+            // and the logger may query, which clears the database's last error.
+            $ok = PrivacySettings::writePartial($userId, [$flag => $hidden])['failed'] === null;
+            $field = self::PRIVACY_FIELDS[$flag];
             if (!$ok) {
                 return self::writeFailed($userId, $field, $saved);
             }
@@ -623,14 +609,28 @@ final class MyProfilePrefsEndpoint
             }
         }
 
-        // ⚠⚠ NOT A SECOND READ. The hide list was proved readable in
-        // Phase 1; re-reading it here would put the 503 back after the
-        // writes, which is the whole defect this fixes. The echo uses the
-        // list this request STORED when it stored one -- exactly the
-        // validated value, and update_metadata() writes every row for the
-        // key, so a later GET's UNION reads back the same list -- and the
-        // Phase-1 read otherwise.
-        $resp = ApiResponse::ok(self::readAll($userId, $hiddenHalls ?? $hiddenHallIds));
+        // ⚠⚠ NEVER A 503 FROM HERE: everything is saved. If the switches
+        // cannot be read back now, what was read before the writes and what
+        // was written say the same: update_metadata() writes every row of a
+        // key.
+        $switches = self::switchesOrUnknown($userId);
+        if ($switches === null) {
+            $switches = $before;
+            foreach ($meta as $metaKey => $value) {
+                $field = self::META_FIELDS[$metaKey];
+                if (isset($before['flags'][$field])) {
+                    $switches['flags'][$field] = $value === '1';
+                }
+            }
+            foreach ($privacyFlags as $flag => $hidden) {
+                $switches['flags'][self::PRIVACY_FIELDS[$flag]] = !$hidden;
+            }
+        }
+        if ($hiddenHalls !== null) {
+            $switches['hidden_hall_ids'] = $hiddenHalls; // exactly what was stored
+        }
+
+        $resp = ApiResponse::ok(self::readAll($userId, $switches));
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }
@@ -647,6 +647,45 @@ final class MyProfilePrefsEndpoint
             sprintf('`%s` must be true or false.', $param),
             422
         );
+    }
+
+    /**
+     * The switches that decide what others see, or null when any of them
+     * could not be read. Each comes from the reader the profile gate or
+     * member search uses, so the form shows what is enforced, but this page
+     * does not take that reader's closed answer for an unreadable setting.
+     *
+     * ⚠ The UNGATED readers: the gates answer true for the owner, and the
+     * owner is who is asking here. Every show switch is ON when absent.
+     *
+     * @return array{flags: array<string, bool>, hidden_hall_ids: list<int>}|null
+     */
+    private static function switchesOrUnknown(int $userId): ?array
+    {
+        $privacy = PrivacySettings::readAllOrUnknown($userId);
+        if ($privacy === null) {
+            return null;
+        }
+        // F-519: one setting, two fields.
+        $flags = ['hide_from_search' => $privacy['discovery_optout']];
+        foreach (self::PRIVACY_FIELDS as $flag => $field) {
+            $flags[$field] = !$privacy[$flag];
+        }
+
+        ProfileSectionVisibility::prime([$userId]); // one read for the five below
+        foreach (self::SHOW_FIELDS as $field => $metaKey) {
+            $shown = ProfileAccess::showFlagOrUnknown($userId, $metaKey);
+            if ($shown === null) {
+                return null;
+            }
+            $flags[$field] = $shown;
+        }
+
+        // A deny list has no honest empty value: [] would be saved back as
+        // "nothing is hidden".
+        $hiddenHallIds = ProfileAccess::hiddenHallIdsOrUnknown($userId);
+
+        return $hiddenHallIds === null ? null : ['flags' => $flags, 'hidden_hall_ids' => $hiddenHallIds];
     }
 
     /**
@@ -671,16 +710,16 @@ final class MyProfilePrefsEndpoint
      *   handle_next_change_at: string|null
      * }
      *
-     * @param list<int> $hiddenHallIds already read, and vouched for, by the
-     *                                 caller (F-610) -- see `hidden_hall_ids`
-     *                                 below for why it is not read here
+     * @param array{flags: array<string, bool>, hidden_hall_ids: list<int>} $switches
+     *        as read by {@see switchesOrUnknown()}
      */
-    private static function readAll(int $userId, array $hiddenHallIds): array
+    private static function readAll(int $userId, array $switches): array
     {
         // §21.4 mentor listing state — opt-in flag + live-composed
         // listing verdict (never materialized; a tier/rank/recovery
         // change pauses the listing on the next read with no sweep).
         $mentor = \BCC\Trust\Core\Plugin::instance()->mentorListingService()->listingFor($userId);
+        $flags  = $switches['flags'];
 
         return [
             'profile_visibility'    => self::tokenForAcc(
@@ -695,11 +734,7 @@ final class MyProfilePrefsEndpoint
             ),
             'hide_birthday_year'    => self::flag($userId, 'peepso_hide_birthday_year', false),
             'hide_online'           => self::flag($userId, 'peepso_hide_online_status', false),
-            // F-519: the SAME reader as /me/privacy `discovery_optout`, its
-            // alias, so the switch shows what search does: any row that
-            // reads as on, and the legacy opt-out until the F-257 fold is
-            // done. Unreadable reads as on (hidden), as /me/privacy does.
-            'hide_from_search'      => PrivacySettings::flag($userId, 'discovery_optout'),
+            'hide_from_search'      => $flags['hide_from_search'],
             // ⚠ POST_AUDIENCE_TOKENS, matching this field's WRITE path.
             // Read and write stay pinned to the SAME map, so a client can
             // never GET a token here that the write path would refuse.
@@ -714,47 +749,14 @@ final class MyProfilePrefsEndpoint
                 self::POST_AUDIENCE_TOKENS,
                 'private' // unreachable: every level has a token
             ),
-            // ⚠ default TRUE, unlike every other flag here — see the
-            // header note and ProfileAccess::showsGroupsOnProfile().
-            //
-            // Read through the SAME reader the profile gate uses, like
-            // `hide_from_search` and `hidden_hall_ids` above, so the
-            // switch cannot show a state that differs from the one being
-            // enforced. The gate itself cannot serve this field: it
-            // answers true for the owner by construction, and the owner
-            // is who is asking here — so this takes the UNGATED reader
-            // and applies the owner's own answer.
-            //
-            // ⚠ Unreadable reports OFF, matching what the gate is doing
-            // to their profile at that moment. Reporting ON would tell a
-            // member their groups are listed while they are withheld.
-            'show_groups_on_profile'    => ProfileAccess::showsGroupsOnProfileOrUnknown($userId) ?? false,
-            // F-341 — all default ON. ⚠ The last two are INVERTED reads of
-            // §K2 flags, not their own storage; see the header.
-            // ⚠⚠ F-610: through the SAME reader the section gates use, with
-            // an unreadable read reporting OFF. These four used self::flag()
-            // -- get_user_meta, first row, absent OR unreadable meaning ON --
-            // while their gates have been fail-closed since #887. So a failed
-            // read told the owner "shown" at the moment their own profile was
-            // hiding the section. Same fix and same direction as
-            // show_groups_on_profile below.
-            'show_about_on_profile'         => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_about_on_profile') ?? false,
-            'show_verifications_on_profile' => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_verifications_on_profile') ?? false,
-            'show_operator_on_profile'      => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_operator_on_profile') ?? false,
-            'show_blogs_on_profile'         => ProfileAccess::showFlagOrUnknown($userId, 'bcc_show_blogs_on_profile') ?? false,
-            'show_reviews_on_profile'       => !PrivacySettings::flag($userId, 'reviews_hidden'),
-            'show_disputes_on_profile'      => !PrivacySettings::flag($userId, 'disputes_hidden'),
-            // F-341 PR 3 — read through the SAME reader the gate uses, so
-            // a client can never be shown a list that differs from the one
-            // actually being enforced on its profile.
-            //
-            // ⚠⚠ F-610: passed IN, already read, because an unreadable list
-            // has no honest value for this field. A bool can report its
-            // strict side; a DENY LIST cannot be enumerated at all, and []
-            // would tell the owner nothing is hidden at the very moment every
-            // hidden Hall is being withheld. Both callers refuse with 503
-            // instead, so this is always a list the reader vouched for.
-            'hidden_hall_ids'               => $hiddenHallIds,
+            'show_groups_on_profile'        => $flags['show_groups_on_profile'],
+            'show_about_on_profile'         => $flags['show_about_on_profile'],
+            'show_verifications_on_profile' => $flags['show_verifications_on_profile'],
+            'show_operator_on_profile'      => $flags['show_operator_on_profile'],
+            'show_blogs_on_profile'         => $flags['show_blogs_on_profile'],
+            'show_reviews_on_profile'       => $flags['show_reviews_on_profile'],
+            'show_disputes_on_profile'      => $flags['show_disputes_on_profile'],
+            'hidden_hall_ids'               => $switches['hidden_hall_ids'],
             'mentor_opt_in'             => $mentor['opted_in'],
             'mentor_listed'             => $mentor['listed'],
             'mentor_eligibility_reason' => $mentor['reason'],
@@ -800,6 +802,12 @@ final class MyProfilePrefsEndpoint
         $value = \PeepSoUser::get_instance($userId)->get_profile_post_accessibility();
         return is_numeric($value) ? (int) $value : 20;
     }
+
+    /** §K2 HIDE flag => the show switch that is its inverse. */
+    private const PRIVACY_FIELDS = [
+        'reviews_hidden'  => 'show_reviews_on_profile',
+        'disputes_hidden' => 'show_disputes_on_profile',
+    ];
 
     /** user_meta key → the PATCH field that writes it (for `data.saved`). */
     private const META_FIELDS = [
