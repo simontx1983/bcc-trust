@@ -58,6 +58,9 @@ final class ProfilePostThreadIntegrationTest extends TestCase
     private const ORDINARY = 979801; // WRITER's own, in the feed
     private const FIRST    = 979810; // comments
 
+    /** Only the question whether writer and owner block each other. */
+    private const THEIR_BLOCK = '/peepso_blocks(?=.*' . self::OWNER . ').*' . self::WRITER . '/s';
+
     private const NOT_FOUND = ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
 
     protected function setUp(): void
@@ -120,9 +123,11 @@ final class ProfilePostThreadIntegrationTest extends TestCase
     public function testUnreadableBlocksAreNoAnswerAndNoEmptyThread(): void
     {
         $this->comment(0, self::TALKER);
-        $GLOBALS['wpdb']->failQueriesMatching = '/peepso_blocks/';
+        foreach (['/peepso_blocks/', self::THEIR_BLOCK] as $read) {
+            $GLOBALS['wpdb']->failQueriesMatching = $read;
 
-        self::assertSame('bcc_unavailable', $this->thread(self::READER)['error'] ?? null);
+            self::assertSame('bcc_unavailable', $this->thread(self::READER)['error'] ?? null, $read);
+        }
     }
 
     /** The owner's blocks count for every reader, in the thread and in each count. */
@@ -222,6 +227,7 @@ final class ProfilePostThreadIntegrationTest extends TestCase
 
         self::assertSame('bcc_forbidden', $this->delete(self::WRITER, 0)['error'] ?? null);
         self::assertSame('bcc_forbidden', $this->delete(self::OWNER, 1, self::ORDINARY)['error'] ?? null, 'under a post elsewhere');
+        self::assertSame('bcc_forbidden', $this->delete(self::WRITER, 1, self::ORDINARY)['error'] ?? null, 'under one of their own, as before');
         self::assertSame('bcc_forbidden', $this->delete(self::OWNER, 2, 979802)['error'] ?? null, 'on another profile');
 
         self::assertTrue($this->delete(self::OWNER, 0)['ok'] ?? false);
@@ -229,6 +235,7 @@ final class ProfilePostThreadIntegrationTest extends TestCase
             [['bcc_comment_deleted', self::OWNER, self::POST, self::FIRST, self::FIRST, 'profile_owner']],
             $this->actions()
         );
+        self::assertSame(['profile_owner_delete_comment'], $this->logged(self::OWNER));
     }
 
     public function testACommentOutOfReachAnswersAsAMissingOne(): void
@@ -269,9 +276,27 @@ final class ProfilePostThreadIntegrationTest extends TestCase
 
     public function testUnreadableBlocksRefuseAStokeForNow(): void
     {
-        $GLOBALS['wpdb']->failQueriesMatching = '/peepso_blocks/';
+        foreach (['/peepso_blocks/', self::THEIR_BLOCK] as $read) {
+            $GLOBALS['wpdb']->failQueriesMatching = $read;
 
-        self::assertSame(503, $this->gate(self::READER, static fn () => GroupInteractionGate::check(self::READER, self::POST, false, true)));
+            self::assertSame(503, $this->gate(self::READER, static fn () => GroupInteractionGate::check(self::READER, self::POST, false, true)), $read);
+        }
+    }
+
+    /** A block doesn't hold on to somebody's stoke; a closed profile does. */
+    public function testAStokeCanBeTakenBackAfterABlock(): void
+    {
+        $this->comment(0, self::TALKER);
+        $this->seedBlock(self::WRITER, self::OWNER);
+        foreach ([
+            static fn () => GroupInteractionGate::check(self::READER, self::POST, true, true),
+            static fn () => GroupInteractionGate::checkComment(self::READER, self::FIRST, true, true),
+        ] as $takeBack) {
+            $this->level(self::OWNER, 20);
+            self::assertNull($this->gate(self::READER, $takeBack));
+            $this->level(self::OWNER, 40);
+            self::assertSame(404, $this->gate(self::READER, $takeBack));
+        }
     }
 
     /** Both stoke routes let these posts in; nothing else does. */
@@ -410,6 +435,17 @@ final class ProfilePostThreadIntegrationTest extends TestCase
         self::assertSame([true, false], array_map($would, [self::OWNER, self::TALKER]));
     }
 
+    /** The question the bells really ask, as the plugin wires it. */
+    public function testTheBellsAskTheProfilesRule(): void
+    {
+        $dispatcher = Plugin::instance()->notificationDispatcher();
+        $asks       = (new \ReflectionProperty($dispatcher, 'canViewActivity'))->getValue($dispatcher);
+
+        self::assertTrue($asks(self::POST, self::READER));
+        $this->seedBlock(self::OWNER, self::READER);
+        self::assertFalse($asks(self::POST, self::READER));
+    }
+
     // ── fixture ──────────────────────────────────────────────────────
 
     /** @return array<string, mixed> */
@@ -511,6 +547,14 @@ final class ProfilePostThreadIntegrationTest extends TestCase
         ));
     }
 
+    /** @return list<string> what the security log holds about this member */
+    private function logged(int $member): array
+    {
+        global $wpdb;
+
+        return $wpdb->get_col($wpdb->prepare('SELECT action FROM ' . TableRegistry::activity() . ' WHERE user_id = %d', $member));
+    }
+
     private function actAs(int $viewer): void
     {
         $GLOBALS['__bcc_current_user'] = $viewer;
@@ -595,6 +639,7 @@ final class ProfilePostThreadIntegrationTest extends TestCase
             TableRegistry::contentReports() . ' WHERE target_id BETWEEN 979800 AND 979899',
             TableRegistry::hiddenActivities() . ' WHERE act_id BETWEEN 979800 AND 979899',
             TableRegistry::postShortcodes() . ' WHERE act_id BETWEEN 979800 AND 979899',
+            TableRegistry::activity() . ' WHERE user_id BETWEEN 979701 AND 979799',
         ] as $rows) {
             self::assertNotFalse($wpdb->query("DELETE FROM {$rows}"), $wpdb->last_error);
         }
