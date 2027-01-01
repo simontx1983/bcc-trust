@@ -9,8 +9,8 @@
  * - `client_key`: the form makes one random id per request, so the same
  *   request sent twice stays one row.
  * - `number` is what the person who asked gets to name the request by.
- * - `checked`: 1 = the bot check passed, 0 = it did not, NULL = it could not
- *   be asked. It sorts requests and refuses none.
+ * - `checked`: 1 = the bot check passed, 0 = it did not, NULL = it was not
+ *   asked or could not answer. It sorts requests and refuses none.
  * - No IP address, device or member number. A row does not go with an account.
  *
  * Every time is UTC.
