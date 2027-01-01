@@ -31,6 +31,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use BCC\Trust\Core\Support\PrivacySettings;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -43,6 +44,7 @@ if (!defined('ABSPATH')) {
 final class MyPrivacyEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
+    private const UNREADABLE      = 'Your privacy settings could not be read. Please try again.';
 
     public static function register(): void
     {
@@ -82,7 +84,12 @@ final class MyPrivacyEndpoint
             return ApiResponse::error('bcc_unauthorized', 'Sign in required.', 401);
         }
 
-        $resp = ApiResponse::ok(PrivacySettings::readAll($userId));
+        $settings = PrivacySettings::readAllOrUnknown($userId);
+        if ($settings === null) {
+            return FeedUnavailable::response(self::UNREADABLE);
+        }
+
+        $resp = ApiResponse::ok($settings);
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }
@@ -119,9 +126,27 @@ final class MyPrivacyEndpoint
             );
         }
 
-        PrivacySettings::writePartial($userId, $partial);
+        // The answer shows every setting, so they are read BEFORE the write:
+        // a 503 means that nothing was changed.
+        $before = PrivacySettings::readAllOrUnknown($userId);
+        if ($before === null) {
+            return FeedUnavailable::response(self::UNREADABLE);
+        }
 
-        $resp = ApiResponse::ok(PrivacySettings::readAll($userId));
+        $result = PrivacySettings::writePartial($userId, $partial);
+        if ($result['failed'] !== null) {
+            // The same answer as PATCH /me/profile-prefs.
+            return ApiResponse::error(
+                'bcc_internal_error',
+                'Some of your privacy settings could not be saved. Please try again.',
+                500,
+                $result
+            );
+        }
+
+        // Saved. If they can't be read back now, what was read and what was
+        // written say the same.
+        $resp = ApiResponse::ok(PrivacySettings::readAllOrUnknown($userId) ?? array_replace($before, $partial));
         $resp->header('Cache-Control', 'no-store');
         return $resp;
     }

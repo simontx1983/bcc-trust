@@ -16,6 +16,8 @@
  * Fixture ($GLOBALS['__bcc_pcs']):
  *   meta[<uid>][<meta_key>] => string   stored value (absent = unset)
  *   fired                   => list<list<string>>  each action fire's keys
+ *   fail                    => list<string>  meta keys whose write the database refuses (needs $wpdb)
+ *   writes                  => list<string>  meta keys written, in order
  */
 
 declare(strict_types=1);
@@ -97,6 +99,12 @@ namespace BCC\Trust\Core\Support {
     if (!\function_exists('BCC\Trust\Core\Support\update_user_meta')) {
         function update_user_meta($userId, $key, $value): bool
         {
+            if (in_array($key, $GLOBALS['__bcc_pcs']['fail'] ?? [], true)) {
+                $GLOBALS['wpdb']->last_error = 'write refused';
+
+                return false;
+            }
+            $GLOBALS['__bcc_pcs']['writes'][] = $key;
             $before = $GLOBALS['__bcc_pcs']['meta'][(int) $userId][$key] ?? null;
             $GLOBALS['__bcc_pcs']['meta'][(int) $userId][$key] = (string) $value;
 
