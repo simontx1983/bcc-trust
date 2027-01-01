@@ -31,8 +31,9 @@ final class NotificationPlacesTest extends TestCase
     private const GROUP  = 31;
     private const CLAIM  = 55;
     private const PAGE   = 640;
+    private const NOTICE = 5002;
 
-    /** Kinds that name no page or community in their link. Every other kind must ask NotificationPlaces. */
+    /** Kinds that name no page or community in their link, and the comment (on a post, or on an announcement: below). Every other kind must ask NotificationPlaces. */
     private const ELSEWHERE = [
         NotificationType::REACTION,
         NotificationType::MENTION,
@@ -86,6 +87,12 @@ final class NotificationPlacesTest extends TestCase
         $GLOBALS['__ncl_reads']    = [];
         $GLOBALS['__ncl_fail']     = '';
         PeepSoGroupRepository::$statusReads = [];
+    }
+
+    private function announcement(int $id): void
+    {
+        $GLOBALS['__bcc_nah']['options'] = ['bcc_announcements_enabled' => '1'];
+        $GLOBALS['__ncl_posts'][$id]     = ['name' => '', 'type' => '', 'post_type' => 'bcc_announcement', 'parent' => self::PAGE];
     }
 
     private static function row(string $type, int $externalId, string $message = 'A message.'): object
@@ -236,6 +243,39 @@ final class NotificationPlacesTest extends TestCase
         self::makeSecret();
 
         self::assertSame('/v/second', self::shape(self::row(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM))['link']);
+    }
+
+    /** A comment under an announcement opens it on its page, so it asks for that page. */
+    public function testAnAnnouncementIsLinkedOnlyWhileItsPageIsOpen(): void
+    {
+        $this->announcement(self::NOTICE);
+        $row = self::row(NotificationType::COMMENT_RECEIVED, self::NOTICE);
+
+        self::assertSame('/v/anvil-node/a/' . self::NOTICE, self::shape($row)['link']);
+        self::makeSecret();
+        self::assertSame('/', self::shape($row)['link'], 'outside');
+        $GLOBALS['__bcc_spl']['statuses'] = [self::PAGE => [self::READER => ['member']]];
+        self::assertSame('/v/anvil-node/a/' . self::NOTICE, self::shape($row)['link'], 'inside');
+    }
+
+    public function testTheAnnouncementsOfAListAreReadTogether(): void
+    {
+        $this->announcement(self::NOTICE);
+        $this->announcement(5003);
+        $onPost             = self::row(NotificationType::COMMENT_RECEIVED, 77);
+        $onPost->not_act_id = 88;
+        NotificationPlaces::forRows([
+            self::row(NotificationType::COMMENT_RECEIVED, self::NOTICE),
+            self::row(NotificationType::COMMENT_RECEIVED, 5003),
+            self::row(NotificationType::COMMENT_RECEIVED, self::NOTICE),
+            $onPost,
+        ], self::READER);
+
+        self::assertSame([['posts', [self::NOTICE, 5003]], ['posts', [self::PAGE]]], $GLOBALS['__ncl_reads'], 'the announcements, then their page');
+
+        $GLOBALS['__ncl_reads'] = [];
+        NotificationPlaces::forRows([$onPost], self::READER);
+        self::assertSame([], $GLOBALS['__ncl_reads'], 'a comment on a post asks nothing');
     }
 
     public function testAReplyToAReviewNamesThePageOnlyWhenItIsOpen(): void

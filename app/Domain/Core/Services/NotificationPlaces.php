@@ -7,9 +7,10 @@
  * A bell stays for months; its page or community can have been made secret or
  * taken down since, and its reader can have left. So a bell takes its link,
  * and any name that is read fresh, only from here: page(), claimedPage(),
- * group() and hall() answer the number to link, or 0.
+ * announcementPage(), group() and hall() answer the number to link, or 0.
  *
  *   - Page: published, and PageAccess lets the reader see it.
+ *   - Announcement: switched on and published, and its page is open.
  *   - Community: published, and when it is secret the reader is in it or
  *     invited to it, as for its own page (GroupsService::getGroup()).
  *
@@ -24,6 +25,8 @@
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Announcements\AnnouncementFeature;
+use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PageAccess;
@@ -62,18 +65,20 @@ final class NotificationPlaces
      * @param array<int, true>      $pages  open pages
      * @param array<int, GroupType> $groups open communities
      * @param array<int, list<int>> $claims claim id => the pages it was for
+     * @param array<int, int>       $notices announcement id => its page
      */
     private function __construct(
         private readonly array $pages,
         private readonly array $groups,
-        private readonly array $claims
+        private readonly array $claims,
+        private readonly array $notices
     ) {
     }
 
     /** Nothing is open. */
     public static function none(): self
     {
-        return new self([], [], []);
+        return new self([], [], [], []);
     }
 
     /**
@@ -85,6 +90,7 @@ final class NotificationPlaces
         $pageIds  = [];
         $groupIds = [];
         $claims   = [];
+        $notices  = [];
         foreach ($rows as $row) {
             $id   = isset($row->not_external_id) ? (int) $row->not_external_id : 0;
             $type = $row->not_type ?? '';
@@ -100,13 +106,20 @@ final class NotificationPlaces
                 foreach ($claims[$id] as $pageId) {
                     $pageIds[$pageId] = $pageId;
                 }
+            } elseif ($type === NotificationType::COMMENT_RECEIVED && (int) ($row->not_act_id ?? 0) === 0) {
+                $notices[$id] = $id;
             }
+        }
+        $notices = self::pagesOfAnnouncements(array_values($notices));
+        foreach ($notices as $pageId) {
+            $pageIds[$pageId] = $pageId;
         }
 
         return new self(
             self::openPages(array_values($pageIds), $readerId),
             self::openGroups(array_values($groupIds), $readerId),
-            $claims
+            $claims,
+            $notices
         );
     }
 
@@ -126,6 +139,12 @@ final class NotificationPlaces
         }
 
         return 0;
+    }
+
+    /** The page of an announcement, when the reader can open both, else 0. */
+    public function announcementPage(int $announcementId): int
+    {
+        return $this->page($this->notices[$announcementId] ?? 0);
     }
 
     /** $groupId when the reader can open it, else 0. */
@@ -190,6 +209,32 @@ final class NotificationPlaces
         }
 
         return $open;
+    }
+
+    /**
+     * The pages of the announcements that are published. None while the
+     * feature is off.
+     *
+     * @param list<int> $ids
+     * @return array<int, int> announcement id => page id
+     */
+    private static function pagesOfAnnouncements(array $ids): array
+    {
+        if ($ids === [] || !AnnouncementFeature::isEnabled()) {
+            return [];
+        }
+        _prime_post_caches($ids, false, false);
+
+        $pages = [];
+        foreach ($ids as $id) {
+            $notice = get_post($id);
+            if ($notice instanceof \WP_Post && $notice->post_type === AnnouncementPostType::POST_TYPE
+                && $notice->post_status === 'publish' && (int) $notice->post_parent > 0) {
+                $pages[$id] = (int) $notice->post_parent;
+            }
+        }
+
+        return $pages;
     }
 
     /**

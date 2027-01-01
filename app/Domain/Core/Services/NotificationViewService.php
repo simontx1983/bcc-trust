@@ -59,6 +59,7 @@
 
 namespace BCC\Trust\Core\Services;
 
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
@@ -527,8 +528,9 @@ final class NotificationViewService
             NotificationType::HALL_POST   => self::resolveHallLink($places->hall($externalId)),
             // COMMENT_RECEIVED: bell row's act_id is the parent post's
             // activity row; mirrors REACTION + MENTION shape. The FE
-            // has no comment-anchor consumer in V1.
-            NotificationType::COMMENT_RECEIVED => $actId > 0 ? '/post/' . $actId : '/',
+            // has no comment-anchor consumer in V1. Without an act_id it is a
+            // comment under an announcement (external_id), on its own page.
+            NotificationType::COMMENT_RECEIVED => $actId > 0 ? '/post/' . $actId : self::resolveAnnouncementLink($externalId, $places->announcementPage($externalId)),
             // V2 Trust Attestation Layer — all four events link to the
             // attestor's profile (the source of the change). Revoke
             // uses the same shape since the (former) attestor is the
@@ -589,6 +591,16 @@ final class NotificationViewService
         $slug = self::groupSlug($groupId);
 
         return $slug !== '' ? CardUrlMap::groupUrl(GroupType::User->value, $slug) . $suffix : '/communities';
+    }
+
+    /** An announcement's own page, or the front page when its reader can't open it ($openPageId 0). */
+    private static function resolveAnnouncementLink(int $announcementId, int $openPageId): string
+    {
+        $page = $openPageId > 0 ? get_post($openPageId) : null;
+
+        return $page instanceof \WP_Post && $page->post_name !== ''
+            ? AnnouncementViewService::permalinkFor($page->post_name, $announcementId)
+            : '/';
     }
 
     /** A Hall's page, or the Halls list without one (0). */

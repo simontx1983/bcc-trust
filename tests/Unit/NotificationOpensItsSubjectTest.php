@@ -28,6 +28,7 @@ final class NotificationOpensItsSubjectTest extends TestCase
     private const GROUP    = 31;
     private const CLAIM    = 55;
     private const PAGE     = 640;
+    private const NOTICE   = 5002;
 
     protected function setUp(): void
     {
@@ -223,5 +224,36 @@ final class NotificationOpensItsSubjectTest extends TestCase
             $GLOBALS['__ncl_fail'] = $read;
             self::assertSame('/', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM), $read);
         }
+    }
+
+    /** E-700: a comment under an announcement has no activity row; its bell opens the announcement. */
+    public function testACommentUnderAnAnnouncementOpensThatAnnouncement(): void
+    {
+        $this->announcement(self::NOTICE);
+
+        self::assertSame('/v/anvil-node/a/5002', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE, self::REVIEWER));
+    }
+
+    /** Nobody could open it, so the bell doesn't lead to a page that isn't there. */
+    public function testAnAnnouncementNobodyCanOpenIsNotLinked(): void
+    {
+        $this->announcement(self::NOTICE);
+        foreach ([self::NOTICE => 'draft', self::PAGE => 'trash'] as $id => $status) {
+            $GLOBALS['__ncl_status'] = [$id => $status];
+            self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE), "{$id} is {$status}");
+        }
+        $GLOBALS['__ncl_status'] = [];
+        self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, 999), 'deleted');
+        $GLOBALS['__ncl_posts'][5004] = ['name' => '', 'type' => '', 'post_type' => 'post', 'parent' => self::PAGE];
+        self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, 5004), 'no announcement');
+
+        $this->announcement(self::NOTICE, switchedOn: false);
+        self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE), 'the feature is off');
+    }
+
+    private function announcement(int $id, bool $switchedOn = true): void
+    {
+        $GLOBALS['__bcc_nah']['options'] = ['bcc_announcements_enabled' => $switchedOn ? '1' : '0'];
+        $GLOBALS['__ncl_posts'][$id]     = ['name' => '', 'type' => '', 'post_type' => 'bcc_announcement', 'parent' => self::PAGE];
     }
 }

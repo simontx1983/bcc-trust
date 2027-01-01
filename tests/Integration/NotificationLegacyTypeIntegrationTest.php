@@ -102,7 +102,25 @@ final class NotificationLegacyTypeIntegrationTest extends TestCase
         self::assertSame(3, $repo->countUnreadForUser(42), 'unblocking brings the rows back');
     }
 
-    private function seed(int $userId, string $type, int $read = 0): void
+    /** E-700: is there an unread bell about this one subject that the member can see? */
+    public function testAnUnreadBellIsFoundByItsSubject(): void
+    {
+        $repo = new NotificationRepository();
+        $type = 'bcc_comment_received';
+        $this->seed(42, $type, 1, 5002);
+        $this->seed(42, 'bcc_mention', 0, 5002);
+        $this->seed(42, $type, 0, 5003);
+        $this->seed(43, $type, 0, 5002);
+        self::assertFalse($repo->hasUnreadAbout(42, $type, 5002), 'read, another type, another subject, another member');
+
+        $this->seed(42, $type, 0, 5002);
+        self::assertTrue($repo->hasUnreadAbout(42, $type, 5002));
+
+        $this->seedBlock(42, 2);
+        self::assertFalse($repo->hasUnreadAbout(42, $type, 5002), 'from a blocked member, so the list leaves it out');
+    }
+
+    private function seed(int $userId, string $type, int $read = 0, int $subject = 0): void
     {
         $GLOBALS['wpdb']->query(
             $GLOBALS['wpdb']->prepare(
@@ -112,7 +130,7 @@ final class NotificationLegacyTypeIntegrationTest extends TestCase
                 $userId,
                 2,
                 BCC_NOTIFICATION_MODULE_ID,
-                0,
+                $subject,
                 0,
                 $type,
                 'msg: ' . $type,

@@ -7,7 +7,8 @@
  *
  *   $GLOBALS['__ncl_claims'] = claim id => ['entity_type' => …, 'entity_id' => …]
  *   $GLOBALS['__ncl_pages']  = 'type:entity id' => list of page ids
- *   $GLOBALS['__ncl_posts']  = page id => ['name' => …, 'type' => …, 'title' => …]
+ *   $GLOBALS['__ncl_posts']  = page id => ['name' => …, 'type' => …, 'title' => …],
+ *                              and for an announcement 'post_type' and 'parent'
  *   $GLOBALS['__ncl_privacy'] = group id => stored privacy, 0 unless given;
  *                              null = it could not be read
  *   $GLOBALS['__ncl_kinds']  = group id => GroupType, Nft unless given
@@ -28,6 +29,9 @@ namespace {
             public string $post_name = '';
             public string $post_title = '';
             public int $post_author = 0;
+            public string $post_type = '';
+            public string $post_status = '';
+            public int $post_parent = 0;
         }
     }
     if (!function_exists('get_post')) {
@@ -42,6 +46,10 @@ namespace {
             $post->ID         = $id;
             $post->post_name  = $page['name'] ?? $group->post_name;
             $post->post_title = $page['title'] ?? '';
+
+            $post->post_type   = $page['post_type'] ?? 'peepso-page';
+            $post->post_status = get_post_status($id);
+            $post->post_parent = $page['parent'] ?? 0;
 
             return $post;
         }
