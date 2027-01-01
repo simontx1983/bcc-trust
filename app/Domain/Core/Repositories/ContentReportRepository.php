@@ -86,6 +86,41 @@ final class ContentReportRepository
     }
 
     /**
+     * The one report this reporter has about this target takes another reason
+     * and counts as filed now: open again, whatever staff decided about it
+     * before. One statement, so two requests at once change it once.
+     *
+     * @return int|null the report's id; 0 when it already has this reason (or
+     *                  there is none); null when the write failed
+     */
+    public function refile(int $reporterUserId, string $targetKind, int $targetId, string $reasonCode, string $comment): ?int
+    {
+        global $wpdb;
+        $table = TableRegistry::contentReports();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+                SET reason_code = %s, comment = NULLIF(%s, ''), status = 0, resolved_by = NULL, resolved_at = NULL, created_at = %s
+              WHERE reporter_user_id = %d
+                AND target_kind      = %s
+                AND target_id        = %d
+                AND reason_code     <> %s",
+            $reasonCode,
+            $comment,
+            current_time('mysql'),
+            $reporterUserId,
+            $targetKind,
+            $targetId,
+            $reasonCode
+        ));
+        if (!is_int($changed)) {
+            return null;
+        }
+
+        return $changed === 0 ? 0 : $this->idOfReporter($reporterUserId, $targetKind, $targetId);
+    }
+
+    /**
      * Has this reporter already filed against this target?
      */
     public function exists(int $reporterUserId, string $targetKind, int $targetId): bool

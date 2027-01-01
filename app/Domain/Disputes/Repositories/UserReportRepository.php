@@ -4,6 +4,7 @@ namespace BCC\Trust\Disputes\Repositories;
 
 use BCC\Core\DB\DB;
 use BCC\Core\DTO\RowAssert;
+use BCC\Trust\Core\Support\UrgentReportReasons;
 use BCC\Trust\Disputes\Domain\ReportStatus;
 use BCC\Trust\Disputes\DTO\AdminReportRowDTO;
 use BCC\Trust\Disputes\DTO\UserReportDTO;
@@ -73,9 +74,10 @@ class UserReportRepository
 
     /**
      * Check whether an active (open) report already exists from reporter to
-     * reported user, from the same place ($pageId, 0 = the profile).
+     * reported user, from the same place ($pageId, 0 = the profile). For a
+     * reason staff must see first only one with that same reason counts.
      */
-    public static function hasActiveReport(int $reporterId, int $reportedId, int $pageId = 0): bool
+    public static function hasActiveReport(int $reporterId, int $reportedId, int $pageId, string $reasonKey): bool
     {
         global $wpdb;
         $table = self::user_reports_table();
@@ -83,8 +85,9 @@ class UserReportRepository
         $existing = $wpdb->get_var($wpdb->prepare(
             "SELECT id FROM {$table}
              WHERE reporter_id = %d AND reported_id = %d AND page_id = %d AND status IN ('open', 'reviewing')
+               AND (%d = 0 OR reason_key = %s)
              LIMIT 1",
-            $reporterId, $reportedId, $pageId
+            $reporterId, $reportedId, $pageId, (int) UrgentReportReasons::isStaffFirst($reasonKey), $reasonKey
         ));
 
         return (bool) $existing;
@@ -108,7 +111,8 @@ class UserReportRepository
 
     /**
      * Insert a user report row. $pageId: the page it was sent from, 0 = the
-     * member's profile.
+     * member's profile. A reason staff must see first gets through past the
+     * open reports of others, and past the reporter's own with another reason.
      *
      * @return int|null  The new report ID, or null on failure.
      */
@@ -123,6 +127,7 @@ class UserReportRepository
             ]);
             return null;
         }
+        $urgent = UrgentReportReasons::isStaffFirst($reasonKey);
 
         // Atomic daily limit + duplicate check under FOR UPDATE lock.
         $recentCount = (int) $wpdb->get_var($wpdb->prepare(
@@ -140,9 +145,10 @@ class UserReportRepository
         $hasDupe = (bool) $wpdb->get_var($wpdb->prepare(
             "SELECT id FROM {$table}
              WHERE reporter_id = %d AND reported_id = %d AND page_id = %d AND status IN ('open', 'reviewing')
+               AND (%d = 0 OR reason_key = %s)
              LIMIT 1
              FOR UPDATE",
-            $reporterId, $reportedId, $pageId
+            $reporterId, $reportedId, $pageId, (int) $urgent, $reasonKey
         ));
         if ($hasDupe) {
             DisputeRepositorySupport::rollbackTx('createReport:duplicate');
@@ -159,7 +165,7 @@ class UserReportRepository
              FOR UPDATE",
             $reportedId, $pageId
         ));
-        if ($targetOpenCount >= 10) {
+        if ($targetOpenCount >= 10 && !$urgent) {
             DisputeRepositorySupport::rollbackTx('createReport:target_ceiling');
             return null;
         }

@@ -67,7 +67,7 @@ final class UrgentReportMailerTest extends TestCase
     /** The reporter's answer never depends on it, and it is never silent. */
     public function testAMailThatCannotBeQueuedIsLogged(): void
     {
-        foreach ([['queue', false, 'not queued'], ['queue', new \RuntimeException('no store'), 'no store'], ['allow', false, 'one member reported too many']] as [$what, $answer, $error]) {
+        foreach ([['queue', false, 'not queued'], ['queue', new \RuntimeException('no store'), 'no store'], ['allow', false, 'over the limit per member, or the limit could not be read']] as [$what, $answer, $error]) {
             $GLOBALS['__urm'] = [$what => $answer, 'logs' => []] + $GLOBALS['__urm'];
             self::report('child_abuse');
             self::assertSame([['report_id' => 31, 'error' => $error]], $GLOBALS['__urm']['logs']);

@@ -51,7 +51,7 @@ final class UrgentReportMailer
         $error = 'not queued';
         try {
             if (!Throttle::allow('urgent_report_mail', self::PER_REPORTER_PER_DAY, DAY_IN_SECONDS, "urgent_report_mail:{$reporterUserId}")) {
-                $error = 'one member reported too many';
+                $error = 'over the limit per member, or the limit could not be read';
             } elseif (AsyncDispatcher::enqueueAsync(self::HOOK, [$reportId, $targetKind, $reasonCode], self::GROUP)) {
                 return;
             }

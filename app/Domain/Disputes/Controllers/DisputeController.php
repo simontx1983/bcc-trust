@@ -676,7 +676,7 @@ class DisputeController
             }
         }
 
-        if ( UserReportRepository::hasActiveReport($reporter_id, $reported_id, $page_id) ) {
+        if ( UserReportRepository::hasActiveReport($reporter_id, $reported_id, $page_id, $reason_key) ) {
             return $this->error(
                 'already_reported',
                 'You have already submitted an active report against this ' . ( $page_id > 0 ? 'page' : 'user' ) . '.',
@@ -699,8 +699,9 @@ class DisputeController
             return $this->error('report_limit_reached', 'You have reached the daily report limit. Please try again later.', 429);
         }
 
-        // Protect targets from coordinated report campaigns.
-        if ( UserReportRepository::countActiveReportsAgainst($reported_id, $page_id) >= 10 ) {
+        // Protect targets from coordinated report campaigns. Reasons staff must
+        // see first always get through.
+        if ( !UrgentReportReasons::isStaffFirst($reason_key) && UserReportRepository::countActiveReportsAgainst($reported_id, $page_id) >= 10 ) {
             return $this->error(
                 'target_report_limit',
                 'This ' . ( $page_id > 0 ? 'page' : 'user' ) . ' already has reports pending review.',

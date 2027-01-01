@@ -4,6 +4,7 @@ namespace BCC\Trust\Disputes\Services;
 
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\Support\UrgentReportReasons;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
 use BCC\Trust\Disputes\Domain\UserReportReasons;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
@@ -373,7 +374,7 @@ class DisputeNotificationService
             return;
         }
 
-        $subject = sprintf('[BCC] Report #%d about a member', $report_id);
+        $subject = sprintf(UrgentReportReasons::isStaffFirst($report->reason_key) ? '[BCC] Urgent: report #%d about a member' : '[BCC] Report #%d about a member', $report_id);
         $body    = sprintf(
             "A member has reported another member.\n\n" .
             "Reason: %s\n" .

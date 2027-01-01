@@ -348,6 +348,41 @@ final class PageReportIntegrationTest extends TestCase
             ['Reason: May be under 18', 'Reason: Intimate picture', 'Reason: Child abuse material'],
             array_map(static fn (array $mail): string => explode("\n", $mail['body'])[2], $GLOBALS['__bcc_sent'])
         );
+        self::assertMatchesRegularExpression('/^\[BCC\] Urgent: report #\d+ about a member$/', $GLOBALS['__bcc_sent'][0]['subject']);
+    }
+
+    /** For a reason staff must see first neither the reporter's own open report nor ten others stand in the way; for the rest they do. */
+    public function testAReasonStaffMustSeeFirstGetsPastOpenReports(): void
+    {
+        $this->openReports(10, self::PAGE);
+        $page = ['page_id' => self::PAGE];
+        $this->refused($page, 'target_report_limit', 429);
+        $GLOBALS['bcc_scheduled'] = [];
+
+        self::assertSame(200, $this->report($page, true, 'intimate_picture')->get_status(), 'past the ten');
+        $this->refused($page, 'already_reported', 409);
+        self::assertSame(['already_reported', 409], [$this->code($again = $this->report($page, true, 'intimate_picture')), $again->get_status()], 'the same reason twice is one report');
+        self::assertSame(200, $this->report($page, true, 'child_abuse')->get_status(), 'another of the three');
+        self::assertNull(UserReportRepository::createReport(self::OPERATOR, self::VIEWER, 'child_abuse', '', self::PAGE), 'nor past the route');
+
+        self::assertSame(200, $this->report(['reported_user_id' => self::OPERATOR])->get_status());
+        self::assertSame(200, $this->report(['reported_user_id' => self::OPERATOR], true, 'under_18')->get_status(), 'past the own report for spam');
+
+        $mine = array_values(array_filter($this->stored(), static fn (array $row): bool => $row[1] === self::VIEWER));
+        self::assertSame(['intimate_picture', 'child_abuse', 'spam', 'under_18'], array_column($mine, 3));
+        self::assertCount(4, array_keys(array_column($GLOBALS['bcc_scheduled'], 'hook'), 'bcc_disputes_email_admin_report', true), 'one mail to staff for each');
+    }
+
+    /** The limits per reporter hold for every reason. */
+    public function testTheLimitsPerReporterHoldForTheseReasonsToo(): void
+    {
+        self::assertSame(200, $this->report(['page_id' => self::PAGE], true, 'under_18')->get_status());
+        self::assertSame('rate_limited', $this->code($this->report(['page_id' => self::PAGE], false, 'child_abuse')));
+        foreach ([963911, 963912, 963913, 963914] as $page) {
+            $this->insert(UserReportRepository::user_reports_table(), ['reported_id' => 963910, 'reporter_id' => self::VIEWER, 'page_id' => $page, 'reason_key' => 'spam', 'created_at' => gmdate('Y-m-d H:i:s')]);
+        }
+        self::assertSame('report_limit_reached', $this->code($this->report(['page_id' => self::PAGE], true, 'child_abuse')));
+        self::assertNull(UserReportRepository::createReport(self::OPERATOR, self::VIEWER, 'child_abuse', '', self::PAGE), 'nor past the route');
     }
 
     public function testNoMailAboutAReportThatIsGone(): void
