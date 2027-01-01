@@ -84,6 +84,9 @@ class AuditLogRepository {
         'validator_owner_link_cancelled',
         'validator_owner_superseded',
         'group_ownership_transferred',
+        'delegator_group_owner_appointed',
+        'delegator_group_owner_released',
+        'delegator_group_owner_banned',
         // Votes and vouches: how much one counted, why it was refused, when it went.
         'attestation_vouch_created',
         'attestation_stand_behind_created',
@@ -114,6 +117,8 @@ class AuditLogRepository {
         'attestation_orphans_pruned',
         'block_follows_backfill',
         'community_wallet_stop_allowed',
+        'nft_community_names_rename',
+        'nft_community_names_undo',
         // Names the code no longer writes; older rows can have them. An
         // endorsement is a vouch under its old name. Not kept: vote_attempt
         // (logged before each vote), vote_error (a try that failed), and the
