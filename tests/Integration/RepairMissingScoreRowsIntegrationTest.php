@@ -17,9 +17,14 @@ namespace BCC\Trust\Core\Services\Admin {
         throw new \BCC\Trust\Tests\Integration\RepairRedirected($url);
     }
 
-    function get_current_user_id(): int
-    {
-        return 1;
+    // Guarded: one process loads every test file before the first test, and
+    // FraudScoreDecayIntegrationTest brings this one too. Each test runs in a
+    // process of its own, with its own file's answer.
+    if (!function_exists(__NAMESPACE__ . '\\get_current_user_id')) {
+        function get_current_user_id(): int
+        {
+            return 1;
+        }
     }
 
     function admin_url(string $path = ''): string
