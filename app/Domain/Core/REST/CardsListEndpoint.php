@@ -58,6 +58,7 @@ use BCC\Trust\Core\Services\PageDiscoveryService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\PageCardPrefetcher;
 use BCC\Trust\Core\Support\PageTypeMap;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -358,10 +359,19 @@ final class CardsListEndpoint
         // ── chain filter (validator-scoped today; service handles the
         //    JOIN through the `_bcc_onchain_validator_id` post_meta the
         //    minter writes). Rejected at the boundary for unknown slugs
-        //    so we never silently return empty results from a typo.
+        //    so we never silently return empty results from a typo. When
+        //    the chains can't be read, nobody can say the slug is unknown:
+        //    503, and the caller may ask again.
         $chainSlug = (string) $request->get_param('chain');
         if ($chainSlug !== '') {
-            if (\BCC\Core\ServiceLocator::resolveChainRead()->getBySlug($chainSlug) === null) {
+            $chains = ChainRepository::getActiveIfRead();
+            if ($chains === null) {
+                $unread = ApiResponse::error('bcc_unavailable', 'The requested information could not be read. Try again.', 503);
+                $unread->header('Cache-Control', 'no-store');
+
+                return $unread;
+            }
+            if (!in_array($chainSlug, array_column($chains, 'slug'), true)) {
                 return ApiResponse::error(
                     'bcc_invalid_request',
                     'chain must be a known chain slug.',

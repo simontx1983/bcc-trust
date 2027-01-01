@@ -112,7 +112,7 @@ final class ValidatorAddressRepositoryTest extends TestCase
             $GLOBALS['wpdb']->failsOn   = 'operator_address';
             $GLOBALS['wpdb']->failsWith = "Unknown column '{$address}' in 'WHERE'";
 
-            self::assertSame([], ValidatorAddressRepository::pageIdsFor($address));
+            self::assertNull(ValidatorAddressRepository::pageIdsFor($address), 'a failed read is not "nobody has it"');
 
             self::assertStringContainsString($address, $GLOBALS['wpdb']->ran[0], 'the read that failed held the address');
             self::assertSame('', file_get_contents($file), 'nothing from WordPress');
@@ -125,6 +125,25 @@ final class ValidatorAddressRepositoryTest extends TestCase
             ini_set('error_log', $before);
             @unlink($file);
         }
+    }
+
+    /** The address is known, but the read of its page failed. */
+    public function testAFailedReadOfThePageIsNoAnswerEither(): void
+    {
+        $GLOBALS['wpdb']->failsOn   = 'wp_postmeta';
+        $GLOBALS['wpdb']->failsWith = 'made-up failure';
+
+        // WordPress reports this read too: it holds numbers only.
+        $file   = (string) tempnam(sys_get_temp_dir(), 'bcc-read-log');
+        $before = (string) ini_set('error_log', $file);
+        try {
+            self::assertNull(ValidatorAddressRepository::pageIdsFor('MadeUpNodeMadeUpNodeMadeUpNodeMadeUpNode11'));
+        } finally {
+            ini_set('error_log', $before);
+            @unlink($file);
+        }
+        self::assertCount(2, $GLOBALS['wpdb']->ran);
+        self::assertCount(1, \BCC\Core\Log\Logger::$lines, 'the failure stays visible');
     }
 
     /** Only the validator table, the networks and the page: nothing about a member. */
