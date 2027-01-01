@@ -18,10 +18,16 @@ namespace {
     {
         /** @var array<int, list<object{target_kind: string, target_id: int}>> attestor => active rows */
         public static array $active = [];
+        /** @var list<int> users whose vouches can't be read */
+        public static array $listFails = [];
         /** @var list<int> users whose deleteForUser() CAST leg fails */
         public static array $deleteFails = [];
         /** @var list<int> users whose deleteForUser() TARGETED leg fails */
         public static array $targetedFails = [];
+        /** @var list<int> users whose reliability row can't be deleted */
+        public static array $rowDeleteFails = [];
+        /** @var list<int> users whose reliability row was deleted */
+        public static array $rowsDeleted = [];
         /** @var list<int> */
         public static array $deleted = [];
         /** @var list<array{string, int}> */
@@ -63,8 +69,14 @@ namespace BCC\Trust\Core {
             {
                 return new class {
                     /** @return list<object> */
-                    public function listActiveByAttestor(int $userId): array
+                    public function listActiveByAttestor(int $userId, int $limit = 5000, bool $throwOnReadFailure = false): array
                     {
+                        if (in_array($userId, \OrphanWorld::$listFails, true)) {
+                            if ($throwOnReadFailure) {
+                                throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure('AttestationRepository', 'listActiveByAttestor', 'gone away');
+                            }
+                            return [];
+                        }
                         return \OrphanWorld::$active[$userId] ?? [];
                     }
 
@@ -91,6 +103,20 @@ namespace BCC\Trust\Core {
                     public function countOrphanedRows(): array
                     {
                         return \OrphanWorld::$rows;
+                    }
+                };
+            }
+
+            public function attestorReliabilityCacheRepository(): object
+            {
+                return new class {
+                    public function deleteForUser(int $userId): bool
+                    {
+                        if (in_array($userId, \OrphanWorld::$rowDeleteFails, true)) {
+                            return false;
+                        }
+                        \OrphanWorld::$rowsDeleted[] = $userId;
+                        return true;
                     }
                 };
             }

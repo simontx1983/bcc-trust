@@ -2002,18 +2002,20 @@ final class AttestationRepository
     }
 
     /**
-     * Cursor-paged list of DISTINCT attestor user ids drawn from ACTIVE
-     * attestations, for ids strictly greater than $afterUserId, ascending.
-     * The work-list source for the Slice 3 nightly reliability sweep:
-     * the cron pages forward by attestor user_id, recomputing each
-     * operator's reliability cache row.
+     * Cursor-paged list of DISTINCT user ids for the nightly reliability
+     * sweep, strictly greater than $afterUserId, ascending:
+     *   - everybody with an ACTIVE attestation;
+     *   - everybody whose saved reliability row isn't settled: it still
+     *     counts attestations, or its trend isn't steady. A member who
+     *     withdrew everything would otherwise keep that row for good. Once
+     *     the row says none and steady, they are no longer listed.
      *
-     * Bounded (§4) by $limit; deterministic ASC order so the cursor wraps
-     * cleanly on a short final batch. Revoked-only operators are excluded
-     * (revoked_at IS NULL) — an operator with no active casts has nothing
-     * to recompute.
+     * Bounded (§4) by $limit, and each half too; deterministic ASC order so
+     * the cursor wraps cleanly on a short final batch.
      *
      * @return list<int>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the
+     *     read did not run: an empty list means the sweep has reached its end
      */
     public function listDistinctAttestorIdsAfter(int $afterUserId, int $limit): array
     {
@@ -2023,25 +2025,32 @@ final class AttestationRepository
         /** @var wpdb $wpdb */
         global $wpdb;
         $table = TableRegistry::trustAttestations();
+        $saved = TableRegistry::attestorReliabilityCache();
 
-        $sql = "SELECT DISTINCT attestor_user_id"
+        $sql = "(SELECT DISTINCT attestor_user_id AS user_id"
             . " FROM `{$table}`"
             . ' WHERE attestor_user_id > %d'
             . ' AND revoked_at IS NULL'
             . ' ORDER BY attestor_user_id ASC'
+            . ' LIMIT %d)'
+            . ' UNION'
+            . " (SELECT user_id FROM `{$saved}`"
+            . ' WHERE user_id > %d'
+            . " AND (attestation_count > 0 OR trend <> 'steady')"
+            . ' ORDER BY user_id ASC'
+            . ' LIMIT %d)'
+            . ' ORDER BY user_id ASC'
             . ' LIMIT %d';
 
         /** @phpstan-ignore-next-line argument.type */
-        $prepared = $wpdb->prepare($sql, $afterUserId, $limit);
+        $prepared = $wpdb->prepare($sql, $afterUserId, $limit, $afterUserId, $limit, $limit);
         if (!is_string($prepared)) {
             return [];
         }
 
-        $rows = $wpdb->get_col($prepared);
-
         $out = [];
-        foreach ($rows as $id) {
-            $intId = (int) $id;
+        foreach (self::runRead($prepared, __FUNCTION__, true) as $row) {
+            $intId = isset($row->user_id) ? (int) $row->user_id : 0;
             if ($intId > 0) {
                 $out[] = $intId;
             }

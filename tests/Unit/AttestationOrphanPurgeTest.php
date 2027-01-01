@@ -19,7 +19,8 @@ use PHPUnit\Framework\TestCase;
  *   - UserLifecycleService::purgeAttestationsFor() is the ONE cleanup, for
  *     account deletion AND the orphan prune CLI: snapshot the targets the
  *     user backed, delete both sides, re-synthesize those targets — and
- *     when the delete did not run, report it and skip the recompute.
+ *     when the delete did not run, report it and skip the recompute. When
+ *     the snapshot itself can't be read, nothing is deleted.
  *   - `wp bcc-trust attestations prune-orphans` plans from the repository's
  *     orphan reads, prints counts only, binds its token to the environment
  *     and the exact accounts, and applies that same cleanup per account.
@@ -52,6 +53,7 @@ final class AttestationOrphanPurgeTest extends TestCase
 
         self::assertSame([7], \OrphanWorld::$deleted);
         self::assertSame([['validator_card', 10], ['user_profile', 8]], \OrphanWorld::$recomputed);
+        self::assertSame([7], \OrphanWorld::$rowsDeleted, 'the reliability row goes with the account');
     }
 
     public function testAPurgeThatDidNotRunIsReportedAndRecomputesNothing(): void
@@ -62,8 +64,34 @@ final class AttestationOrphanPurgeTest extends TestCase
         self::assertFalse(self::lifecycle()->purgeAttestationsFor(7));
 
         self::assertSame([], \OrphanWorld::$recomputed, 'the rows still count, so there is nothing to recompute');
+        self::assertSame([], \OrphanWorld::$rowsDeleted, 'the nightly job would write it again');
         self::assertCount(1, \OrphanWorld::$errors);
+        self::assertStringContainsString('prune-orphans', \OrphanWorld::$errors[0][0]);
         self::assertSame(7, \OrphanWorld::$errors[0][1]['user_id'] ?? null);
+    }
+
+    /** Without the list nobody could find the backed targets again. */
+    public function testAListThatCannotBeReadDeletesNothingAndTheNextPurgeDoesItAll(): void
+    {
+        \OrphanWorld::$active[7]  = [(object) ['target_kind' => 'validator_card', 'target_id' => 10]];
+        \OrphanWorld::$listFails = [7];
+
+        self::assertFalse(self::lifecycle()->purgeAttestationsFor(7));
+
+        self::assertSame([], \OrphanWorld::$deleted);
+        self::assertSame([], \OrphanWorld::$recomputed);
+        self::assertSame([], \OrphanWorld::$rowsDeleted);
+        self::assertCount(1, \OrphanWorld::$errors);
+        self::assertStringContainsString('prune-orphans', \OrphanWorld::$errors[0][0], 'nothing runs it by itself');
+        self::assertSame(7, \OrphanWorld::$errors[0][1]['user_id'] ?? null);
+
+        \OrphanWorld::$orphans = [7];
+        self::assertSame(['purged' => 0, 'failed' => 1], AttestationOrphansCommand::apply([7]), 'the prune says so too');
+
+        \OrphanWorld::$listFails = [];
+        self::assertSame(['purged' => 1, 'failed' => 0], AttestationOrphansCommand::apply([7]));
+        self::assertSame([7], \OrphanWorld::$deleted);
+        self::assertSame([['validator_card', 10]], \OrphanWorld::$recomputed);
     }
 
     /**
@@ -79,6 +107,18 @@ final class AttestationOrphanPurgeTest extends TestCase
         self::assertFalse(self::lifecycle()->purgeAttestationsFor(7), 'rows against the profile survived');
 
         self::assertSame([['validator_card', 10]], \OrphanWorld::$recomputed);
+        self::assertSame([7], \OrphanWorld::$rowsDeleted);
+    }
+
+    public function testAReliabilityRowThatStaysIsReported(): void
+    {
+        \OrphanWorld::$active[7]       = [(object) ['target_kind' => 'validator_card', 'target_id' => 10]];
+        \OrphanWorld::$rowDeleteFails = [7];
+
+        self::assertFalse(self::lifecycle()->purgeAttestationsFor(7));
+
+        self::assertSame([['validator_card', 10]], \OrphanWorld::$recomputed);
+        self::assertCount(1, \OrphanWorld::$errors);
     }
 
     /** Account deletion goes through the same cleanup, not a second copy. */
