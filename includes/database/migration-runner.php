@@ -508,6 +508,13 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_hall_identity_2026_12_refreshed',
                 'callback'    => 'bcc_trust_refresh_chain_identity',
             ],
+            // Juno's text once more, for an install that already ran the step
+            // above: only where the stored text is still the one it wrote.
+            [
+                'id'          => 'juno_description_2026_12_v1',
+                'done_option' => 'bcc_trust_juno_description_2026_12_refreshed',
+                'callback'    => 'bcc_trust_refresh_juno_description',
+            ],
             // Cached wp_users rows may carry PeepSo's computed name instead
             // of the stored one. Drops those entries only, once. See
             // flush-object-cache-display-names.php.
