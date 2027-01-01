@@ -25,7 +25,7 @@ final class OperatorLinksTest extends TestCase
     {
         parent::setUp();
         require_once __DIR__ . '/../Stubs/operator-profile-takedown-stubs.php';
-        \TakedownWorld::$claims = [(object) ['page_id' => 5, 'validator_id' => 1]];
+        \TakedownWorld::$claims = [(object) ['page_id' => 5, 'validator_id' => 1, 'operator_address' => 'cosmosvaloper1a']];
     }
 
     /** @param array<string, mixed> $body */
