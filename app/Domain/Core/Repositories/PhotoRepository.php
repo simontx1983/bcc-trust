@@ -73,7 +73,7 @@ final class PhotoRepository
     private const COLUMNS_FILES = 'pho_id, pho_post_id, pho_owner_id, pho_filesystem_name, pho_thumbs, pho_token, pho_stored';
 
     /** The most photos one post can hold in a removal (a post holds a handful; this is a ceiling, not a page). */
-    private const FILES_ROW_CAP = 100;
+    public const FILES_ROW_CAP = 100;
 
     private static function table(): string
     {

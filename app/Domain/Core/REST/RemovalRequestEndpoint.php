@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Repositories\RemovalRequestRepository;
+use BCC\Trust\Core\Services\PictureBlockService;
 use BCC\Trust\Core\Services\RemovalRequestMailer;
 use BCC\Trust\Core\Services\RemovalRequestService;
 use BCC\Trust\Core\Support\ApiResponse;
@@ -46,7 +47,7 @@ final class RemovalRequestEndpoint
         }
 
         $repository = new RemovalRequestRepository();
-        $result     = (new RemovalRequestService($repository, new RemovalRequestMailer($repository)))->submit($input);
+        $result     = (new RemovalRequestService($repository, new RemovalRequestMailer($repository), PictureBlockService::onThisServer()))->submit($input);
 
         $response = isset($result['error']) ? ApiResponse::fromServiceError($result) : ApiResponse::ok($result, 201);
         $response->header('Cache-Control', 'no-store');

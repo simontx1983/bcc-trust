@@ -471,6 +471,13 @@ final class TableRegistry
         return $wpdb->prefix . 'bcc_feedback';
     }
 
+    /** Pictures taken offline, one row per file. */
+    public static function blockedFiles(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_blocked_files';
+    }
+
     /** Requests to remove a picture, from the public form. */
     public static function removalRequests(): string
     {
@@ -627,6 +634,7 @@ final class TableRegistry
             'content_reports'    => self::contentReports(),
             'feedback'           => self::feedback(),
             'removal_requests'   => self::removalRequests(),
+            'blocked_files'      => self::blockedFiles(),
             'hidden_activities'  => self::hiddenActivities(),
             // V2 Phase 1 push notifications
             'push_subscriptions' => self::pushSubscriptions(),

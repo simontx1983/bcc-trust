@@ -28,6 +28,10 @@ if (!defined('ABSPATH')) {
  * doesn't know, a text longer than its field. A missing contact, name or
  * statement is no reason.
  *
+ * When the bot check passed and the place is the address of one picture of
+ * ours or of one post, the server takes it offline at once
+ * ({@see PictureBlockService}). The answer does not say so.
+ *
  * What was typed goes encrypted into the table and nowhere else.
  *
  * @phpstan-type Refused array{error: string, message: string}
@@ -47,7 +51,8 @@ final class RemovalRequestService
 
     public function __construct(
         private readonly RemovalRequestRepository $requests,
-        private readonly RemovalRequestMailer $mailer
+        private readonly RemovalRequestMailer $mailer,
+        private readonly PictureBlockService $pictures
     ) {
     }
 
@@ -98,6 +103,10 @@ final class RemovalRequestService
             }
             if ($verdict !== TurnstileVerifier::FAIL && is_email($typed['contact']) !== false) {
                 $this->mailer->queue($saved['id']);
+            }
+            // Last: a post can have many files.
+            if ($verdict === TurnstileVerifier::PASS) {
+                $this->pictures->blockForRequest($saved['id'], $typed['place']);
             }
         }
 
