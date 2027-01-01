@@ -1002,6 +1002,7 @@ class CronService
             'bcc_trust_peepso_upkeep'          => 'bcc_five_minutes',
             // Ends PeepSo bans whose end date is reached (Integration\PeepSoBanExpiry).
             'bcc_trust_peepso_ban_expiry'      => 'hourly',
+            'bcc_trust_removal_request_watch'  => 'bcc_five_minutes',
         ];
 
         /**

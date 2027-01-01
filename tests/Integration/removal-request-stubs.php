@@ -36,10 +36,54 @@ namespace BCC\Core\Http {
 
             return $GLOBALS['__rr']['reply'];
         }
+
+        /** @param array<string, mixed> $args */
+        public static function get(string $url, array $args = []): mixed
+        {
+            $GLOBALS['__rr']['told'][] = $url;
+
+            return ['code' => $GLOBALS['__rr']['monitor'] ?? 202, 'body' => ''];
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Services {
+    final class PushDispatcher
+    {
+        public function __construct(mixed ...$parts)
+        {
+        }
+
+        /** @param array<string, string> $body */
+        public function sendNow(int $recipientId, string $eventType, array $body): void
+        {
+            $GLOBALS['__rr']['pushed'][] = [$recipientId, $body];
+        }
     }
 }
 
 namespace {
+    /** Numbers 3, 4 and 5 are administrators, unless a test says otherwise. */
+    function user_can(int $userId, string $capability): bool
+    {
+        return in_array($userId, $GLOBALS['__rr']['admins'] ?? [3, 4, 5], true);
+    }
+
+    function get_current_user_id(): int
+    {
+        return $GLOBALS['__rr']['me'] ?? 0;
+    }
+
+    function get_userdata(int $userId): object|false
+    {
+        return (object) ['display_name' => "Person {$userId}", 'user_email' => "person{$userId}@example.test"];
+    }
+
+    function add_query_arg(string $key, string $value, string $url): string
+    {
+        return $url . '?' . $key . '=' . $value;
+    }
+
     function as_enqueue_async_action(string $hook, array $args = [], string $group = ''): int
     {
         $GLOBALS['__rr']['jobs'][] = [$hook, $args];
@@ -50,6 +94,9 @@ namespace {
     /** @param list<string> $headers */
     function wp_mail(string $to, string $subject, string $body, array $headers = []): bool
     {
+        if (isset($GLOBALS['__rr']['during'])) {
+            $GLOBALS['__rr']['during']();
+        }
         if (!$GLOBALS['__rr']['mail']) {
             return false;
         }
@@ -88,6 +135,7 @@ namespace {
     class WP_REST_Server
     {
         public const CREATABLE = 'POST';
+        public const READABLE  = 'GET';
     }
 
     class WP_REST_Request

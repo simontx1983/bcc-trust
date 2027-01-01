@@ -113,7 +113,7 @@ final class TurnstileVerifier
         }
         $secret = self::secret();
         if ($secret === '') {
-            return self::unavailable('no secret configured');
+            return self::unavailable('no secret configured', $action);
         }
 
         $body = ['secret' => $secret, 'response' => $token];
@@ -126,15 +126,15 @@ final class TurnstileVerifier
             'body'    => $body,
         ]);
         if (is_wp_error($response)) {
-            return self::unavailable('unreachable (' . $response->get_error_code() . ')');
+            return self::unavailable('unreachable (' . $response->get_error_code() . ')', $action);
         }
         $status = (int) wp_remote_retrieve_response_code($response);
         if ($status !== 200) {
-            return self::unavailable('HTTP ' . $status);
+            return self::unavailable('HTTP ' . $status, $action);
         }
         $reply = json_decode((string) wp_remote_retrieve_body($response), true);
         if (!is_array($reply) || !array_key_exists('success', $reply)) {
-            return self::unavailable('malformed reply');
+            return self::unavailable('malformed reply', $action);
         }
         if ($reply['success'] === true) {
             return self::solvedHere($reply, $action) ? self::PASS : self::FAIL;
@@ -145,7 +145,7 @@ final class TurnstileVerifier
             : [];
         $ours = array_values(array_intersect($codes, self::UNAVAILABLE_ERRORS));
         if ($ours !== []) {
-            return self::unavailable(implode(',', $ours));
+            return self::unavailable(implode(',', $ours), $action);
         }
         return self::FAIL;
     }
@@ -197,9 +197,9 @@ final class TurnstileVerifier
     }
 
     /** @return self::UNAVAILABLE */
-    private static function unavailable(string $cause): string
+    private static function unavailable(string $cause, string $action): string
     {
-        Logger::error('[bcc-trust] Turnstile unavailable; /auth/login falls back to its throttles', ['cause' => $cause]);
+        Logger::error('[bcc-trust] Turnstile unavailable; the caller goes on without it', ['cause' => $cause, 'action' => $action]);
         if (class_exists(\BCC\Core\Observability\DegradationMetrics::class)) {
             \BCC\Core\Observability\DegradationMetrics::record('auth_throttle', 'turnstile_unavailable');
         }

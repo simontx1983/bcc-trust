@@ -478,6 +478,13 @@ final class TableRegistry
         return $wpdb->prefix . 'bcc_blocked_files';
     }
 
+    /** Who did what with a removal request. */
+    public static function removalRequestLog(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_removal_request_log';
+    }
+
     /** Requests to remove a picture, from the public form. */
     public static function removalRequests(): string
     {
@@ -634,6 +641,7 @@ final class TableRegistry
             'content_reports'    => self::contentReports(),
             'feedback'           => self::feedback(),
             'removal_requests'   => self::removalRequests(),
+            'removal_request_log' => self::removalRequestLog(),
             'blocked_files'      => self::blockedFiles(),
             'hidden_activities'  => self::hiddenActivities(),
             // V2 Phase 1 push notifications

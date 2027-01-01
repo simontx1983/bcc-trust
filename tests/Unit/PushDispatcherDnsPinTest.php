@@ -192,6 +192,17 @@ final class PushDispatcherDnsPinTest extends TestCase
         self::assertEquals(['failure' => 2, 'attempt' => 1, 'success' => 1], PushPinWorld::$metrics);
     }
 
+    /** No window to wait for, and nobody is asked which pushes they chose. */
+    public function testSendNowReachesEveryDeviceAtOnce(): void
+    {
+        $this->subscribe(1, 'https://push.example.com/a');
+        $this->subscribe(2, 'https://push.example.com/b');
+
+        $this->dispatcher()->sendNow(self::USER, 'urgent', ['title' => 't', 'body' => 'b', 'url' => '/']);
+
+        self::assertSame([['https://push.example.com/a'], ['https://push.example.com/b']], array_column($this->clients, 'endpoints'));
+    }
+
     public function testWithoutCurlNothingIsSentUnpinned(): void
     {
         $this->subscribe(1, 'https://fcm.googleapis.com/fcm/send/aaa');

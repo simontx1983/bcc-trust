@@ -2011,6 +2011,8 @@ final class Plugin
 
         // POST /removal-requests: anybody asks for a picture to be removed.
         \BCC\Trust\Core\REST\RemovalRequestEndpoint::register();
+        // GET and POST /admin/removal-requests: the people who answer them.
+        \BCC\Trust\Core\REST\RemovalRequestDeskEndpoint::register();
 
         // V1 contract: §K1 Phase C admin moderation —
         // GET /admin/reports + POST /admin/reports/:id/resolve.

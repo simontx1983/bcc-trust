@@ -12,6 +12,7 @@ use BCC\Core\Security\Throttle;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\BlockedFileRepository;
 use BCC\Trust\Core\Repositories\PostPictureRepository;
+use BCC\Trust\Core\Repositories\RemovalRequestRepository;
 use BCC\Trust\Core\Support\NamedPicture;
 use BCC\Trust\Core\Support\PostAddress;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
@@ -69,7 +70,8 @@ final class PictureBlockService
         private readonly BlockedFileRepository $files,
         private readonly ?ClosedFolder $folder,
         ?array $roots = null,
-        private readonly PostPictureRepository $posts = new PostPictureRepository()
+        private readonly PostPictureRepository $posts = new PostPictureRepository(),
+        private readonly RemovalRequestRepository $requests = new RemovalRequestRepository()
     ) {
         $this->roots = $roots;
     }
@@ -87,7 +89,11 @@ final class PictureBlockService
     public function blockForRequest(int $requestId, #[\SensitiveParameter] string $place): void
     {
         try {
-            if ($this->block($place, $requestId, 0)['status'] === self::FAILED) {
+            $status = $this->block($place, $requestId, 0)['status'];
+            if ($status === self::TOO_MANY) {
+                RemovalRequestAlerts::queueLimit();
+            }
+            if ($status === self::FAILED) {
                 Logger::warning('[bcc-trust] not every file of a picture could be blocked', ['request_id' => $requestId]);
             }
         } catch (\Throwable $e) {
@@ -119,8 +125,13 @@ final class PictureBlockService
 
         $pictures = $named['pictures'];
         $there    = [];
+        $away     = [];
         foreach ($pictures as $picture) {
-            foreach (self::filesOf($picture, $this->root($picture->area)) as $path) {
+            $paths = self::filesOf($picture, $this->root($picture->area));
+            if ($paths === []) {
+                $away[] = $picture->key();
+            }
+            foreach ($paths as $path) {
                 $there[] = ['picture' => $picture->key(), 'path' => $picture->area . '/' . $path];
             }
         }
@@ -128,17 +139,16 @@ final class PictureBlockService
         $there = array_slice($there, 0, BlockedFileRepository::MAX_FILES);
 
         try {
+            $earlier = $away === [] ? null : $this->files->blockOf($away);
+            if ($earlier !== null && $requestId > 0) {
+                $this->requests->alsoNeeds($requestId, $earlier);
+            }
             if ($there === []) {
-                $block = null;
-                foreach ($pictures as $picture) {
-                    $block ??= $this->files->blockOf($picture->key());
-                }
-
                 return self::blockAnswer(match (true) {
-                    $left > 0       => self::FAILED,
-                    $block === null => self::NOT_FOUND,
-                    default         => self::ALREADY,
-                }, $block);
+                    $left > 0         => self::FAILED,
+                    $earlier === null => self::NOT_FOUND,
+                    default           => self::ALREADY,
+                }, $earlier);
             }
             if ($userId === 0 && !Throttle::allow('picture_block_by_server', self::AUTOMATIC_PER_HOUR, HOUR_IN_SECONDS, 'picture_block:server', countDenied: false)) {
                 Logger::warning('[bcc-trust] the server blocks no more pictures this hour', ['request_id' => $requestId]);
@@ -180,7 +190,7 @@ final class PictureBlockService
 
     /**
      * Bring back exactly the files of one block. A picture that was deleted or
-     * replaced in the meantime stays closed.
+     * replaced in the meantime stays closed, from now on for good.
      *
      * @return UndoResult
      */
@@ -211,10 +221,10 @@ final class PictureBlockService
         }
 
         $back = [];
-        $gone = 0;
+        $gone = [];
         foreach ($closed as $file) {
             if (!$used[$file->picture]) {
-                $gone++;
+                $gone[] = (int) $file->part;
                 continue;
             }
             $name = $block . '/' . $file->part;
@@ -226,15 +236,16 @@ final class PictureBlockService
             }
         }
         $this->files->markRestored($block, $back, $userId, gmdate('Y-m-d H:i:s'));
+        $this->files->markGone($block, $gone);
         self::forgetAddresses($pictures);
-        $left = count($closed) - count($back) - $gone;
-        Logger::audit('[bcc-trust] picture brought back', ['block' => $block, 'by' => $userId, 'files' => count($back), 'gone' => $gone, 'left' => $left]);
+        $left = count($closed) - count($back) - count($gone);
+        Logger::audit('[bcc-trust] picture brought back', ['block' => $block, 'by' => $userId, 'files' => count($back), 'gone' => count($gone), 'left' => $left]);
 
         return self::undoAnswer(match (true) {
             $left > 0    => self::FAILED,
             $back === [] => self::GONE,
             default      => self::RESTORED,
-        }, count($back), $gone);
+        }, count($back), count($gone));
     }
 
     /**
