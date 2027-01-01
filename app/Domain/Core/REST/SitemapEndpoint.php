@@ -10,8 +10,8 @@
  *                                               validator-page announcements (/v/{slug}/a/{id}, F-678)
  *
  * Each answers `{ items: [{ path, updated_at? }], next_after }`, keyset-paged
- * by id. `updated_at` (ISO 8601 UTC, F-678) is on pages, groups and
- * announcements; members carry none.
+ * by id. `updated_at` (ISO 8601 UTC, F-678) is on announcements only: a
+ * public date belongs to a published text.
  * `next_after` is the last id SCANNED, so a page can hold fewer items than
  * `limit` (eligibility is checked after the scan) and still have a next one;
  * it is null when the scan reached the end.

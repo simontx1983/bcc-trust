@@ -426,8 +426,12 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
         );
     }
 
-    /** `updated_at` is the later of the GMT date and GMT modified time, in ISO 8601 UTC. */
-    public function testPagesGroupsAndAnnouncementsCarryUpdatedAtAndMembersDoNot(): void
+    /**
+     * A public date belongs to a published text: an announcement carries
+     * `updated_at`, the later of its GMT date and GMT modified time, in ISO
+     * 8601 UTC. Members, pages and groups carry their path and nothing else.
+     */
+    public function testOnlyAnnouncementsCarryUpdatedAt(): void
     {
         global $wpdb;
         $GLOBALS['__bcc_test_options'][\BCC\Trust\Core\Announcements\AnnouncementFeature::OPTION] = '1';
@@ -448,21 +452,50 @@ final class PublicSitemapIndexIntegrationTest extends TestCase
             return $out;
         };
 
-        $pages = $byPath($index->pagesAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX));
-        self::assertSame('2026-02-03T04:05:06Z', $pages['/v/f518-val']['updated_at'] ?? null, 'modified is later');
-
-        $groups = $byPath($index->groupsAfter(self::FIRST_ID, 1000));
-        self::assertSame('2026-02-05T00:00:00Z', $groups['/communities/f518-open']['updated_at'] ?? null, 'the date is later');
-
         $anns = $byPath($index->announcementsAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX));
         self::assertSame('2026-03-01T10:00:00Z', $anns['/v/f518-val/a/951881']['updated_at'] ?? null);
         self::assertSame('2026-01-01T00:00:00Z', $anns['/v/f518-val/a/951882']['updated_at'] ?? null, 'never modified: the date');
 
-        $members = $index->membersAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX);
-        self::assertNotNull($members);
-        foreach ($members['items'] as $item) {
-            self::assertArrayNotHasKey('updated_at', $item, 'no trustworthy profile-change time exists');
+        $sections = [
+            'members' => $index->membersAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX),
+            'pages'   => $index->pagesAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX),
+            'groups'  => $index->groupsAfter(self::FIRST_ID, 1000),
+        ];
+        foreach ($sections as $section => $page) {
+            self::assertNotEmpty($page['items'] ?? [], $section);
+            foreach ($page['items'] as $item) {
+                self::assertSame(['path'], array_keys($item), $section);
+            }
         }
+    }
+
+    /** Saving a page or a group, with another author even, changes nothing in the index. */
+    public function testSavingAPageOrAGroupChangesNothingInTheIndex(): void
+    {
+        global $wpdb;
+        $GLOBALS['__bcc_test_options'][\BCC\Trust\Core\Announcements\AnnouncementFeature::OPTION] = '1';
+
+        $read = static function (): array {
+            $index = self::index();
+
+            return [
+                'members'       => $index->membersAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX),
+                'pages'         => $index->pagesAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX),
+                'groups'        => $index->groupsAfter(self::FIRST_ID, 1000),
+                'announcements' => $index->announcementsAfter(self::FIRST_ID, PublicIndexRepository::PAGE_MAX),
+            ];
+        };
+
+        $before = $read();
+        foreach ($before as $section => $page) {
+            self::assertNotEmpty($page['items'] ?? [], $section);
+        }
+
+        foreach ([951851, 951871] as $id) {
+            self::assertSame(1, $wpdb->update($wpdb->posts, ['post_author' => self::ANN_AUTHOR, 'post_modified_gmt' => '2026-04-05 06:07:08'], ['ID' => $id]), $wpdb->last_error);
+        }
+
+        self::assertSame($before, $read());
     }
 
     // ── helpers ────────────────────────────────────────────────────────

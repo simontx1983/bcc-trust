@@ -391,44 +391,29 @@ namespace BCC\Trust\Tests\Unit\SitemapEndpoint {
             self::assertSame('no-store', $resp->get_headers()['Cache-Control'] ?? null);
         }
 
-        public function testPagesCarryUpdatedAtAndMembersNone(): void
+        /**
+         * A public date belongs to a published text: members and pages carry
+         * their path and nothing else, even when a row brings a date along,
+         * and the pages read asks for none. The groups section is pinned on
+         * real rows (PublicSitemapIndexIntegrationTest).
+         */
+        public function testMembersAndPagesCarryOnlyTheirPath(): void
         {
             $this->wpdb->rows = [
                 (object) ['id' => '7', 'slug' => 'val-page', 'page_type' => 'validator', 'updated_gmt' => '2026-01-02 03:04:05'],
             ];
             self::assertSame(
-                [['path' => '/v/val-page', 'updated_at' => '2026-01-02T03:04:05Z']],
+                [['path' => '/v/val-page']],
                 self::call('/sitemap/pages')->get_data()['data']['items'] ?? null
             );
+            self::assertDoesNotMatchRegularExpression('/post_date|post_modified/', end($this->wpdb->queries));
 
             $this->wpdb->rows = [(object) ['id' => '5', 'updated_gmt' => '2026-01-02 03:04:05']];
             $GLOBALS['__bcc_sitemap_meta'] = [5 => ['bcc_handle' => 'good-one']];
             self::assertSame(
                 [['path' => '/u/good-one']],
-                self::call('/sitemap/members')->get_data()['data']['items'] ?? null,
-                'members carry no updated_at: no trustworthy profile-change time exists'
+                self::call('/sitemap/members')->get_data()['data']['items'] ?? null
             );
-        }
-
-        /** The groups timestamp is a second read; its failure fails the page. */
-        public function testTheGroupsTimestampReadIsBoundedAndFailsClosed(): void
-        {
-            self::call('/sitemap/groups');
-            self::assertSame([], array_values(array_filter(
-                $this->wpdb->queries,
-                static fn (string $q): bool => str_contains($q, 'WHERE p.ID IN (')
-            )), 'no groups scanned: no timestamp read');
-
-            $repo = new \BCC\Trust\Core\Repositories\PublicIndexRepository(new \BCC\Trust\Core\Repositories\UserInfoRepository());
-            self::assertNull($repo->updatedGmtFor(range(1, 1001)), 'more ids than a page: refused');
-            self::assertSame([], $repo->updatedGmtFor([0, -3]));
-
-            $this->wpdb->rows = [(object) ['id' => '4', 'updated_gmt' => '2026-01-02 03:04:05']];
-            self::assertSame([4 => '2026-01-02 03:04:05'], $repo->updatedGmtFor([4, 4]));
-            self::assertStringContainsString('WHERE p.ID IN (4) LIMIT 1', end($this->wpdb->queries));
-
-            $this->wpdb->fail = true;
-            self::assertNull($repo->updatedGmtFor([4]));
         }
 
         public function testASignedInAdminGetsExactlyTheAnonymousAnswer(): void

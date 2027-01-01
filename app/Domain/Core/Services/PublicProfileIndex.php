@@ -31,11 +31,11 @@
  * permalink composer), the composers every other link goes through, so an
  * entry is byte-for-byte the canonical the page itself declares.
  *
- * `updated_at` (F-678, for the sitemap's `<lastmod>`): ISO 8601 UTC, the
- * later of the post's GMT date and GMT modified time, on pages, groups and
- * announcements. Members carry none: no stored timestamp records a profile
- * change, so nothing trustworthy exists to send. An item whose timestamp
- * is unset carries no key rather than an invented date.
+ * `updated_at` (F-678, for the sitemap's `<lastmod>`) is on announcements
+ * only: ISO 8601 UTC, the later of the announcement's GMT date and GMT
+ * modified time. A public date belongs to a published text, so members,
+ * pages and groups carry none. An announcement whose timestamp is unset
+ * carries no key rather than an invented date.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -175,7 +175,7 @@ final class PublicProfileIndex
             if ($kind === null) {
                 continue;
             }
-            $items[] = self::item(CardUrlMap::frontendUrl($kind, $row['slug']), $row['updated_gmt']);
+            $items[] = ['path' => CardUrlMap::frontendUrl($kind, $row['slug'])];
         }
 
         return [
@@ -204,18 +204,13 @@ final class PublicProfileIndex
 
         $contexts = $rows === [] ? [] : $this->groups->forManyGroups(array_column($rows, 'id'));
 
-        $updated = $this->repository->updatedGmtFor(array_column($rows, 'id'));
-        if ($updated === null) {
-            return null;
-        }
-
         $items = [];
         foreach ($rows as $row) {
             $ctx = $contexts[$row['id']] ?? null;
             if ($ctx === null || $ctx->privacy !== PeepSoPrivacy::Open) {
                 continue;
             }
-            $items[] = self::item(CardUrlMap::groupUrl($ctx->type->value, $row['slug']), $updated[$row['id']] ?? '');
+            $items[] = ['path' => CardUrlMap::groupUrl($ctx->type->value, $row['slug'])];
         }
 
         return [
@@ -251,29 +246,18 @@ final class PublicProfileIndex
 
         $items = [];
         foreach ($rows as $row) {
-            $items[] = self::item(
-                AnnouncementViewService::permalinkFor($row['page_slug'], $row['id']),
-                $row['updated_gmt']
-            );
+            $item = ['path' => AnnouncementViewService::permalinkFor($row['page_slug'], $row['id'])];
+            $iso  = self::isoUtc($row['updated_gmt']);
+            if ($iso !== null) {
+                $item['updated_at'] = $iso;
+            }
+            $items[] = $item;
         }
 
         return [
             'items'      => $items,
             'next_after' => self::nextAfter(array_column($rows, 'id'), $limit),
         ];
-    }
-
-    /**
-     * One index item: the path, plus `updated_at` when the stored GMT
-     * timestamp is set.
-     *
-     * @return IndexItem
-     */
-    private static function item(string $path, string $updatedGmt): array
-    {
-        $iso = self::isoUtc($updatedGmt);
-
-        return $iso === null ? ['path' => $path] : ['path' => $path, 'updated_at' => $iso];
     }
 
     /**
