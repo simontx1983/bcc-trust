@@ -14,6 +14,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/PeepSoBlocksTableFixture.php';
+require_once __DIR__ . '/PeepSoUsersTableFixture.php';
 require_once __DIR__ . '/UserVerificationsTableFixture.php';
 
 /**
@@ -37,6 +38,7 @@ require_once __DIR__ . '/UserVerificationsTableFixture.php';
 final class GroupRosterCardsIntegrationTest extends TestCase
 {
     use PeepSoBlocksTableFixture;
+    use PeepSoUsersTableFixture;
     use UserVerificationsTableFixture;
 
     private const OWNER  = 956801;
@@ -90,6 +92,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
         bcc_trust_create_trust_attestations_table();
         $this->ensureMembersTable();
         $this->ensurePeepSoBlocksTable();
+        $this->ensurePeepSoUsersTable(); // the counts of vouches leave out givers PeepSo has banned
         $this->purge();
 
         $this->group(self::G_CLOSED, 1);
@@ -115,6 +118,7 @@ final class GroupRosterCardsIntegrationTest extends TestCase
         $this->purge();
         $this->removeUserVerifications(self::OWNER, self::MEMBER_BASE + 15);
         $this->removePeepSoBlocksTable();
+        $this->dropPeepSoUsersTable();
         if ($this->membersWasOurs) {
             global $wpdb;
             $wpdb->query("DROP TABLE IF EXISTS `{$wpdb->prefix}peepso_group_members`");

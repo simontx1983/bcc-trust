@@ -22,6 +22,8 @@ namespace BCC\Core\DB {
 }
 
 namespace {
+    defined('HOUR_IN_SECONDS') || define('HOUR_IN_SECONDS', 3600);
+
     $GLOBALS['wpdb'] = new class {
         public string $prefix = 'wp_';
         public string $posts = 'wp_posts';

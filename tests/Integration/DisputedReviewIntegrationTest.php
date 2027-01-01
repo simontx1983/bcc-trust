@@ -336,11 +336,15 @@ final class DisputedReviewIntegrationTest extends TestCase
         return ['read committed' => ['READ COMMITTED'], 'repeatable read' => ['REPEATABLE READ']];
     }
 
-    /** A dispute opened after the first look, while the vote rows were not locked yet, ends too. */
+    /**
+     * A dispute opened after the first look, while the vote rows were not
+     * locked yet, ends too. As production runs it, like the test below.
+     */
     public function testADisputeOpenedInTheLastMomentIsNotMissed(): void
     {
         $this->cast(-1);
         $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $svc  = $this->service(new class ($this->peer(), $this->disputeSql()) extends VoteRepository {
             public function __construct(private readonly \mysqli $peer, private readonly string $sql)
             {
