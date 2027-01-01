@@ -166,6 +166,9 @@ class PeepSoIntegration
      * And once more after the writes: a removal that finished in the middle
      * found a page that wasn't theirs yet and released nothing. A claim that
      * is gone by then frees the page here, through releaseClaimedPage().
+     *
+     * The claim's bonus is on the page before this runs. A page that ends up
+     * without an owner here doesn't keep it.
      */
     public function onPageClaimed(int $userId, int $pageId): void
     {
@@ -209,6 +212,7 @@ class PeepSoIntegration
                     self::ensurePageOwnerMembership($pageId, $userId);
                     if (self::claimStillStands($userId, $pageId) === false) {
                         $this->releaseClaimedPage($pageId, $userId);
+                        self::clearBonusWithoutOwner($pageId);
                     }
                 }
             }
@@ -216,7 +220,11 @@ class PeepSoIntegration
             return;
         }
 
-        if (self::claimStillStands($userId, $pageId) !== true) {
+        $stands = self::claimStillStands($userId, $pageId);
+        if ($stands === false) {
+            self::clearBonusWithoutOwner($pageId);
+        }
+        if ($stands !== true) {
             return;
         }
 
@@ -274,6 +282,7 @@ class PeepSoIntegration
         // writes above began.
         if (self::claimStillStands($userId, $pageId) === false) {
             $this->releaseClaimedPage($pageId, $userId);
+            self::clearBonusWithoutOwner($pageId);
             return;
         }
 
@@ -282,6 +291,26 @@ class PeepSoIntegration
         // the FIRST; a failed delete is retried through
         // `bcc_page_claim_followers_drain`, see onClaimFollowersDrain().
         self::endWatchesAgainstOwner($pageId, $userId);
+    }
+
+    /**
+     * The claim is definitely gone. A page that was not freed (banned owner,
+     * another claim, a failed step) still has its author, and the bonus. So
+     * does one whose author can't be read: WordPress answers '' then, not 0.
+     */
+    private static function clearBonusWithoutOwner(int $pageId): void
+    {
+        try {
+            clean_post_cache($pageId);
+            if ((string) get_post_field('post_author', $pageId) === '0') {
+                \BCC\Trust\Onchain\Services\BonusService::clearForUnownedPage($pageId);
+            }
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[bcc-trust] onPageClaimed: the bonus of a page without an owner was not cleared', [
+                'page_id' => $pageId,
+                'error'   => $e->getMessage(),
+            ]);
+        }
     }
 
     /**

@@ -322,6 +322,18 @@ namespace BCC\Trust\Core\Repositories {
     }
 }
 
+namespace BCC\Trust\Onchain\Services {
+    if (!class_exists(BonusService::class, false)) {
+        final class BonusService
+        {
+            public static function clearForUnownedPage(int $pageId): void
+            {
+                $GLOBALS['__bcc_drain']['bonus_cleared'][] = $pageId;
+            }
+        }
+    }
+}
+
 namespace {
     if (!function_exists('clean_post_cache')) {
         function clean_post_cache(int $postId): void
