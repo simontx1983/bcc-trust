@@ -95,6 +95,8 @@ namespace BCC\Trust\Onchain\Services {
         public const REFUSED_WRITE_FAILED         = 'write_failed';
         public const REFUSED_UNSUPPORTED_STANDARD = 'standard_not_supported_yet';
         public const REFUSED_UNAVAILABLE          = 'could_not_validate';
+        public const REFUSED_NO_CONTRACT          = 'no_contract_at_address';
+        public const REFUSED_NOT_DECLARED         = 'nft_not_declared';
 
         public function add(string $family, int $chainId, string $identifier, int $operatorId): array
         {
@@ -229,6 +231,7 @@ namespace {
     }
 
     function esc_url(string $url): string { return htmlspecialchars($url, ENT_QUOTES); }
+    function number_format_i18n(float $number, int $decimals = 0): string { return number_format($number, $decimals); }
     function esc_attr(string $value): string { return htmlspecialchars($value, ENT_QUOTES); }
     function wp_create_nonce(string $action): string { return 'nonce:' . $action; }
     function wp_nonce_field(string $action, string $name = '_wpnonce', bool $referer = true): void

@@ -24,6 +24,7 @@ if (!defined('ABSPATH')) {
 use BCC\Trust\Onchain\Factories\FetcherFactory;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\OnchainCircuitBreaker;
 use BCC\Trust\Onchain\Support\ValidatorIndexCleanRuns;
@@ -35,6 +36,9 @@ final class EnrichmentScheduler
 {
     /** @var int API call count at the start of this run (baseline for delta tracking). */
     private static int $apiBaseline = 0;
+
+    /** @var array<int, true>|null Solana rows that take nothing for now, read once per run */
+    private static ?array $heldSolanaRows = null;
 
     // ── Budget limits ───────────────────────────────────────────────────────
     // An unlinked row is read every 12 to 36 h, so a chain needs about 4.6
@@ -112,8 +116,9 @@ final class EnrichmentScheduler
             // ── Snapshot API counter baseline for this run ──────────────
             // Do NOT reset — the indexer may be concurrently incrementing.
             // Track budget as delta from this baseline instead.
-            self::$apiBaseline = self::getApiCount();
-            $runStartedAt      = microtime(true);
+            self::$apiBaseline    = self::getApiCount();
+            self::$heldSolanaRows = null;
+            $runStartedAt         = microtime(true);
 
             [$perRowChains, $listChains] = self::readableChains();
 
@@ -498,6 +503,14 @@ final class EnrichmentScheduler
         // gate at line 311 above already filtered out non-supporting drivers
         // (their enrich_validator returns []), so the previous
         // method_exists fallback to fetch_validator was dead code.
+        if ($chain->chain_type === 'solana') {
+            self::$heldSolanaRows ??= SolanaVoteRepository::blockedIds();
+            if (isset(self::$heldSolanaRows[(int) $row->id])) {
+                // Thrown, not skipped: it backs off instead of taking a place each run.
+                throw new \RuntimeException('Held until its vote account is settled: ' . $row->operator_address);
+            }
+        }
+
         $data = $fetcher->enrich_validator($row->operator_address, $row);
 
         if (empty($data)) {

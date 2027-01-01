@@ -81,6 +81,8 @@ namespace {
     if (!class_exists('BccSecretPageListWpdb', false)) {
         final class BccSecretPageListWpdb
         {
+            use \BCC\Trust\Tests\Support\WpdbFailedStatement;
+
             public string $prefix     = 'wp_';
             public string $usermeta = 'wp_usermeta';
             public string $posts      = 'wp_posts';

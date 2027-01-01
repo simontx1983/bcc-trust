@@ -362,7 +362,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // ── Self-delegation: skip if total_stake unchanged ──────────────
         $previousStake = $existingRow ? (float) ($existingRow->total_stake ?? 0) : 0.0;
         $previousSelf  = $existingRow ? ($existingRow->self_stake ?? null) : null;
-        // Treat 0 as "never fetched" — no bonded validator has 0 self-delegation.
+        // A stored 0 is asked again every time: the total can't show that own stake came back.
         $stakeChanged  = $previousSelf === null
             || (float) $previousSelf === 0.0
             || $total_stake === null
@@ -999,7 +999,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /**
      * Generic CosmWasm contract-state smart query.
      *
-     * Threads through {@see lcdGet} so it inherits ApiRetry + per-chain
+     * Threads through {@see lcdGetResult} so it inherits ApiRetry + per-chain
      * CircuitBreaker behaviour. Wire format mirrors
      * {@see \BCC\Trust\Core\Services\wallet\BlockchainQueryService::isCosmosNftHolder}
      * (different domain, can't call directly because it bypasses the
@@ -1029,10 +1029,17 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return null;
         }
 
-        $response = $contractRefusalIsAnswer
-            ? $this->lcdGetResultData($path, $deadlineAt)
-            : $this->lcdGet($path, [], null, $deadlineAt);
-        if (!is_array($response) || !isset($response['data']) || !is_array($response['data'])) {
+        $response = $this->lcdGetResult(
+            $path,
+            [],
+            false,
+            null,
+            $contractRefusalIsAnswer,
+            $deadlineAt,
+            null,
+            $contractAddress
+        )['data'];
+        if ($response === null || !isset($response['data']) || !is_array($response['data'])) {
             return null;
         }
         return $response['data'];
@@ -1125,12 +1132,17 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /**
      * Parse a CW-721 `tokens` smart-query `data` envelope into a list of
      * token_id strings. Null-in → null (preserve the failed-query signal);
-     * a successful envelope with an empty `tokens` list → `[]` (owns none).
+     * a successful envelope with an empty list → `[]` (owns none).
      *
-     * PR 7.14: an envelope with no `tokens` field, or one that is not a list
-     * of token-id strings, is null. A CW-721 `TokensResponse` always carries
-     * `tokens`; without it the answer is unreadable, and it used to parse as
-     * "owns none" and be cached for a day.
+     * The list is named `tokens` in the CW-721 standard. Some contracts
+     * answer the same question with a list named `ids` (seen on Injective); both
+     * names are read under the same rules.
+     *
+     * PR 7.14: an envelope with neither name, or with one that is not a list
+     * of non-empty token-id strings, is null: the answer is unreadable, never
+     * "owns none". The same goes for an envelope with both names whose lists
+     * differ, because nothing says which of the two is right. (An empty JSON
+     * object can't be told from an empty list once decoded; it reads as empty.)
      *
      * @param array<string, mixed>|null $data unwrapped `data` from the smart query
      * @return list<string>|null
@@ -1140,16 +1152,26 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         if ($data === null) {
             return null;
         }
-        if (!array_key_exists('tokens', $data) || !is_array($data['tokens']) || !array_is_list($data['tokens'])) {
-            return null;
-        }
-        $out = [];
-        foreach ($data['tokens'] as $t) {
-            if (!is_string($t) || $t === '') {
-                // Dropping it would undercount the owner.
+        $out = null;
+        foreach (['tokens', 'ids'] as $name) {
+            if (!array_key_exists($name, $data)) {
+                continue;
+            }
+            if (!is_array($data[$name]) || !array_is_list($data[$name])) {
                 return null;
             }
-            $out[] = $t;
+            $list = [];
+            foreach ($data[$name] as $t) {
+                if (!is_string($t) || $t === '') {
+                    // Dropping it would undercount the owner.
+                    return null;
+                }
+                $list[] = $t;
+            }
+            if ($out !== null && $out !== $list) {
+                return null;
+            }
+            $out = $list;
         }
         return $out;
     }
@@ -1195,7 +1217,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $query = self::cw721TokensQuery($owner, $startAfter, $limit);
 
         // wasmSmartQuery returns null on transport / non-200 / unparseable
-        // (it threads through lcdGet which inherits the per-chain
+        // (it threads through lcdGetResult which inherits the per-chain
         // CircuitBreaker — a breaker-open chain yields null here). Surface
         // that as a failed page so the page-walk can distinguish "couldn't
         // verify" from "verified empty," and do NOT cache it (caching a
@@ -2036,6 +2058,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * succeeded: it would answer the same question at the cost of an
      * extra round trip, and the budget is per-invocation.
      *
+     * Both are skipped when the first query is answered with "no such
+     * contract": there is nobody to ask.
+     *
      * No verdict is formed here - this returns raw evidence and the
      * classifier decides. Keeping the two apart is what lets the
      * decision rules be unit-tested with zero transport.
@@ -2073,6 +2098,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'kind'    => self::probeKind($numTokens['ok'], $numTokensOk, $numTokens['error_kind']),
             'excerpt' => $numTokens['message_excerpt'],
         ];
+        if ($numTokens['error_kind'] === \BCC\Trust\Onchain\Services\CosmwasmClassifier::KIND_NO_CONTRACT) {
+            return $outcomes;
+        }
 
         $info       = $this->wasmSmartQueryResult($contract, ['contract_info' => new \stdClass()]);
         $infoOk     = $info['ok'] && self::hasCollectionName($info['data']);
@@ -2240,19 +2268,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
-     * {@see lcdGet()} with contract refusals treated as answers (no retry,
-     * no breaker charge). Only {@see wasmSmartQuery()} opts in.
-     *
-     * @return array<string, mixed>|null
-     */
-    private function lcdGetResultData(string $path, ?int $deadlineAt = null): ?array
-    {
-        $result = $this->lcdGetResult($path, [], false, null, true, $deadlineAt);
-
-        return $result['ok'] ? $result['data'] : null;
-    }
-
-    /**
      * STRUCTURED LCD GET — the discrimination seam.
      *
      * WHY THIS EXISTS. {@see lcdGet()} folds every failure into `null`,
@@ -2278,6 +2293,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * STORED — an LCD can answer with megabytes, and evidence columns
      * are 255 chars.
      *
+     * `$contract` is the address a contract question goes to. With it, "no
+     * such contract" about exactly that address is an ANSWER: no retry and no
+     * breaker charge, whatever the question was. See
+     * {@see \BCC\Trust\Onchain\Services\CosmwasmClassifier::isNoContractAt()}.
+     *
+     * `$absentText` holds the chain's words for "there is none". A 404 that
+     * carries them is an answer: `ok` with no data and `http_code` 404. Any
+     * other 404 (an unknown route, a proxy's page) stays a failure.
+     *
      * @param array<string, string|int> $params
      * @return array{ok: bool, data: array<string, mixed>|null, http_code: int, error_kind: string, message_excerpt: string}
      */
@@ -2288,7 +2312,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         ?ProviderOutcomeReceipt $outcome = null,
         bool $contractRefusalIsAnswer = false,
         ?int $deadlineAt = null,
-        ?int $maxRetries = null
+        ?int $maxRetries = null,
+        string $contract = '',
+        ?string $absentText = null
     ): array {
         $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
         $chainId    = (int) ($this->chain->id ?? 0);
@@ -2349,17 +2375,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // contract listing that 500s really is a node problem, and must
         // keep its retries and its breaker protection — see the parameter
         // docs on {@see ApiRetry::request()}.
-        if ($smartQuery) {
+        if ($contract !== '') {
             $retryOptions['application_error'] = static fn(string $body, int $code): bool
-                => self::isSmartQueryApplicationError($body, $code);
-        } elseif ($contractRefusalIsAnswer) {
-            // Token-level reads driven by caller-supplied ids (the NFT-piece
-            // route): a contract refusing an unknown or invalid token_id is
-            // an answer, not a node fault. See CosmwasmClassifier::isContractRefusal.
-            $retryOptions['application_error'] = static fn(string $body, int $code): bool
-                => \BCC\Trust\Onchain\Services\CosmwasmClassifier::isContractRefusal(
-                    self::extractLcdErrorMessage($body)
-                );
+                => $classifier::isNoContractAt(self::extractLcdErrorMessage($body), $contract)
+                    || ($smartQuery && self::isSmartQueryApplicationError($body, $code))
+                    // Token-level reads driven by caller-supplied ids (the NFT-piece
+                    // route): a contract refusing an unknown or invalid token_id is
+                    // an answer, not a node fault. See CosmwasmClassifier::isContractRefusal.
+                    || ($contractRefusalIsAnswer
+                        && $classifier::isContractRefusal(self::extractLcdErrorMessage($body)));
         }
 
         $response = ApiRetry::get($url, [
@@ -2384,15 +2408,27 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $body = wp_remote_retrieve_body($response);
 
         if ($code !== 200) {
-            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . $path);
-
             $message = self::extractLcdErrorMessage($body);
+
+            if ($code === 404 && $absentText !== null && str_contains($message, $absentText)) {
+                return [
+                    'ok'              => true,
+                    'data'            => null,
+                    'http_code'       => 404,
+                    'error_kind'      => $classifier::KIND_NONE,
+                    'message_excerpt' => '',
+                ];
+            }
+
+            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . $path);
 
             return [
                 'ok'              => false,
                 'data'            => null,
                 'http_code'       => (int) $code,
-                'error_kind'      => $classifier::errorKindFromMessage($message, (int) $code),
+                'error_kind'      => $classifier::isNoContractAt($message, $contract)
+                    ? $classifier::KIND_NO_CONTRACT
+                    : $classifier::errorKindFromMessage($message, (int) $code),
                 'message_excerpt' => $classifier::sanitizeExcerpt($message),
             ];
         }
@@ -2505,11 +2541,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             ];
         }
 
-        // THE ONLY CALL SITE THAT OPTS IN. A 5xx here may be the contract
-        // refusing the query variant, which is decisive evidence rather
-        // than a node fault; every other LCD path keeps the strict
+        // THE ONLY CALL SITE THAT PASSES `$smartQuery`. A 5xx here may be the
+        // contract refusing the query variant, which is decisive evidence
+        // rather than a node fault; every other LCD path keeps the strict
         // treatment. See {@see isSmartQueryApplicationError()}.
-        $result = $this->lcdGetResult($path, [], true);
+        $result = $this->lcdGetResult($path, [], true, null, false, null, null, $contractAddress);
         if (!$result['ok']) {
             return $result;
         }
@@ -2965,6 +3001,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         return Bech32::encode($hrp, $data);
     }
 
+    /**
+     * How much of its own stake the validator holds. 0.0 only when the chain
+     * says so: an amount of 0, or "delegation not found" about exactly these two
+     * addresses. Null when it could not be read; the stored amount then stays.
+     */
     private function fetchSelfDelegation(string $valoper): ?float
     {
         // Derive the account address by decoding the valoper bech32 to raw bytes
@@ -2975,13 +3016,18 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return null;
         }
 
-        $delegation = $this->lcdGet("/cosmos/staking/v1beta1/validators/{$valoper}/delegations/{$self_addr}");
-
-        if ($delegation && isset($delegation['delegation_response']['balance']['amount'])) {
-            return $this->tokensToDisplay($delegation['delegation_response']['balance']['amount']);
+        $result = $this->lcdGetResult(
+            "/cosmos/staking/v1beta1/validators/{$valoper}/delegations/{$self_addr}",
+            absentText: "delegation with delegator {$self_addr} not found for validator {$valoper}"
+        );
+        if ($result['ok'] && $result['http_code'] === 404) {
+            return 0.0;
         }
 
-        return null;
+        // The chain writes an amount as a string of digits. Anything else can't be read.
+        $amount = $result['data']['delegation_response']['balance']['amount'] ?? null;
+
+        return is_string($amount) && ctype_digit($amount) ? $this->tokensToDisplay($amount) : null;
     }
 
     /**

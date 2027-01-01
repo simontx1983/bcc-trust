@@ -475,6 +475,8 @@ namespace BCC\Trust\Onchain\Services {
     if (!class_exists(ChainRefreshService::class, false)) {
         final class ChainRefreshService
         {
+            public const INDEX_VALIDATORS_LOCK = 'bcc_cron:index_validators';
+
             /** @var list<string> Steps executed, in order. */
             public static array $calls = [];
 

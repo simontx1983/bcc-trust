@@ -1493,6 +1493,7 @@ class NftDiscoveryPage
             <h2 id="bcc-nftd-review-title">Review collection</h2>
             <p><strong><?php echo esc_html($name !== '' ? $name : 'Collection name unavailable'); ?></strong><br>
                 <?php echo esc_html((string) ($row->chain_name ?? '')); ?><br>
+                Pieces: <?php echo esc_html(isset($row->total_supply) ? number_format_i18n((int) $row->total_supply) : 'not known'); ?><br>
                 <code><?php echo esc_html((string) ($row->contract_address ?? '')); ?></code></p>
             <?php if ($image !== null): ?>
                 <p><a href="<?php echo esc_url($image); ?>" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">View collection image</a></p>
