@@ -35,8 +35,8 @@ final class HallKindWiringTest extends TestCase
     {
         $body = GateOrder::body(GateOrder::code('app/Domain/Core/Services/HallsService.php'), 'hallRows');
 
-        self::assertStringContainsString('PeepSoGroupRepository::listHallsOrUnknown($chainId, $offset, $pageSize, $query, $hallKind)', $body);
-        self::assertStringContainsString('PeepSoGroupRepository::countHallsOrUnknown($chainId, $query, $hallKind)', $body);
+        self::assertStringContainsString('PeepSoGroupRepository::listHallsOrUnknown($chainId, $offset, $pageSize, $query, $hallKind, $includeSecret)', $body);
+        self::assertStringContainsString('PeepSoGroupRepository::countHallsOrUnknown($chainId, $query, $hallKind, $includeSecret)', $body);
     }
 
     /** GET /halls and the admin Halls list read their rows one way, so they filter and page alike. */
@@ -46,7 +46,7 @@ final class HallKindWiringTest extends TestCase
         $admin  = GateOrder::body(GateOrder::code('app/Domain/Core/Services/AdminHallsService.php'), 'list');
 
         self::assertStringContainsString('$this->hallRows($page, $pageSize, $chain, $query, $hallKind)', $public);
-        self::assertStringContainsString('->hallRows($page, $pageSize, $chain, $query, $kind)', $admin);
+        self::assertStringContainsString('->hallRows($page, $pageSize, $chain, $query, $kind, true)', $admin);
         foreach (['getHalls' => $public, 'list' => $admin] as $method => $body) {
             self::assertStringNotContainsString('PeepSoGroupRepository::listHalls', $body, "{$method}: one path to the Hall rows");
         }

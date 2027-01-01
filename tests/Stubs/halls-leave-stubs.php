@@ -8,7 +8,8 @@
  * (Throttle, get_current_user_id, get_user_meta, the REST doubles).
  *
  * Fixture ($GLOBALS['__bcc_lg'], shared with group-leave-guard-stubs.php):
- *   halls        list<int> ids that are Halls (findHallById)
+ *   halls        list<int> ids that are Halls this caller may see (findHallByIdOrUnknown)
+ *   lookup_failed findHallByIdOrUnknown did not run
  *   status       the caller's gm_user_status (null = no row)
  *   read_failed  getMembershipStatusOrFail returns false
  *   reads        how many membership reads ran
@@ -19,7 +20,7 @@
  * user_meta[user][key].
  *
  * ⚠ Subprocess-only. The repository double is declared BEFORE
- * group-leave-guard-stubs.php so it wins: it adds findHallById() and counts
+ * group-leave-guard-stubs.php so it wins: it adds the Hall look-up and counts
  * reads. `class_exists($x, false)`, so the guard never autoloads the real
  * class.
  */
@@ -30,8 +31,13 @@ namespace BCC\Core\Repositories {
     if (!\class_exists('BCC\Core\Repositories\PeepSoGroupRepository', false)) {
         final class PeepSoGroupRepository
         {
-            public static function findHallById(int $groupId): ?object
+            public static function findHallByIdOrUnknown(int $groupId, ?int $visibleTo = null): object|null|false
             {
+                $GLOBALS['__bcc_lg']['asked_for'][] = $visibleTo;
+                if (!empty($GLOBALS['__bcc_lg']['lookup_failed'])) {
+                    return false;
+                }
+
                 return \in_array($groupId, $GLOBALS['__bcc_lg']['halls'] ?? [], true)
                     ? (object) ['id' => $groupId, 'post_name' => 'hall-' . $groupId, 'post_title' => 'Hall', 'member_count' => 1]
                     : null;
