@@ -343,6 +343,19 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         self::assertSame('closed', $this->desk()->act($id, self::FIRST, 'close', ['outcome' => 'refused', 'reason' => 'It shows a house'])['result']['status']);
     }
 
+    public function testBringingBackLeavesAnOpenQuestionToTheOtherPerson(): void
+    {
+        $id = self::request();
+        $this->desk()->act($id, self::FIRST, 'undo', ['block' => $this->desk()->act($id, self::FIRST, 'block', [])['request']['blocks'][0]['block']]);
+        $blocks = $this->desk()->act($id, self::FIRST, 'block', [])['request']['blocks'];
+        $closed = array_values(array_filter($blocks, static fn (array $block): bool => $block['closed'] > 0))[0];
+        self::assertSame('waits_for_second', $this->desk()->act($id, self::FIRST, 'close', ['outcome' => 'removed', 'reason' => 'It is the one'])['result']['status']);
+
+        self::assertSame(PictureBlockService::RESTORED, $this->desk()->act($id, self::SECOND, 'undo', ['block' => $closed['block']])['result']['status']);
+
+        self::assertSame((string) self::FIRST, self::column('asked_by'), 'so it keeps ringing');
+    }
+
     public function testTwoRequestsForOnePictureShareItsBlock(): void
     {
         $first  = self::request();
@@ -695,6 +708,7 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         self::assertCount(2, $GLOBALS['__rr']['sent']);
         self::look($monday + 25 * 3600);
         self::assertCount(4, $GLOBALS['__rr']['sent'], 'rings on, and has no deadline');
+        self::assertStringNotContainsString('less than 24 hours', $GLOBALS['__rr']['sent'][2]['body']);
 
         $this->desk()->act($items[0]['id'], self::SECOND, 'take', []);
         self::assertSame('test', $this->desk()->page(false, 1)['items'][0]['outcome']);
