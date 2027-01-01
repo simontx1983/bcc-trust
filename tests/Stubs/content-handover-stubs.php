@@ -5,8 +5,8 @@ declare(strict_types=1);
 /**
  * WordPress around ContentHandoverGate, for ContentHandoverGateTest and its
  * integration twin: the hooks, and how the Users screen and wp_delete_user()
- * go on (as in WordPress 7.0: `delete_user` fires before the first read, and
- * anything but null moves the content). wp_die() and WP_CLI::error() end the
+ * go on (as in WordPress 7.0 to 7.2: `delete_user` fires before the first read,
+ * and anything but null moves the content). wp_die() and WP_CLI::error() end the
  * request; here they throw. Load only in a separate process.
  */
 
@@ -27,6 +27,8 @@ namespace {
         /** @var list<int> */
         public static array $admins = [];
         public static bool $mayDelete = true;
+        /** Since 7.1 the Users screen takes one choice per account, before that one for all. */
+        public static bool $choicePerAccount = true;
         /** @var list<string> what happened, in order */
         public static array $done = [];
 
@@ -57,10 +59,23 @@ namespace {
             if ($_REQUEST['action'] !== 'dodelete' || !self::$mayDelete) {
                 return;
             }
+            if (empty($_REQUEST['users']) || empty($_REQUEST['delete_option'])) {
+                return; // back to the list, or asks again
+            }
             foreach (array_map('intval', (array) $_REQUEST['users']) as $id) {
-                match ($_REQUEST['delete_option']) {
+                $choice = $_REQUEST['delete_option'];
+                $to     = $_REQUEST['reassign_user'] ?? '';
+                if (self::$choicePerAccount) {
+                    $choice = is_array($choice) ? ($choice[$id] ?? null) : null;
+                    $to     = is_array($to) ? ($to[$id] ?? '') : '';
+                    if ($choice === 'reassign' && empty($to)) {
+                        continue; // nobody chosen: this account stays
+                    }
+                }
+                match ($choice) {
                     'delete'   => self::deleteUser($id),
-                    'reassign' => self::deleteUser($id, $_REQUEST['reassign_user']),
+                    'reassign' => self::deleteUser($id, $to),
+                    default    => null,
                 };
             }
         }
