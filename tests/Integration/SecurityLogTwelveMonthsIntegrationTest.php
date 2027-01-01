@@ -210,9 +210,14 @@ final class SecurityLogTwelveMonthsIntegrationTest extends TestCase
     public function testBothStepsUseTheDateIndex(string $table): void
     {
         // With next to no rows a database reads the whole table, index or not.
+        // The young rows need an address: if only the old row had one, the
+        // address index would promise one row too, and either could win.
         $wpdb   = $GLOBALS['wpdb'];
-        $values = implode(',', array_fill(0, 1000, "(0, '" . self::ACTION . "', 'itest', UTC_TIMESTAMP())"));
-        self::assertSame(1000, $wpdb->query("INSERT INTO `{$table}` (user_id, action, target_type, created_at) VALUES {$values}"));
+        $values = implode(',', array_map(
+            static fn (int $i): string => sprintf("(0, '%s', 'itest', UNHEX('%08X'), UTC_TIMESTAMP())", self::ACTION, 0x0A000000 + $i),
+            range(1, 1000)
+        ));
+        self::assertSame(1000, $wpdb->query("INSERT INTO `{$table}` (user_id, action, target_type, ip_address, created_at) VALUES {$values}"));
         $this->row($table, 'INTERVAL 13 MONTH');
         $wpdb->query("ANALYZE TABLE `{$table}`");
 
