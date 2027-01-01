@@ -78,6 +78,29 @@ final class MemberBanRepository
     }
 
     /**
+     * Everybody who is banned right now, for a question about the whole site.
+     * Read CHUNK rows at a time until a read comes back short, so each query
+     * is bounded and nobody is cut off.
+     *
+     * @return list<int>
+     * @throws RepositoryException when it could not be read
+     */
+    public function allBanned(): array
+    {
+        $banned = [];
+        $last   = 0;
+        do {
+            $page = self::readIds("bcc_ban.usr_id > {$last} AND " . self::rule(), self::CHUNK);
+            foreach ($page as $id) {
+                $banned[] = $id;
+                $last     = max($last, $id);
+            }
+        } while (count($page) === self::CHUNK);
+
+        return $banned;
+    }
+
+    /**
      * Members PeepSo still calls banned although the end of the ban is reached.
      *
      * @return list<int>

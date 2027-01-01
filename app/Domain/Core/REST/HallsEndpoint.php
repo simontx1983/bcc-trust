@@ -28,6 +28,7 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\FeedUnavailable;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -238,6 +239,12 @@ final class HallsEndpoint
             $query,
             $kind
         );
+
+        // The list could not be read: a retryable 503 that no cache keeps,
+        // not an empty directory a shared cache would hold for 5 minutes.
+        if ($payload === null) {
+            return FeedUnavailable::response('Halls are temporarily unavailable. Please try again.');
+        }
 
         $response = ApiResponse::ok($payload);
 

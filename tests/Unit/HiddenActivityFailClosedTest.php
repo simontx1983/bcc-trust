@@ -118,6 +118,40 @@ final class HiddenActivityFailClosedTest extends TestCase
         self::assertFalse((new HiddenActivityRepository())->exists(555));
     }
 
+    // ── allHiddenIdsOrUnknown: the same list, without the older copy ─────
+
+    public function testUnknownIsSaidInsteadOfServingTheOlderList(): void
+    {
+        $repo = new HiddenActivityRepository();
+        self::assertSame([103, 102, 101], $repo->allHiddenIdsOrUnknown());
+        self::assertSame([103, 102, 101], $GLOBALS['__hidden_options'][HiddenActivityRepository::LAST_GOOD_OPTION]['ids'], 'a good read is remembered as before');
+
+        foreach (['failNext', 'failSilentNext'] as $failure) {
+            $this->bust();
+            $this->db()->{$failure} = 1;
+            self::assertNull($repo->allHiddenIdsOrUnknown(), $failure);
+        }
+        self::assertNotContains('moderation_hidden_ids:served_last_good', DegradationMetrics::$recorded);
+
+        self::assertSame([103, 102, 101], $repo->allHiddenIdsOrUnknown(), 'the failure was not cached');
+        $before = $this->db()->queries;
+        self::assertSame([103, 102, 101], $repo->allHiddenIdsOrUnknown());
+        self::assertSame($before, $this->db()->queries, 'one cache with getAllHiddenIds()');
+    }
+
+    /** Another request hid a post since this one read the list: a fresh read sees it, and the cached list is left as it is. */
+    public function testAFreshReadGoesPastTheCachedList(): void
+    {
+        $repo = new HiddenActivityRepository();
+        $repo->getAllHiddenIds();
+        $cache = $GLOBALS['__hidden_cache'];
+        $this->db()->hidden = [101, 102, 103, 104];
+
+        self::assertSame([103, 102, 101], $repo->allHiddenIdsOrUnknown(), 'the cached list');
+        self::assertSame([104, 103, 102, 101], $repo->allHiddenIdsOrUnknown(fresh: true));
+        self::assertSame($cache, $GLOBALS['__hidden_cache']);
+    }
+
     public function testServingLastGoodLogsItsAge(): void
     {
         $repo = new HiddenActivityRepository();

@@ -60,6 +60,20 @@ final class AdminHallOwnerTest extends TestCase
         self::assertSame(['state' => 'none', 'user' => null], self::hall()['owner']);
     }
 
+    /** ⭐ A Hall whose name could not be read is not "no such Hall". */
+    public function testNamesThatCannotBeReadAreUnavailable(): void
+    {
+        PeepSoGroupRepository::$groupsFail = true;
+        self::assertSame(
+            ['error' => 'bcc_unavailable', 'message' => "This Hall couldn't be read just now."],
+            (new AdminHallsService())->get(self::HALL)
+        );
+
+        PeepSoGroupRepository::$groupsFail = false;
+        PeepSoGroupRepository::$groups     = [];
+        self::assertSame('bcc_not_found', (new AdminHallsService())->get(self::HALL)['error'], 'read, and gone');
+    }
+
     /** ⭐ */
     public function testAFailedReadIsUnknownAndNeverNone(): void
     {
