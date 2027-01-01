@@ -1079,10 +1079,12 @@ final class HallProvisioningService {
      * privacy = 0 (OPEN) — a Hall is joinable by anyone.
      */
     private function createHallGroup(int $creatorId, string $title, string $description, ?string $slug): int {
+        // wp_slash(): PeepSo hands both to wp_insert_post() / wp_update_post(),
+        // which take one level of backslashes off.
         $data = [
             'owner_id'    => $creatorId,
-            'name'        => $title,
-            'description' => $description,
+            'name'        => wp_slash($title),
+            'description' => wp_slash($description),
             'meta' => [
                 'privacy'                     => 0, // PeepSoGroupPrivacy::PRIVACY_PUBLIC (OPEN)
                 'is_joinable'                 => true,

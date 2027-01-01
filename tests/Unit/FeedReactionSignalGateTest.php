@@ -18,8 +18,8 @@ use ReflectionMethod;
  * membership row, or a status outside READ_ALLOWED_STATUSES).
  *
  * Neutral is what an unreacted post shows: grammar counts 0, heat_stage 1,
- * stoke_count 0, no headline, no reactor faces. The viewer's OWN reaction and
- * stoke flag are kept. Members and non-group items are untouched.
+ * stoke_count 0, helpful_count 0, no headline, no reactor faces. The viewer's
+ * OWN reaction, stoke flag and helpful mark are kept. Members and non-group items are untouched.
  *
  * Reuses the comment-count gating harness (tests/Stubs/feed-comment-gating-stubs.php).
  */
@@ -67,6 +67,8 @@ final class FeedReactionSignalGateTest extends TestCase
                 'headline'        => 'Ana and 3 others reacted',
                 'recent_reactors' => [['handle' => 'ana', 'display_name' => 'Ana', 'avatar_url' => '']],
             ],
+            'helpful_count'     => 6,
+            'viewer_has_marked' => true,
         ];
         if ($groupId !== null) {
             $item['group'] = ['id' => $groupId];
@@ -81,11 +83,13 @@ final class FeedReactionSignalGateTest extends TestCase
         self::assertSame(['fire' => 0, 'solid' => 0], $out['reactions']['counts']);
         self::assertSame(1, $out['reactions']['heat_stage']);
         self::assertSame(0, $out['reactions']['stoke_count']);
+        self::assertSame(0, $out['helpful_count']);
         self::assertNull($out['social_proof']['headline']);
         self::assertArrayNotHasKey('recent_reactors', $out['social_proof']);
         // The viewer's OWN acts are theirs to see.
         self::assertSame('fire', $out['reactions']['viewer_reaction']);
         self::assertTrue($out['reactions']['viewer_has_stoked']);
+        self::assertTrue($out['viewer_has_marked']);
     }
 
     public function testAnAnonymousViewerIsGatedWithoutAMembershipQuery(): void
@@ -111,15 +115,16 @@ final class FeedReactionSignalGateTest extends TestCase
         self::assertSame([$item], self::gate([$item], self::VIEWER));
     }
 
-    public function testAKindWithNoStokeFieldsGainsNone(): void
+    public function testAnItemWithoutStokeOrHelpfulFieldsGainsNone(): void
     {
         $item = self::reactedGroupItem(503);
-        unset($item['reactions']['heat_stage'], $item['reactions']['stoke_count'], $item['reactions']['viewer_has_stoked']);
+        unset($item['helpful_count'], $item['viewer_has_marked'], $item['reactions']['heat_stage'], $item['reactions']['stoke_count'], $item['reactions']['viewer_has_stoked']);
 
         [$out] = self::gate([$item], self::VIEWER);
 
         self::assertArrayNotHasKey('heat_stage', $out['reactions']);
         self::assertArrayNotHasKey('stoke_count', $out['reactions']);
+        self::assertArrayNotHasKey('helpful_count', $out);
     }
 
     /** The reaction gate and the comment-count gate share one membership read per (viewer, group). */

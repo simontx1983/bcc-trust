@@ -18,7 +18,9 @@
  *   feed_item — peepso_activities.act_id (the canonical post identifier
  *               the FeedItem.external_id surfaces is module-specific;
  *               the act_id is what the moderator queue + threshold
- *               counter need)
+ *               counter need). A comment is reported this way too, by its
+ *               own act_id: hiding, undo and the reports counted against
+ *               an author all go by that number.
  *
  * Self-report rejection: the endpoint resolves the target post's
  * author and rejects when reporter == author. No "report your own
@@ -90,10 +92,12 @@ final class ContentReportService
      *        production it is built lazily from the plugin's own
      *        GroupsService + HiddenActivityRepository on the first feed_item
      *        report (no Plugin.php wiring change).
+     * @param CommentService|null $comments The same, for a report on a comment.
      */
     public function __construct(
         private readonly ContentReportRepository $repo,
-        private ?FeedItemReportVisibility $visibility = null
+        private ?FeedItemReportVisibility $visibility = null,
+        private ?CommentService $comments = null
     ) {
     }
 
@@ -198,7 +202,7 @@ final class ContentReportService
         if ($authorId > 0 && $authorId === $reporterUserId) {
             return [
                 'error'   => 'bcc_invalid_request',
-                'message' => "You can't report your own post.",
+                'message' => isset($resolved['comment']) ? "You can't report your own comment." : "You can't report your own post.",
             ];
         }
 
@@ -265,15 +269,28 @@ final class ContentReportService
      * found." envelope, so a refusal never confirms that a post exists.
      * (Before, any act_id was accepted — a missing one with author 0.)
      *
-     * @return array{author_id: int}|array{error: string, message: string}
+     * A comment is no feed item, so canSee() refuses it, and must: other
+     * routes rely on that. Its own rule is the thread's
+     * ({@see CommentService::reportableAuthorId()}).
+     *
+     * @return array{author_id: int, comment?: true}|array{error: string, message: string}
      */
     private function resolveFeedItemTarget(int $reporterUserId, int $actId): array
     {
         $row = $actId > 0 ? PeepSoActivityRepository::getById($actId) : null;
-        if ($row === null || !$this->visibility()->canSee($reporterUserId, $row)) {
-            return ['error' => 'bcc_not_found', 'message' => 'Not found.'];
+        if ($row !== null && $this->visibility()->canSee($reporterUserId, $row)) {
+            return ['author_id' => (int) ($row->act_user_id ?? 0)];
         }
-        return ['author_id' => (int) ($row->act_user_id ?? 0)];
+        $commentAuthor = $row !== null ? $this->comments()->reportableAuthorId($actId, $reporterUserId) : null;
+
+        return $commentAuthor !== null
+            ? ['author_id' => $commentAuthor, 'comment' => true]
+            : ['error' => 'bcc_not_found', 'message' => 'Not found.'];
+    }
+
+    private function comments(): CommentService
+    {
+        return $this->comments ??= \BCC\Trust\Core\Plugin::instance()->commentService();
     }
 
     private function visibility(): FeedItemReportVisibility

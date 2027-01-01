@@ -189,6 +189,17 @@ final class AdminHallEditTest extends TestCase
         self::assertSame('bcc_unavailable', (new AdminHallsService())->get(self::TOPIC)['error'] ?? null);
     }
 
+    /** WordPress takes one level of backslashes off whatever is saved. */
+    public function testANameAndADescriptionArriveAsTyped(): void
+    {
+        $this->boot();
+        $typed = ['name' => 'C:\new "Floor" \\\\ it\'s', 'description' => 'ends with \\'];
+
+        self::assertArrayNotHasKey('error', self::edit(self::TOPIC, $typed));
+
+        self::assertSame([[self::TOPIC, $typed]], \HallTestState::$updates);
+    }
+
     public function testValuesAreTrimmed(): void
     {
         $this->boot();

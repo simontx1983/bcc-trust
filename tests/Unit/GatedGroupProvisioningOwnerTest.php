@@ -128,6 +128,22 @@ final class GatedGroupProvisioningOwnerTest extends TestCase
         self::assertSame(0, $meta['acting_user_id'], 'the audit says the cron ran it');
     }
 
+    /**
+     * The name is the collection's own. The address keeps the shape every NFT
+     * community has, so it is passed along, not left to follow the name.
+     */
+    public function testTheNameIsTheCollectionsAndTheAddressKeepsItsShape(): void
+    {
+        $this->seed();
+
+        self::assertSame('created', $this->service->provisionOne(self::CID)['status']);
+
+        self::assertSame('Seeded Collection', \BccPeepSoSpy::$lastData['name']);
+        self::assertSame(sanitize_title('Holders: Seeded Collection'), \BccPeepSoSpy::$lastData['slug']);
+        self::assertSame('holders-seeded-collection', \BccPeepSoSpy::$lastData['slug']);
+        self::assertSame('On-chain verified holders of Seeded Collection. Auto-managed.', \BccPeepSoSpy::$lastData['description']);
+    }
+
     /** Another admin pressing "Provision now" must not take the community. */
     public function testADifferentAdminRunningItDoesNotBecomeTheOwner(): void
     {

@@ -79,7 +79,7 @@ if (!defined('ABSPATH')) {
  *   caution_review_pages: array<int, true>|null,
  *   validator_rows: array<int, list<ValidatorCardRow>>,
  *   validator_logos: array<int, string>,
- *   operator_profiles: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, logo_attachment_id: int|null}>,
+ *   operator_profiles: array<int, array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, youtube_url: string, links: string, logo_attachment_id: int|null}>,
  *   page_entities: array<int, array{entity_type: string, entity_id: int}>,
  *   page_operators: array<int, array{state: string, user_id: int|null}>,
  *   withheld_operators: array<int, true>,

@@ -28,6 +28,8 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -35,6 +37,8 @@ if (!defined('ABSPATH')) {
 
 class HelpfulMarkRepository
 {
+    use GuardsReadFailures;
+
     private string $table;
 
     public function __construct()
@@ -151,5 +155,55 @@ class HelpfulMarkRepository
             "SELECT COUNT(*) FROM {$this->table} WHERE act_id = %d",
             $actId
         ));
+    }
+
+    /**
+     * The mark pair for a page of posts or comments, in one grouped read that
+     * the unique key (act_id, user_id) answers on its own.
+     *
+     * @param list<int> $actIds bounded by the caller (one page, <= 50)
+     * @param int $viewerId 0 = signed out, who has marked nothing
+     * @return array<int, array{helpful_count: int, viewer_has_marked: bool}>|null
+     *     an entry for every id asked about; null when the read failed, so
+     *     that no caller shows "0" for a number nobody knows
+     */
+    public function statesByActIds(array $actIds, int $viewerId): ?array
+    {
+        $states = [];
+        foreach ($actIds as $actId) {
+            if ($actId > 0) {
+                $states[$actId] = ['helpful_count' => 0, 'viewer_has_marked' => false];
+            }
+        }
+        if ($states === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $ids = array_keys($states);
+        $ph  = implode(',', array_fill(0, count($ids), '%d'));
+
+        try {
+            /** @var list<object{act_id: string, total: string, mine: string}> $rows */
+            $rows = self::runRead((string) $wpdb->prepare(
+                "SELECT act_id, COUNT(*) AS total, MAX(user_id = %d) AS mine
+                   FROM {$this->table}
+                  WHERE act_id IN ({$ph})
+                  GROUP BY act_id
+                  LIMIT %d",
+                ...array_merge([max(0, $viewerId)], $ids, [count($ids)])
+            ), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
+
+        foreach ($rows as $row) {
+            $states[(int) $row->act_id] = [
+                'helpful_count'     => (int) $row->total,
+                'viewer_has_marked' => $viewerId > 0 && (int) $row->mine === 1,
+            ];
+        }
+
+        return $states;
     }
 }

@@ -2299,7 +2299,7 @@ final class NotificationDispatcher
     }
 
     /**
-     * F-73 — the author's post was hidden AUTOMATICALLY (credible-report
+     * F-73 — the author's post or comment was hidden AUTOMATICALLY (credible-report
      * threshold). Subscriber for `bcc_content_auto_hidden`
      * ($actId, $count, $threshold, $reportId); only the act id is used.
      *
@@ -2321,7 +2321,9 @@ final class NotificationDispatcher
             $this->dispatch(
                 $authorId,
                 $authorId,
-                self::CONTENT_AUTO_HIDDEN_MESSAGE,
+                $this->commentRepository->getCommentMeta($actId) !== null
+                    ? self::COMMENT_AUTO_HIDDEN_MESSAGE
+                    : self::CONTENT_AUTO_HIDDEN_MESSAGE,
                 NotificationType::CONTENT_AUTO_HIDDEN,
                 $actId,
                 $actId
@@ -2395,9 +2397,38 @@ final class NotificationDispatcher
             : str_replace(' "%s"', '', $template);
     }
 
+    /**
+     * Something was reported: one bell for each of these administrators. Who
+     * they are, and whether a bell is owed, is ContentReportBellService's.
+     *
+     * Self-notifications, so no other administrator's block or picture is in
+     * the way. One bell that fails doesn't cost the next.
+     *
+     * @param list<int> $adminIds
+     */
+    public function onContentReportFiled(string $message, int $externalId, int $actId, array $adminIds): void
+    {
+        foreach ($adminIds as $adminId) {
+            try {
+                $this->dispatch($adminId, $adminId, $message, NotificationType::CONTENT_REPORT_FILED, $externalId, $actId);
+            } catch (\Throwable $e) {
+                Logger::warning('[NotificationDispatcher] report bell failed', [
+                    'admin_id'    => $adminId,
+                    'external_id' => $externalId,
+                    'error'       => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
     /** The approved F-73 author notice — exact text (product sign-off 2026-11-10). */
     public const CONTENT_AUTO_HIDDEN_MESSAGE =
         'One of your posts was hidden automatically after several members reported it. '
+        . 'A moderator will review it, and if it breaks no rule it will be restored.';
+
+    /** The same notice about a comment. */
+    public const COMMENT_AUTO_HIDDEN_MESSAGE =
+        'One of your comments was hidden automatically after several members reported it. '
         . 'A moderator will review it, and if it breaks no rule it will be restored.';
 
     // ──────────────────────────────────────────────────────────────────

@@ -12,7 +12,7 @@
  *   - currently_hidden flag (whether the act_id has a bcc_hidden_activities row)
  *
  * Hydration is bulk per page — N reports → 2 batched lookups (users +
- * activities) + 1 hidden-set check. Linear in page size, not in
+ * activities) + 1 read of which are comments + 1 hidden-set check. Linear in page size, not in
  * (page × hops).
  *
  * Admin-only contract: the endpoint enforces capability; this service
@@ -30,6 +30,7 @@ use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Trust\Core\Announcements\AnnouncementModerationPolicy;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\REST\Auth\AuthSupport;
+use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\ContentReportRepository;
 use BCC\Trust\Core\Repositories\GifRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
@@ -39,6 +40,7 @@ use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -101,7 +103,8 @@ final class ModerationQueueService
         private readonly HiddenActivityRepository $hiddenRepo,
         private readonly PostShortcodeRepository $shortcodeRepo,
         private readonly GifRepository $gifRepo,
-        ?AnnouncementModerationService $announcements = null
+        ?AnnouncementModerationService $announcements = null,
+        private readonly CommentRepository $comments = new CommentRepository()
     ) {
         $this->announcements = $announcements
             ?? new AnnouncementModerationService($hiddenRepo, new PeepSoActivityWriter());
@@ -121,7 +124,7 @@ final class ModerationQueueService
      *
      *   - reason           string|null  one of the report reason codes
      *   - reporter_handle  string|null  partial bcc_handle (LIKE)
-     *   - post_kind        string|null  one of status|blog|review|photo|gif
+     *   - post_kind        string|null  one of status|blog|review|photo|gif|comment
      *   - since            string|null  ISO 8601 datetime
      *   - until            string|null  ISO 8601 datetime
      *
@@ -149,6 +152,7 @@ final class ModerationQueueService
      *     total_pages: int
      *   }
      * }
+     * @throws RepositoryReadFailure when it can't be read which targets are comments
      */
     public function getQueue(?int $status, int $page, int $perPage, array $filters = []): array
     {
@@ -1282,10 +1286,16 @@ final class ModerationQueueService
         }
 
         $activities = self::lookupActivitiesBulk(array_keys($actIds));
+        $comments   = $this->comments->commentsAmong(array_keys($activities));
 
         // Target-author handles ride the same bulk user lookup as the
         // reporters — needed to compose the post permalink below.
         $userIds = $reporterIds;
+        foreach ($comments as $comment) {
+            if ($comment['parent_author_id'] > 0) {
+                $userIds[$comment['parent_author_id']] = true;
+            }
+        }
         foreach ($activities as $activity) {
             $authorId = isset($activity->act_user_id) ? (int) $activity->act_user_id : 0;
             if ($authorId > 0) {
@@ -1299,9 +1309,17 @@ final class ModerationQueueService
         // author handle → CardUrlMap::postUrl, the single LOCKED
         // permalink composer. Rows whose code or handle can't resolve
         // keep an empty post_url — degraded beats broken.
-        $codesByAct = $activities === []
+        // ⚠ A comment has no page of its own and must not get a code: its row
+        // links to the post it is under.
+        $linkedActIds = array_diff(array_keys($activities), array_keys($comments));
+        foreach ($comments as $comment) {
+            if ($comment['parent_act_id'] > 0) {
+                $linkedActIds[] = $comment['parent_act_id'];
+            }
+        }
+        $codesByAct = $linkedActIds === []
             ? []
-            : $this->shortcodeRepo->ensureForActIds(array_keys($activities));
+            : $this->shortcodeRepo->ensureForActIds(array_values(array_unique($linkedActIds)));
 
         // GIF discrimination: status and GIF posts share act_module_id=1;
         // a `peepso_giphy` post-meta marks the GIF ones (same layer-2
@@ -1351,9 +1369,11 @@ final class ModerationQueueService
             }
 
             $activity     = $activities[$actId] ?? null;
+            $comment      = $comments[$actId] ?? null;
             $authorId     = $activity !== null && isset($activity->act_user_id) ? (int) $activity->act_user_id : 0;
-            $authorHandle = $users[$authorId]['handle'] ?? '';
-            $shortCode    = $codesByAct[$actId] ?? null;
+            // Whose post the link opens: for a comment, the post it is under.
+            $authorHandle = $users[$comment['parent_author_id'] ?? $authorId]['handle'] ?? '';
+            $shortCode    = $codesByAct[$comment['parent_act_id'] ?? $actId] ?? null;
 
             $items[] = [
                 'id'              => (int) $row->id,
@@ -1363,7 +1383,7 @@ final class ModerationQueueService
                 'comment'         => is_string($row->comment) ? $row->comment : '',
                 'created_at'      => self::toIso8601((string) $row->created_at),
                 'reporter'        => $users[$reporterId] ?? self::fallbackUser($reporterId),
-                'target'          => self::shapeTarget($row, $activity, $authorHandle, $shortCode, $gifByPostId, $shownByPostId),
+                'target'          => self::shapeTarget($row, $activity, $authorHandle, $shortCode, $gifByPostId, $shownByPostId, $comment),
                 'currently_hidden'=> isset($hiddenSet[$actId]),
             ];
         }
@@ -1465,7 +1485,10 @@ final class ModerationQueueService
      * } $report
      * @param array<int, string> $gifByPostId peepso_giphy map (post_id → url)
      * @param array<int, array{text: string, mentions: list<array<string, mixed>>}> $shownByPostId
-     *        the status and GIF posts' texts ({@see MentionOverlayService::forTexts()})
+     *        the status and GIF posts' texts, and the comments' ({@see MentionOverlayService::forTexts()})
+     * @param array{parent_act_id: int, parent_author_id: int, media: array<string, mixed>|null}|null $comment
+     *        set when the target is a comment ({@see CommentRepository::commentsAmong()});
+     *        $authorHandle and $shortCode are then those of the post it is under
      * @return array<string, mixed>
      */
     private static function shapeTarget(
@@ -1474,12 +1497,14 @@ final class ModerationQueueService
         string $authorHandle = '',
         ?string $shortCode = null,
         array $gifByPostId = [],
-        array $shownByPostId = []
+        array $shownByPostId = [],
+        ?array $comment = null
     ): array {
         $base = [
             'target_kind' => (string) $report->target_kind,
             'target_id'   => (int) $report->target_id,
             'preview'     => '',
+            'media'       => null,
             'post_kind'   => null,
             'post_url'    => '',
             'author_id'   => null,
@@ -1507,6 +1532,11 @@ final class ModerationQueueService
         }
         $postId   = isset($activity->act_external_id) ? (int) $activity->act_external_id : 0;
 
+        if ($comment !== null) {
+            $feedKind      = 'comment'; // it carries the module of a status post
+            $base['media'] = $comment['media'] !== null ? CommentService::shapeMedia($comment['media']) : null;
+        }
+
         // Layer-2 GIF promotion — status and GIF share module 1; the
         // peepso_giphy post-meta discriminates (same override as
         // FeedHydrationPipeline).
@@ -1530,7 +1560,7 @@ final class ModerationQueueService
         // source — status, blog, and gif (a status post whose text may
         // legitimately be empty). Other kinds get an empty preview —
         // admin can click through via post_url to view in full.
-        if (in_array($feedKind, ['status', 'blog_excerpt', 'gif', 'review_reply'], true) && $postId > 0) {
+        if (in_array($feedKind, ['status', 'blog_excerpt', 'gif', 'review_reply', 'comment'], true) && $postId > 0) {
             $post = get_post($postId);
             if ($post instanceof \WP_Post) {
                 $excerpt = (string) $post->post_excerpt;
@@ -1540,7 +1570,9 @@ final class ModerationQueueService
                     $content = PlainTextFields::textFromStored($content);
                 }
                 $text = $shownByPostId[$postId]['text'] ?? ($excerpt !== '' ? $excerpt : $content);
-                $base['preview'] = $excerpt !== '' ? $text : self::truncate($text, 240);
+                $base['preview'] = $feedKind === 'comment'
+                    ? self::truncate(CommentRepository::withoutPlaceholder($text), 240)
+                    : ($excerpt !== '' ? $text : self::truncate($text, 240));
             }
         }
 
@@ -1561,6 +1593,7 @@ final class ModerationQueueService
             'target_kind' => 'announcement',
             'target_id'   => $announcementId,
             'preview'     => '',
+            'media'       => null,
             'post_kind'   => null,
             'post_url'    => '',
             'author_id'   => null,

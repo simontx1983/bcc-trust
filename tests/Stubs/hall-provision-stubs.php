@@ -117,6 +117,10 @@ namespace {
                     if (\HallTestState::$createThrows) {
                         throw new \RuntimeException('PeepSo exploded');
                     }
+                    // Kept as WordPress stores it: one level of backslashes off.
+                    foreach (['name', 'description'] as $text) {
+                        $data[$text] = stripslashes((string) $data[$text]);
+                    }
                     \HallTestState::$created[] = $data;
                     if (\HallTestState::$createReturnsZero) {
                         $this->id = 0;
@@ -140,13 +144,13 @@ namespace {
                 $this->id = (int) $id;
             }
 
-            /** Admin Halls: a name/description edit. */
+            /** Admin Halls: a name/description edit, kept as WordPress stores it: one level of backslashes off. */
             public function update(array $data): void
             {
                 if (\HallTestState::$updateThrows) {
                     throw new \RuntimeException('PeepSo update exploded');
                 }
-                \HallTestState::$updates[] = [$this->id, $data];
+                \HallTestState::$updates[] = [$this->id, array_map('stripslashes', $data)];
             }
 
             public function get(string $key): int
@@ -872,6 +876,13 @@ namespace BCC\Trust\Onchain\Services {
         }
     }
 
+    if (!function_exists('BCC\\Trust\\Onchain\\Services\\wp_slash')) {
+        function wp_slash(string $value): string
+        {
+            return addslashes($value);
+        }
+    }
+
     if (!function_exists('BCC\\Trust\\Onchain\\Services\\clean_post_cache')) {
         function clean_post_cache($post): void
         {
@@ -893,6 +904,13 @@ namespace BCC\Trust\Onchain\Services {
 // Admin Halls (AdminHallsService, in BCC\Trust\Core\Services): the one WP
 // call its edit makes. Namespace-scoped, as the provisioning fakes above are.
 namespace BCC\Trust\Core\Services {
+    if (!function_exists('BCC\Trust\Core\Services\wp_slash')) {
+        /** @param array<string, string> $value */
+        function wp_slash(array $value): array
+        {
+            return array_map('addslashes', $value);
+        }
+    }
     if (!function_exists('BCC\Trust\Core\Services\clean_post_cache')) {
         function clean_post_cache($post): void
         {

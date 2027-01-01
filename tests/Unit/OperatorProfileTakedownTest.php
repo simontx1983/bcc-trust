@@ -39,6 +39,8 @@ final class OperatorProfileTakedownTest extends TestCase
             'x_url'              => '',
             'discord_url'        => '',
             'telegram_url'       => '',
+            'youtube_url'        => '',
+            'links'              => '',
             'logo_attachment_id' => 4242,
             'hidden_at'          => $hiddenAt,
             'updated_at'         => '2026-12-01 00:00:00',
@@ -229,6 +231,25 @@ final class OperatorProfileTakedownTest extends TestCase
         self::assertStringContainsString('https://bcc.test/logo-4242.png', $html);
     }
 
+    /** The names of the two new boxes were approved with the feature; a link is text here, not a way out. */
+    public function testOwnLinksAreShownAsPlainText(): void
+    {
+        $links = static fn (string $label): string => (string) json_encode([['label' => $label, 'url' => 'https://op.example/?a=1&b=2']]);
+        $html  = $this->panel(
+            ['links' => $links('<i>Docs</i>'), 'youtube_url' => 'https://youtu.be/abc'] + self::profile(),
+            [5 => ['links' => $links('Page only')], 6 => ['links' => '']]
+        );
+
+        self::assertStringContainsString('Own links', $html);
+        self::assertStringContainsString('YouTube', $html);
+        self::assertStringContainsString('https://youtu.be/abc', $html);
+        self::assertStringContainsString('&lt;i&gt;Docs&lt;/i&gt;: https://op.example/?a=1&amp;b=2', $html);
+        self::assertStringContainsString('Own links on page 5', $html);
+        self::assertStringContainsString('Page only: https://op.example/', $html);
+        self::assertStringNotContainsString('href="https://op.example', $html);
+        self::assertStringNotContainsString('[{', $html, 'never the stored text itself');
+    }
+
     public function testTheButtonMatchesTheState(): void
     {
         $showing = $this->panel(self::profile());
@@ -244,6 +265,26 @@ final class OperatorProfileTakedownTest extends TestCase
         self::assertStringContainsString('&lt;script&gt;', $hidden, 'the current text stays visible to staff while hidden');
 
         self::assertStringContainsString('while this account is suspended', $this->panel(self::profile(), [], true));
+    }
+
+    public function testStaffAreToldWhenTheProfileCannotBeRead(): void
+    {
+        require_once dirname(__DIR__, 2) . '/includes/admin/moderation-user.php';
+        $draw = static function (): string {
+            ob_start();
+            bcc_trust_render_operator_profile_of(7, false);
+
+            return (string) ob_get_clean();
+        };
+        \TakedownWorld::$claims    = [(object) ['page_id' => 5], (object) ['page_id' => null]];
+        \TakedownWorld::$profile   = self::profile();
+        \TakedownWorld::$overrides = [5 => ['bio' => 'Page text']];
+        self::assertStringContainsString('Page text', $draw());
+
+        foreach (['profile', 'overrides'] as $read) {
+            \TakedownWorld::$unreadable = $read;
+            self::assertStringContainsString('The operator profile could not be read.', $draw());
+        }
     }
 
     public function testAMemberWithNoOperatorProfileGetsNoPanel(): void

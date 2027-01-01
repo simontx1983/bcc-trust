@@ -217,20 +217,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
         </div>
 
         <?php
-        $bcc_operator_profiles = new \BCC\Trust\Onchain\Repositories\OperatorProfileRepository();
-        $bcc_operator_profile  = $bcc_operator_profiles->findProfileForUser( (int) $user_id );
-        $bcc_operator_pages    = [];
-        foreach ( \BCC\Trust\Onchain\Repositories\ClaimRepository::listVerifiedValidatorPagesForUser( (int) $user_id, 100 ) as $bcc_claim ) {
-            if ( (int) ( $bcc_claim->page_id ?? 0 ) > 0 ) {
-                $bcc_operator_pages[] = (int) $bcc_claim->page_id;
-            }
-        }
-        bcc_trust_render_operator_profile_panel(
-            (int) $user_id,
-            $bcc_operator_profile,
-            $bcc_operator_profiles->findOverridesForUser( (int) $user_id, $bcc_operator_pages ),
-            (bool) $user_info->is_suspended
-        );
+        bcc_trust_render_operator_profile_of( (int) $user_id, (bool) $user_info->is_suspended );
         ?>
 
         <!-- ══ MANUAL TRUST SCORE OVERRIDE (NEW) ═══════════ -->
@@ -588,6 +575,28 @@ function bcc_trust_render_lift_ban( int $user_id, ?array $ban, bool $suspended )
 // ──────────────────────────────────────────────────────────────
 
 /**
+ * Reads a member's saved operator profile and draws its panel. What can't be
+ * read is said, never left out: staff would take it for "nothing saved".
+ */
+function bcc_trust_render_operator_profile_of( int $user_id, bool $suspended ): void {
+    $repository = new \BCC\Trust\Onchain\Repositories\OperatorProfileRepository();
+    $page_ids   = [];
+    foreach ( \BCC\Trust\Onchain\Repositories\ClaimRepository::listVerifiedValidatorPagesForUser( $user_id, 100 ) as $claim ) {
+        if ( (int) ( $claim->page_id ?? 0 ) > 0 ) {
+            $page_ids[] = (int) $claim->page_id;
+        }
+    }
+    try {
+        $profile   = $repository->findProfileForUser( $user_id );
+        $overrides = $repository->findOverridesForUser( $user_id, $page_ids );
+    } catch ( \BCC\Trust\Onchain\Repositories\RepositoryReadFailure ) {
+        echo '<div class="bcc-panel"><h2>Operator Profile</h2><p><strong>The operator profile could not be read.</strong></p></div>';
+        return;
+    }
+    bcc_trust_render_operator_profile_panel( $user_id, $profile, $overrides, $suspended );
+}
+
+/**
  * What the operator has saved now, hidden or not, with the take-down button.
  * Nothing is shown for a member who has saved no operator profile.
  *
@@ -606,7 +615,20 @@ function bcc_trust_render_operator_profile_panel( int $user_id, ?array $profile,
         'x_url'        => 'X',
         'discord_url'  => 'Discord',
         'telegram_url' => 'Telegram',
+        'youtube_url'  => 'YouTube',
+        'links'        => 'Own links',
     ];
+    // The operator's own links: one line each, the name and where it leads.
+    $shown = static function ( string $field, string $value ): string {
+        if ( $field !== 'links' ) {
+            return $value;
+        }
+        $lines = [];
+        foreach ( \BCC\Trust\Onchain\Support\OperatorLinkRules::fromStored( $value ) as $link ) {
+            $lines[] = $link['label'] . ': ' . $link['url'];
+        }
+        return implode( "\n", $lines );
+    };
     $hidden_at = (string) ( $profile['hidden_at'] ?? '' );
     $logo_id   = (int) ( $profile['logo_attachment_id'] ?? 0 );
     $logo_url  = $logo_id > 0 ? (string) wp_get_attachment_image_url( $logo_id, 'thumbnail' ) : '';
@@ -628,7 +650,7 @@ function bcc_trust_render_operator_profile_panel( int $user_id, ?array $profile,
             <?php foreach ( $labels as $field => $label ): ?>
                 <tr>
                     <th><?php echo esc_html( $label ); ?></th>
-                    <td style="white-space:pre-wrap;"><?php echo esc_html( (string) ( $profile[ $field ] ?? '' ) ); ?></td>
+                    <td style="white-space:pre-wrap;"><?php echo esc_html( $shown( $field, (string) ( $profile[ $field ] ?? '' ) ) ); ?></td>
                 </tr>
             <?php endforeach; ?>
             <tr>
@@ -640,7 +662,7 @@ function bcc_trust_render_operator_profile_panel( int $user_id, ?array $profile,
                     <?php if ( isset( $override[ $field ] ) ): ?>
                         <tr>
                             <th><?php echo esc_html( $label . ' on page ' . (int) $page_id ); ?></th>
-                            <td style="white-space:pre-wrap;"><?php echo esc_html( (string) $override[ $field ] ); ?></td>
+                            <td style="white-space:pre-wrap;"><?php echo esc_html( $shown( $field, (string) $override[ $field ] ) ); ?></td>
                         </tr>
                     <?php endif; ?>
                 <?php endforeach; ?>

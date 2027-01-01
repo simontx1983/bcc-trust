@@ -35,6 +35,7 @@ final class BioLengthInCharactersTest extends TestCase
                     throw new \RuntimeException('stop after the write: the view-model is out of scope');
                 }
                 function sanitize_textarea_field(string $s): string { return trim($s); }
+                function wp_slash(array $value): array { return array_map(static fn ($v) => is_string($v) ? addslashes($v) : $v, $value); }
                 PHP);
         }
         require_once __DIR__ . '/../Stubs/handle-rename-identity-stubs.php';

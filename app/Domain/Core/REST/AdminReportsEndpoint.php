@@ -23,6 +23,7 @@ namespace BCC\Trust\Core\REST;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\ModerationQueueService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -88,7 +89,7 @@ final class AdminReportsEndpoint
                     'post_kind' => [
                         'required'          => false,
                         'type'              => 'string',
-                        'enum'              => ['status', 'blog', 'review', 'photo', 'gif', 'review_reply'],
+                        'enum'              => ['status', 'blog', 'review', 'photo', 'gif', 'review_reply', 'comment'],
                         'sanitize_callback' => 'sanitize_key',
                     ],
                     'since' => [
@@ -190,7 +191,11 @@ final class AdminReportsEndpoint
             'until'           => self::optionalString($request->get_param('until')),
         ];
 
-        $payload = Plugin::instance()->moderationQueueService()->getQueue($statusInt, $page, $perPage, $filters);
+        try {
+            $payload = Plugin::instance()->moderationQueueService()->getQueue($statusInt, $page, $perPage, $filters);
+        } catch (RepositoryReadFailure) {
+            return ApiResponse::error('bcc_unavailable', 'The requested information could not be read. Try again.', 503);
+        }
 
         $resp = ApiResponse::ok($payload);
         $resp->header('Cache-Control', 'no-store');

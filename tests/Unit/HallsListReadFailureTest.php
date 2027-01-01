@@ -168,9 +168,22 @@ final class HallsListReadFailureTest extends TestCase
             $this->service->hallRows(3, 10, 'cosmos', 'atom', 'chain')
         );
         self::assertSame(
-            [['list', [7, 20, 10, 'atom', 'chain']], ['count', [7, 'atom', 'chain']]],
+            [['list', [7, 20, 10, 'atom', 'chain', false]], ['count', [7, 'atom', 'chain', false]]],
             PeepSoGroupRepository::$calls
         );
+    }
+
+    /** Secret Halls are asked for by the administrators' list, and by no other. */
+    public function testOnlyTheAdminListAsksForSecretHalls(): void
+    {
+        $asked = static fn (): array => array_map(static fn (array $call): mixed => end($call[1]), PeepSoGroupRepository::$calls);
+
+        (new HallsEndpoint())->handle(new \WP_REST_Request(['page' => 1, 'page_size' => 10]));
+        self::assertSame([false, false], $asked());
+
+        PeepSoGroupRepository::$calls = [];
+        (new AdminHallsService())->list(1, 20, null, null, '');
+        self::assertSame([true, true], $asked());
     }
 
     public function testAFailedFirstReadAsksNothingMore(): void

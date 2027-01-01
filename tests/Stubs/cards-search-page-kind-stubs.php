@@ -20,15 +20,21 @@
  *     empty. The slugs are the real ones, typo included;
  *   - `kind` (validator | project | creator) keeps the pages whose stored
  *     type, with none meaning builder, is that kind's type. Anything else
- *     is a 400.
+ *     is a 400;
+ *   - `group=name` puts the pages that share a name (capitals aside) in one
+ *     entry; a name with one page keeps its row.
  *
  * Fixture ($GLOBALS['__bcc_cspk']):
  *   pages  array<int, array{name: string, type: string, category: ?string}>
  *          every page that matches the query, in bcc-search's ranked order:
  *          `type` is its stored `_bcc_page_type`, `category` the PeepSo
- *          category slug bcc-search reports as `category_slug`
+ *          category slug bcc-search reports as `category_slug`, and the
+ *          optional `chain` its `chain_name` (absent: an older bcc-search)
+ *   found  array<string, int>, optional  lower-case name => pages bcc-search
+ *          found, when that is more than it sends (the count is then a minimum)
  *   claimed list<int> (optional) pages whose stored row carries the claim mark
  *   gone   list<int>   ids bcc-search still returns but get_post() no longer finds
+ *   primed list<list<int>>  the ids of every _prime_post_caches() call
  *   calls  list<array{string, array<string, mixed>}>  every rest_do_request(): route, params
  */
 
@@ -81,7 +87,24 @@ namespace {
                     'verified'      => false,
                     'is_claim_verified' => in_array($id, $GLOBALS['__bcc_cspk']['claimed'] ?? [], true),
                     'category_slug' => $page['category'],
-                ];
+                ] + (array_key_exists('chain', $page) ? ['chain_name' => $page['chain']] : []);
+            }
+
+            if (($params['group'] ?? '') === 'name') {
+                $byName = [];
+                foreach ($results as $row) {
+                    $byName[strtolower($row['page_name'])][] = $row;
+                }
+                $results = [];
+                foreach ($byName as $name => $rows) {
+                    $found     = $GLOBALS['__bcc_cspk']['found'][$name] ?? null;
+                    $results[] = count($rows) === 1 ? $rows[0] : [
+                        'page_name'             => $rows[0]['page_name'],
+                        'page_count'            => $found ?? count($rows),
+                        'page_count_is_minimum' => $found !== null,
+                        'pages'                 => $rows,
+                    ];
+                }
             }
 
             return new WP_REST_Response(['results' => $results, 'categories' => []], 200);
@@ -116,7 +139,8 @@ namespace {
         /** @param int[] $ids */
         function _prime_post_caches(array $ids, bool $updateTermCache = true, bool $updateMetaCache = true): void
         {
-            unset($ids, $updateTermCache, $updateMetaCache);
+            unset($updateTermCache, $updateMetaCache);
+            $GLOBALS['__bcc_cspk']['primed'][] = $ids;
         }
     }
 

@@ -34,7 +34,9 @@
 
 namespace BCC\Trust\Core\REST;
 
+use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\BoundedIntParam;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Onchain\Services\CollectionService;
@@ -86,7 +88,7 @@ final class CreatorGalleryEndpoint
 
         register_rest_route(
             self::ROUTE_NAMESPACE,
-            '/creators/(?P<slug>[A-Za-z0-9][A-Za-z0-9_-]{0,99})/gallery',
+            '/creators/(?P<slug>' . CardsEndpoint::ID_PATTERN . ')/gallery',
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [$instance, 'handle'],
@@ -95,7 +97,8 @@ final class CreatorGalleryEndpoint
                     'slug' => [
                         'required'          => true,
                         'type'              => 'string',
-                        'sanitize_callback' => 'sanitize_text_field',
+                        // Keeps the percent octets, as on /cards/:type/:id.
+                        'sanitize_callback' => [BoundedIntParam::class, 'keepScalar'],
                     ],
                     'page' => [
                         'required'          => false,
@@ -410,9 +413,14 @@ final class CreatorGalleryEndpoint
             return $post instanceof \WP_Post && self::isPublicCreatorPage($post) ? $post : null;
         }
 
-        // Slug lookup against post_name on peepso-page CPT.
+        // Slug lookup against post_name on peepso-page CPT, by the same
+        // reading of the address as /cards/creator/:id.
+        $stored = CardViewService::canonicalSlugFor($slug);
+        if ($stored === null) {
+            return null;
+        }
         $candidates = get_posts([
-            'name'           => $slug,
+            'name'           => $stored,
             'post_type'      => 'peepso-page',
             'post_status'    => 'publish',
             'numberposts'    => 1,

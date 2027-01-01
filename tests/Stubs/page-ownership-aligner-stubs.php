@@ -41,6 +41,14 @@ namespace {
         /** @var list<array{int, int}> discovery reads made: [after, limit] */
         public static array $discoveryReads = [];
         public static bool $swapSkips = false;
+        /** What the delegator group's own aligner answers. */
+        public static string $group = 'noop';
+        /** @var list<array{int, list<string>}> page asked about, and the locks held at that moment */
+        public static array $groupCalls = [];
+        /** @var list<int> pages whose group has the wrong owner */
+        public static array $groupPages = [];
+        /** @var list<string> */
+        public static array $held = [];
         /** @var array<int, int> page => post_author */
         public static array $author = [];
         /** @var array<int, int> page => the owner its score rows name; a page without rows is absent */
@@ -96,6 +104,10 @@ namespace {
             self::$departedPages  = [];
             self::$discoveryReads = [];
             self::$swapSkips    = false;
+            self::$group        = 'noop';
+            self::$groupCalls   = [];
+            self::$groupPages   = [];
+            self::$held         = [];
             self::$author       = [];
             self::$scoreOwner   = [];
             self::$scoreFails   = '';
@@ -182,11 +194,17 @@ namespace BCC\Core\DB {
     {
         public static function acquire(string $key, int $timeout = 0): bool
         {
-            return \AlignWorld::$lockFree && !in_array($key, \AlignWorld::$busyLocks, true);
+            if (!\AlignWorld::$lockFree || in_array($key, \AlignWorld::$busyLocks, true)) {
+                return false;
+            }
+            \AlignWorld::$held[] = $key;
+
+            return true;
         }
 
         public static function release(string $key): void
         {
+            \AlignWorld::$held = array_values(array_diff(\AlignWorld::$held, [$key]));
         }
     }
 }
@@ -294,6 +312,25 @@ namespace BCC\Trust\Onchain\Services {
             \AlignWorld::$calls[] = 'bonus:' . $pageId . ':' . $userId;
 
             return 'written';
+        }
+    }
+
+    final class DelegatorGroupOwnerAligner
+    {
+        public const OUTCOME_NOOP    = 'noop';
+        public const OUTCOME_ALIGNED = 'aligned';
+
+        public static function align(int $pageId): string
+        {
+            \AlignWorld::$groupCalls[] = [$pageId, \AlignWorld::$held];
+
+            return \AlignWorld::$group;
+        }
+
+        /** @return list<int> */
+        public static function discover(): array
+        {
+            return \AlignWorld::$groupPages;
         }
     }
 

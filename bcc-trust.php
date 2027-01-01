@@ -1636,6 +1636,13 @@ add_filter('bcc.resolve.chain_read', function ($service = null) {
     return new \BCC\Trust\Onchain\Services\ChainReadService();
 });
 
+add_filter('bcc.resolve.validator_chain_read', function ($service = null) {
+    if ($service instanceof \BCC\Core\Contracts\ValidatorChainReadInterface) {
+        return $service;
+    }
+    return new \BCC\Trust\Onchain\Services\ValidatorChainReadService();
+});
+
 /*
 |--------------------------------------------------------------------------
 | PRE-WARM SERVICELOCATOR CACHE (before ServiceLocator::freeze)
@@ -1654,6 +1661,11 @@ add_filter('bcc.resolve.chain_read', function ($service = null) {
 \BCC\Core\ServiceLocator::resolveOnchainDataRead();
 \BCC\Core\ServiceLocator::resolveChainRead();
 \BCC\Core\ServiceLocator::resolveRecalcQueueRead();
+// An older bcc-core has neither the contract nor its resolver: search results
+// then carry no chain name.
+if (interface_exists(\BCC\Core\Contracts\ValidatorChainReadInterface::class)) {
+    \BCC\Core\ServiceLocator::resolveValidatorChainRead();
+}
 
 /*
 |--------------------------------------------------------------------------
@@ -2525,6 +2537,15 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command(
         'bcc-trust sessions',
         \BCC\Trust\Core\CLI\SessionsCommand::class
+    );
+
+    // Takes the "Holders: " off the stored names of NFT communities, or puts
+    // it back (`rename`, `undo`). THIS IS ITS ONLY ENTRY POINT. Dry run by
+    // default, printing every old and new name; --apply needs the --confirm
+    // token and a --user-id holding manage_options (ApplyGuard).
+    \WP_CLI::add_command(
+        'bcc-trust nft-community-names',
+        \BCC\Trust\Onchain\CLI\NftCommunityNamesCommand::class
     );
 }
 

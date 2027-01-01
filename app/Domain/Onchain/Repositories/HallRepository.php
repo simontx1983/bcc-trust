@@ -435,17 +435,18 @@ final class HallRepository {
     /**
      * Mark a group as a topic Hall: the Hall kind, the topic's slug and its
      * label. The caller passes values it has already validated and trimmed
-     * (HallProvisioningService::provisionTopic()).
+     * (HallProvisioningService::provisionTopic()). wp_slash(): post meta
+     * takes one level of backslashes off.
      */
     public static function writeTopicHallMeta(int $groupId, string $topicSlug, string $topicLabel): void {
         update_post_meta($groupId, self::META_KIND, self::KIND_HALL);
         update_post_meta($groupId, self::META_TOPIC, $topicSlug);
-        update_post_meta($groupId, self::META_TOPIC_LABEL, $topicLabel);
+        update_post_meta($groupId, self::META_TOPIC_LABEL, wp_slash($topicLabel));
     }
 
     /** Rename a topic Hall's topic (its label; the slug never changes). */
     public static function writeTopicLabel(int $groupId, string $topicLabel): void {
-        update_post_meta($groupId, self::META_TOPIC_LABEL, $topicLabel);
+        update_post_meta($groupId, self::META_TOPIC_LABEL, wp_slash($topicLabel));
     }
 
     /**
