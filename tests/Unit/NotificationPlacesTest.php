@@ -53,6 +53,7 @@ final class NotificationPlacesTest extends TestCase
         NotificationType::ATTESTATION_REVOKED,
         NotificationType::ATTESTATION_REAFFIRMED,
         NotificationType::CONTENT_AUTO_HIDDEN,
+        NotificationType::CONTENT_REPORT_FILED,
         NotificationType::DIVERGENCE_STATE_WARNING,
         NotificationType::ANNOUNCEMENT_HIDDEN,
         NotificationType::ANNOUNCEMENT_RESTORED,
