@@ -141,6 +141,7 @@ final class GroupsService
      *   can_use_public_all: bool,
      *   can_manage_public_all_policy: bool,
      *   public_all_members_enabled: bool,
+     *   can_edit: bool,
      *   chain_tag: string|null,
      *   trust_min: int|null,
      *   links: array{self: string},
@@ -377,6 +378,8 @@ final class GroupsService
             'public_all_members_enabled'   => $publicAllMembersEnabled,
             'pending_request_count'        => $pendingRequestCount,
             'can_manage_membership'        => $canManageMembership,
+            // Staff only: opens the edit form (GET /me/groups/{id}/settings).
+            'can_edit'                     => CommunitySettingsService::canEdit($viewerId, $ctx),
             // Same key vocabulary as the create-response on POST /me/groups
             // (MyGroupsEndpoint::postCreate) — `trust_min` is the canonical
             // signal that the group is reputation-gated (privacy === "open"

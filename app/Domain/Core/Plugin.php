@@ -1901,6 +1901,7 @@ final class Plugin
         // residual case. Holder groups → /me/holder-groups; Halls →
         // /me/halls; this endpoint covers user/system groups.
         \BCC\Trust\Core\REST\MyGroupsEndpoint::register();
+        \BCC\Trust\Core\REST\CommunitySettingsEndpoint::register();
         \BCC\Trust\Core\REST\GroupJoinRequestsEndpoint::register();
 
         // V2: Group discovery surface — verified-first, then heat-aware
