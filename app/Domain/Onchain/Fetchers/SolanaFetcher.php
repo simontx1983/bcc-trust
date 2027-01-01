@@ -825,12 +825,25 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     public function fetch_validator(string $address): array
     {
+        return $this->mapListed(static fn (array $v): bool => ($v['nodePubkey'] ?? '') === $address);
+    }
+
+    /**
+     * The first listed vote account $isIt accepts, mapped.
+     *
+     * @param  callable(array<string, mixed>): bool $isIt
+     * @return array<string, mixed>
+     */
+    private function mapListed(callable $isIt): array
+    {
         $all = $this->getVoteAccounts();
 
         foreach ($all as $v) {
-            if (($v['nodePubkey'] ?? '') === $address) {
+            if ($isIt($v)) {
+                $address = (string) ($v['nodePubkey'] ?? '');
                 // Names from the cache only: this path never makes the names
-                // read (the index run does). No cache = the stored name is kept.
+                // read (the index run does). No name in it = the stored name
+                // is kept: only the index run knows whether it may go.
                 $monikers = $this->cachedMonikers($all);
 
                 // ⚠ NO RANK FROM A SINGLE VALIDATOR. A rank is a position in
@@ -844,7 +857,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                     0,
                     self::voteAccountIndex($all)['votes'][$address] ?? null,
                     $monikers[$address] ?? null,
-                    $monikers === null
+                    !isset($monikers[$address])
                 );
                 unset($mapped['voting_power_rank']);
 
@@ -1168,9 +1181,9 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return StakeAmount::compareDesc($a, $b, 'activatedStake');
         });
 
-        // F-550: each identity's vote account, or null where it can't be
-        // trusted (see voteAccountIndex()). An identity naming 2+ vote
-        // accounts is counted, never resolved by picking one.
+        // Each identity's vote account, or null where it can't be trusted
+        // (see voteAccountIndex()). An identity naming 2+ vote accounts is
+        // counted, never resolved by picking one.
         $voteIndex = self::voteAccountIndex($accounts);
         $this->countNewlySharedIdentities($voteIndex['shared']);
 
@@ -1180,14 +1193,22 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         $results = [];
         foreach ($accounts as $rank => $v) {
-            $node      = (string) ($v['nodePubkey'] ?? '');
+            $node = (string) ($v['nodePubkey'] ?? '');
+            $vote = $v['votePubkey'] ?? null;
+            // The last three are for SolanaRowDecision only; it takes them out
+            // again. own_vote_account is this entry's, also when its identity
+            // names several.
             $results[] = $this->mapValidator(
                 $v,
                 $rank,
                 $voteIndex['votes'][$node] ?? null,
                 $monikers[$node] ?? null,
                 $monikers === null
-            );
+            ) + [
+                'own_vote_account' => is_string($vote) && Base58::decodedLength($vote) === 32 ? $vote : '',
+                'epoch_credits'    => $v['epochCredits'] ?? null,
+                'name_published'   => isset($monikers[$node]),
+            ];
         }
 
         return $results;
@@ -1197,11 +1218,19 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * Enrich a validator. All data comes in one getVoteAccounts call,
      * so this just re-fetches from the cached set.
      *
+     * Only from the entry of the vote account stored for it, and only while
+     * that one still names $address: whether anything else is the same
+     * validator is for the index run to decide.
+     *
      * @return array<string, mixed>
      */
     public function enrich_validator(string $address, ?object $existingRow = null): array
     {
-        return $this->fetch_validator($address);
+        $vote = $existingRow->vote_account ?? null;
+
+        return !is_string($vote) || $vote === '' ? [] : $this->mapListed(
+            static fn (array $v): bool => ($v['votePubkey'] ?? null) === $vote && ($v['nodePubkey'] ?? null) === $address
+        );
     }
 
     // ══════════════════════════════════════════════════════════════════
@@ -1492,7 +1521,7 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             \BCC\Core\Observability\DegradationMetrics::record('validator_index', 'solana_shared_identity');
         }
         if ($shared !== []) {
-            \BCC\Core\Log\Logger::warning('[Solana Fetcher] identities naming more than one vote account; their vote_account is left empty', [
+            \BCC\Core\Log\Logger::warning('[Solana Fetcher] identities naming more than one vote account; none of them is picked', [
                 'count' => count($shared),
                 'new'   => count($new),
             ]);
@@ -1510,8 +1539,9 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      *
      * A claim reads the validator's authorities (the vote account's withdraw
      * authority, and its current node key) from the vote account stored on
-     * the row, so the value must be unambiguous. An identity maps to null
-     * when:
+     * the row, so the value must be unambiguous. It fills a row that has none;
+     * a stored one is never replaced from here (SolanaRowDecision). An
+     * identity maps to null when:
      *   - its entry's `votePubkey` doesn't decode to a 32-byte key; or
      *   - it names more than one vote account in the set. BCC never picks
      *     one; such identities are also listed in `shared`.
@@ -1550,7 +1580,8 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * Map a Solana vote account to the standard validator schema.
      *
      * `vote_account` is always set (null where voteAccountIndex() couldn't
-     * trust one), so the index run writes it, clearing a stale value too.
+     * trust one). ValidatorRepository::bulkUpsert() never clears or replaces
+     * a stored one with it.
      *
      * @param array<string, mixed> $v
      * @return array<string, mixed>

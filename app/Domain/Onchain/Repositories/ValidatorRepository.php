@@ -198,7 +198,7 @@ final class ValidatorRepository
                  uptime_30d, uptime_at, uptime_window_blocks, uptime_missed_blocks,
                  jailed_count, voting_power_rank, fetched_at, expires_at,
                  last_enriched_at, next_enrichment_at, retry_after, enrichment_attempts,
-                 identity, logo_url, logo_source_ref, logo_checked_at';
+                 identity, vote_account, logo_url, logo_source_ref, logo_checked_at';
 
     /** The figures a fetcher may ask to have cleared (see clearedColumns()). */
     private const CLEARABLE = ['total_stake', 'self_stake', 'commission_rate'];
@@ -1196,6 +1196,14 @@ final class ValidatorRepository
      * Write budget at 500 validators, ~20 changed, ~80 stale fetched_at:
      *   20 individual UPDATEs + 1 batch UPDATE = 21 queries (down from 500).
      *
+     * ⚠ A STORED VOTE ACCOUNT IS NEVER REPLACED HERE. An entry with another
+     * one (or, for a row that has none, with any) belongs to another validator
+     * until {@see \BCC\Trust\Onchain\Support\SolanaRowDecision} says
+     * otherwise (`accept_vote_account`): it is skipped, and counted as
+     * unchanged. An unknown address whose vote account another row has is not
+     * added either. The write itself names the identity and vote account it
+     * was decided on, so a row that changed in between is left alone.
+     *
      * @param array<int, array<string, mixed>> $validators Array of validator data arrays from fetch_all_validators().
      * @param int     $ttlSeconds TTL for expires_at.
      * @return array{total: int, new: int, updated: int, unchanged: int, refreshed: int}
@@ -1251,9 +1259,13 @@ final class ValidatorRepository
             $chainId
         ));
 
-        $existing = [];
+        $existing    = [];
+        $storedVotes = [];
         foreach ($existingRows ?: [] as $row) {
             $existing[$row->operator_address] = $row;
+            if (($row->vote_account ?? null) !== null) {
+                $storedVotes[$row->vote_account] = true;
+            }
         }
 
         $stats['total'] = count($validators);
@@ -1284,11 +1296,9 @@ final class ValidatorRepository
             $prev = $existing[$addr] ?? null;
 
             // F-550: only a fetcher that knows vote accounts (Solana) sends
-            // the key, and then its value is the truth, null included (an
-            // identity it can't trust clears a stored value). Without the
-            // key the column is left exactly as it is. Only the base58
-            // alphabet is accepted, so the SQL fragment built from it can
-            // carry no quote and no `%` into the prepare() below.
+            // the key. Without it the column is left exactly as it is. Only
+            // the base58 alphabet is accepted, so the SQL fragment built from
+            // it can carry no quote and no `%` into the prepare() below.
             // A list that carries no fee (NEAR) leaves the key out; the fee
             // enrichment stored is then kept.
             $ownsCommission = array_key_exists('commission_rate', $data);
@@ -1303,7 +1313,19 @@ final class ValidatorRepository
             // `keep_moniker`: a stored moniker is then neither compared nor
             // rewritten, so a failed, refused or empty names read can never
             // blank a stored name. A NEW row still starts from its moniker.
-            $keepMoniker = ($data['keep_moniker'] ?? false) === true;
+            // `keep_stored_name` says the same of this one row (a Solana
+            // validator whose list entry stands under another identity).
+            $keepMoniker = ($data['keep_moniker'] ?? false) === true
+                || ($data['keep_stored_name'] ?? false) === true;
+
+            $storedVote = $prev->vote_account ?? null;
+            if ($ownsVote && ($prev === null
+                ? $voteAccount !== null && isset($storedVotes[$voteAccount])
+                : $voteAccount !== $storedVote && ($data['accept_vote_account'] ?? false) !== true)
+            ) {
+                $stats['unchanged']++;
+                continue;
+            }
 
             if ($prev === null) {
                 // ── NEW ─────────────────────────────────────────────────
@@ -1349,7 +1371,7 @@ final class ValidatorRepository
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
                 || (int) ($data['voting_power_rank'] ?? 0)  !== (int) ($prev->voting_power_rank ?? 0)
-                || ($ownsVote && $voteAccount !== ($prev->vote_account ?? null))  // F-550, incl. the first backfill
+                || ($ownsVote && $voteAccount !== $storedVote)
                 || (int) ($prev->enrichment_attempts ?? 0)  > 0;  // reset stuck validators
 
             if (!$changed) {
@@ -1387,6 +1409,11 @@ final class ValidatorRepository
 
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
+            // Only the row this was decided on: see the method's note.
+            $sqlStillIt  = $ownsVote
+                ? $wpdb->prepare(' AND operator_address = %s', $addr)
+                    . ($storedVote !== null ? $wpdb->prepare(' AND vote_account = %s', $storedVote) : ' AND vote_account IS NULL')
+                : '';
 
             // The moniker is stranger-written text, so it goes through the
             // outer prepare() as an ARGUMENT, never spliced in as a fragment
@@ -1407,7 +1434,7 @@ final class ValidatorRepository
                      expires_at          = %s,
                      enrichment_attempts = 0,
                      retry_after         = NULL
-                 WHERE id = %d",
+                 WHERE id = %d{$sqlStillIt}",
                 $monikerToWrite,
                 $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
@@ -1448,6 +1475,31 @@ final class ValidatorRepository
         wp_cache_delete('counts_by_chain', 'bcc_onchain_validators');
 
         return $stats;
+    }
+
+    /**
+     * Give a Solana validator its new identity address, if it still has the
+     * old one and this vote account. False: nothing was changed.
+     *
+     * @throws \RuntimeException when the write itself failed
+     */
+    public static function changeIdentity(int $validatorId, string $voteAccount, string $from, string $to): bool
+    {
+        global $wpdb;
+        $table = self::table();
+
+        $changed = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET operator_address = %s WHERE id = %d AND operator_address = %s AND vote_account = %s",
+            $to,
+            $validatorId,
+            $from,
+            $voteAccount
+        ));
+        if ($changed === false) {
+            throw new \RuntimeException('The identity address could not be changed.');
+        }
+
+        return $changed === 1;
     }
 
     /**
@@ -2667,6 +2719,8 @@ final class ValidatorRepository
                FROM {$table}
               WHERE chain_id = %d
                 AND operator_address IN ({$in})
+                AND id NOT IN (SELECT held.validator_id FROM " . SolanaVoteRepository::table() . " held
+                                WHERE held.case_state IS NOT NULL)
                 AND (logo_source_ref IS NULL
                      OR (logo_source_ref <> %s
                          AND (logo_checked_at IS NULL OR logo_checked_at < %s)))

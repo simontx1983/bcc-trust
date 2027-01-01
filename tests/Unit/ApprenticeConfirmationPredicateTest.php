@@ -10,6 +10,8 @@ use BCC\Trust\Rank\Repositories\RankPendingRepository;
 use BCC\Trust\Rank\Repositories\RankStateRepository;
 use BCC\Trust\Rank\Services\ApprenticeReadinessService;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
@@ -42,7 +44,12 @@ require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
  *   (f) deliberate admin removal (unpublished/deleted content) voids,
  *       while an auto-hide (still-published content) does not — the
  *       two are distinguishable and only the former blocks.
+ *
+ * Processes of its own: other test files bring a shorter stand-in Logger, and
+ * in a shared process the one that loads first stays.
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class ApprenticeConfirmationPredicateTest extends TestCase
 {
     public const USER = 7;

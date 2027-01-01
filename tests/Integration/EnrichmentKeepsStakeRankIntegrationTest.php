@@ -88,13 +88,17 @@ final class EnrichmentKeepsStakeRankIntegrationTest extends TestCase
             'rankfix-small.poolv1.near',
         ];
 
-        $vote = static fn (string $node, int $lamports): array => [
-            'nodePubkey' => $node, 'votePubkey' => 'vote-' . $node, 'activatedStake' => $lamports, 'commission' => 5,
+        // Real 32-byte keys as vote accounts: a stored one is what a single read goes by.
+        $vote = static fn (string $node, int $lamports, string $account): array => [
+            'nodePubkey' => $node, 'votePubkey' => $account, 'activatedStake' => $lamports, 'commission' => 5,
         ];
         yield 'Solana' => [
             'solana',
             (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'result' => [
-                'current'    => [$vote('rankfix-node-small', 1_000_000_000), $vote('rankfix-node-large', 9_000_000_000)],
+                'current'    => [
+                    $vote('rankfix-node-small', 1_000_000_000, 'Vote111111111111111111111111111111111111111'),
+                    $vote('rankfix-node-large', 9_000_000_000, 'Stake11111111111111111111111111111111111111'),
+                ],
                 'delinquent' => [],
             ]]),
             'rankfix-node-large',

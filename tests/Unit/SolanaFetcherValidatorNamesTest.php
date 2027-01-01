@@ -315,4 +315,60 @@ final class SolanaFetcherValidatorNamesTest extends TestCase
         self::assertTrue($row['keep_moniker']);
         self::assertCount(1, \BccWire::$urls, 'only the vote-account read: the names read is the index run\'s');
     }
+
+    /** The names were read and this identity published none: the short address never replaces a stored name here. */
+    public function testASingleReadOfAnUnnamedValidatorKeepsTheStoredName(): void
+    {
+        \BccWire::$queue = [self::voteAccounts(), self::infoAccounts([self::ID_B => 'Beta'])];
+        $this->index();
+
+        $data = $this->fetcher()->enrich_validator(self::ID_A, (object) ['id' => '7', 'vote_account' => self::VOTE_A]);
+
+        self::assertSame(self::ID_A, $data['operator_address']);
+        self::assertTrue($data['keep_moniker']);
+    }
+
+    // ── what the index run needs to know which validator an entry is ───
+
+    /** Each entry carries its own vote account and history, also when its identity names two. */
+    public function testEachEntrySaysWhoseItIs(): void
+    {
+        eval('namespace BCC\\Core\\Observability; final class DegradationMetrics { public static function record(string $subsystem, string $event): void {} }');
+        $list = json_decode(self::voteAccounts()['body'], true);
+        $list['result']['current'][1]['nodePubkey']   = self::ID_A;
+        $list['result']['current'][0]['epochCredits'] = [[900, 5400, 5000]];
+        $list['result']['delinquent'][0]['votePubkey'] = 'not an account';
+        \BccWire::$queue = [['code' => 200, 'body' => (string) json_encode($list)], self::infoAccounts([self::ID_A => 'Alpha', self::ID_C => null])];
+
+        $rows = $this->fetcher()->fetch_all_validators();
+
+        self::assertSame([self::VOTE_A, self::VOTE_B, ''], array_column($rows, 'own_vote_account'));
+        self::assertSame([null, null, null], array_column($rows, 'vote_account'), 'no account can be told from the identity alone');
+        self::assertSame([[[900, 5400, 5000]], null, null], array_column($rows, 'epoch_credits'));
+        self::assertSame([true, true, false], array_column($rows, 'name_published'));
+    }
+
+    /** @return array<string, array{string|null, string, bool}> stored vote account, stored identity, is there an answer */
+    public static function storedValidators(): array
+    {
+        return [
+            'its account under its identity'     => [self::VOTE_A, self::ID_A, true],
+            'another account under its identity' => [self::VOTE_B, self::ID_A, false],
+            'its account under a new identity'   => [self::VOTE_A, self::ID_C, false],
+            'no account stored'                  => [null, self::ID_A, false],
+        ];
+    }
+
+    /** A single read takes the figures of the stored vote account only, never of whoever has the identity. */
+    #[DataProvider('storedValidators')]
+    public function testASingleReadFollowsTheStoredVoteAccount(?string $vote, string $identity, bool $answers): void
+    {
+        \BccWire::$queue = [self::voteAccounts(), self::infoAccounts([])];
+        $this->index();
+
+        $data = $this->fetcher()->enrich_validator($identity, (object) ['id' => '7', 'vote_account' => $vote]);
+
+        self::assertSame($answers ? self::ID_A : null, $data['operator_address'] ?? null);
+        self::assertSame([], $this->fetcher()->enrich_validator($identity), 'and without the stored row there is no answer');
+    }
 }

@@ -59,6 +59,12 @@ namespace {
         /** @var list<int> chain ids whose fetch notes a provider refusal on its receipt before it answers */
         public static array $refusals = [];
 
+        /** The Solana gate throws instead of answering. */
+        public static bool $gateThrows = false;
+
+        /** Is the gate's brake on. */
+        public static bool $gateBraked = false;
+
         public static function reset(): void
         {
             self::$chains       = [];
@@ -71,6 +77,8 @@ namespace {
             self::$unlisted     = ['active' => 100, 'recent' => 0, 'unread' => 0];
             self::$retired      = 0;
             self::$refusals     = [];
+            self::$gateThrows   = false;
+            self::$gateBraked   = false;
         }
 
         public static function record(string $what, mixed $detail = null): void
@@ -303,6 +311,45 @@ namespace BCC\Trust\Onchain\Services {
             public static function bumpGeneration(): void
             {
                 \IndexRunRecorder::record('pageFacts.bumpGeneration');
+            }
+        }
+    }
+
+    // Lets everything through but the last entry, so what was let through and
+    // what was listed can be told apart.
+    if (!class_exists(__NAMESPACE__ . '\\SolanaVoteGate', false)) {
+        final class SolanaVoteGate
+        {
+            /** @param list<array<string, mixed>> $list */
+            private function __construct(private readonly array $list)
+            {
+            }
+
+            /** @param list<array<string, mixed>> $list */
+            public static function pass(int $chainId, array $list, bool $clean, bool $addNew, string $now): self
+            {
+                \IndexRunRecorder::record('solanaGate.pass', [$chainId, count($list), $clean, $addNew, $now]);
+                if (\IndexRunRecorder::$gateThrows) {
+                    throw new \RuntimeException('The stored rows could not be read.');
+                }
+
+                return new self($list);
+            }
+
+            /** @return list<array<string, mixed>> */
+            public function validators(): array
+            {
+                return array_slice($this->list, 0, -1);
+            }
+
+            public function braked(): bool
+            {
+                return \IndexRunRecorder::$gateBraked;
+            }
+
+            public function settle(): void
+            {
+                \IndexRunRecorder::record('solanaGate.settle');
             }
         }
     }
