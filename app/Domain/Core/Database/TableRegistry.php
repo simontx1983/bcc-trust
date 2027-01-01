@@ -355,6 +355,13 @@ final class TableRegistry
         return $wpdb->prefix . 'bcc_trust_rank_pending';
     }
 
+    /** One to-do row per deleted member (MemberErasureRepository). */
+    public static function memberErasures(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_member_erasures';
+    }
+
     /** Handles of deleted accounts, as fingerprints (GoneHandleRepository). */
     public static function goneHandles(): string
     {

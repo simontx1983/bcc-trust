@@ -958,16 +958,32 @@ class PageReadModelRepository
     // ── Bulk cleanup (user/page deletion) ───────────────────────────────
 
     /**
-     * Soft-delete all votes for a page (set status = 0).
+     * End every review of a page that is going, or of a member whose account
+     * is gone (their own score page). VoteRepository::cleanupOldDeleted()
+     * deletes the rows BCC_TRUST_CLEANUP_VOTES days later.
+     *
+     * Also those staff removed: restoring them would bring back a review of
+     * something that is no longer there.
+     *
+     * @param bool $alsoByDispute also those a dispute removed: for a member
+     *                            whose account is gone. On a page they stand.
+     * @return bool false when it did not run
      */
-    public static function softDeleteVotesForPage(int $pageId): void
+    public static function softDeleteVotesForPage(int $pageId, bool $alsoByDispute = false): bool
     {
         global $wpdb;
         $table = TableRegistry::votes();
-        $wpdb->query($wpdb->prepare(
-            "UPDATE {$table} SET status = 0 WHERE page_id = %d AND status = 1",
-            $pageId
-        ));
+        $ended = [VoteRepository::STATUS_ACTIVE, VoteRepository::STATUS_MODERATION_REMOVED];
+        if ($alsoByDispute) {
+            $ended[] = VoteRepository::STATUS_DISPUTE_REMOVED;
+        }
+
+        return $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET status = %d WHERE page_id = %d AND status IN (" . implode(', ', array_fill(0, count($ended), '%d')) . ')',
+            VoteRepository::STATUS_REMOVED,
+            $pageId,
+            ...$ended
+        )) !== false;
     }
 
     /**
@@ -990,19 +1006,5 @@ class PageReadModelRepository
         // query reflects the post-delete state.
         wp_cache_delete('rm_has_data', self::CACHE_GROUP);
         wp_cache_delete('rm_bulk_' . $pageId, self::CACHE_GROUP);
-    }
-
-    /**
-     * Hard-delete rows across multiple tables for a deleted user.
-     *
-     * @param int $userId
-     * @param array<string,string> $tableColumnMap  table => column name
-     */
-    public static function deleteUserData(int $userId, array $tableColumnMap): void
-    {
-        global $wpdb;
-        foreach ($tableColumnMap as $table => $column) {
-            $wpdb->delete($table, [$column => $userId], ['%d']);
-        }
     }
 }

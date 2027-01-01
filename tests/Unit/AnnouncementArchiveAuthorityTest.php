@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Core\PeepSo\PeepSoAddPostGuard;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Services\AnnouncementWriteService;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority as Authority;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -20,7 +22,9 @@ use PHPUnit\Framework\TestCase;
  * are untouched (they still go through the author-bound lookup alone).
  *
  * The fake $wpdb answers the two lookups separately: the author-bound one
- * (`p.post_author = %d`, findForOwner) and the public one (findPublic).
+ * (`p.post_author = %d`, findForOwner) and the published one
+ * (findPublishedEvenOffline). With `__bcc_arch_page_offline` set, a lookup
+ * that asks for an online page finds nothing.
  */
 #[Group('unit')]
 #[RunTestsInSeparateProcesses]
@@ -114,6 +118,51 @@ final class AnnouncementArchiveAuthorityTest extends TestCase
         }
     }
 
+    /** Hidden with its page, but still up: it would be back with the page. */
+    public function testAnAdministratorMayArchiveANoticeWhosePageIsOffline(): void
+    {
+        $GLOBALS['__bcc_arch_page_offline'] = true;
+        $GLOBALS['__bcc_arch_public']       = self::published();
+
+        $res = $this->archive(self::denied(), true, 1);
+
+        self::assertTrue($res['ok'] ?? false, json_encode($res) ?: '');
+        self::assertSame(self::NOW, $GLOBALS['__bcc_arch_meta'][self::ANN][self::ARCH] ?? null);
+    }
+
+    /**
+     * A failed write whose notice is still up must be reported, also while the
+     * page is offline: nobody sees the notice then, so only this line tells.
+     */
+    public function testANoticeLeftUpByAFailedWriteIsReportedAlsoOnAnOfflinePage(): void
+    {
+        if (!class_exists(PeepSoAddPostGuard::class, false)) {
+            require_once CoreSibling::require('src/PeepSo/PeepSoAddPostGuard.php');
+        }
+        if (!function_exists('wp_update_post')) {
+            // Here, not in the shared stubs: another suite loads those and brings its own.
+            eval('function wp_update_post(array $post, bool $wpError = false): int { return (int) ($post["ID"] ?? 0); }');
+        }
+        $failClosed = new \ReflectionMethod(AnnouncementWriteService::class, 'failClosed');
+        $service    = new AnnouncementWriteService();
+        $offline    = static fn (bool $is) => $GLOBALS['__bcc_arch_page_offline'] = $is;
+
+        foreach ([false, true] as $pageOffline) {
+            $offline($pageOffline);
+            $GLOBALS['__bcc_arch_errors'] = [];
+            $GLOBALS['__bcc_arch_public'] = self::published();
+            $res = $failClosed->invoke($service, self::PAGE, self::ANN, 'Not saved.');
+
+            self::assertSame(503, $res['status'] ?? null);
+            self::assertCount(1, $GLOBALS['__bcc_arch_errors'], $pageOffline ? 'page offline' : 'page online');
+
+            $GLOBALS['__bcc_arch_errors'] = [];
+            $GLOBALS['__bcc_arch_public'] = null;
+            $failClosed->invoke($service, self::PAGE, self::ANN, 'Not saved.');
+            self::assertSame([], $GLOBALS['__bcc_arch_errors'], 'nothing left up, nothing to report');
+        }
+    }
+
     public function testANeitherOperatorNorAdministratorIsRefusedBeforeAnyRead(): void
     {
         $GLOBALS['__bcc_arch_public'] = self::published();
@@ -152,7 +201,7 @@ final class AnnouncementArchiveAuthorityTest extends TestCase
 
     public function testARowOnNeitherLookupIs404(): void
     {
-        // e.g. another page's notice, or a predecessor's draft: findPublic is
+        // e.g. another page's notice, or a predecessor's draft: the lookup is
         // bound to this page and to published rows.
         $res = $this->archive(self::operator());
         self::assertSame(404, $res['status'] ?? null);

@@ -150,6 +150,28 @@ class WatchMetaRepository
     }
 
     /**
+     * Delete up to $limit rows whose batch id begins like this, through
+     * idx_batch_id.
+     *
+     * @return int|null rows deleted (fewer than $limit: none are left), or
+     *                  null when the statement did not run
+     */
+    public function deleteByBatchPrefix(string $prefix, int $limit): ?int
+    {
+        if ($prefix === '') {
+            return 0;
+        }
+        global $wpdb;
+        $deleted = $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$this->table} WHERE batch_id LIKE %s LIMIT %d",
+            $wpdb->esc_like($prefix) . '%',
+            $limit
+        ));
+
+        return is_int($deleted) ? $deleted : null;
+    }
+
+    /**
      * Bulk-stamp a set of follow_ids with a fresh batch_id. Used by
      * the §C3 close path to atomically close a batch in one query.
      *

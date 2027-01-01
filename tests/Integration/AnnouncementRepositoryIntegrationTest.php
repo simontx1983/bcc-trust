@@ -140,6 +140,39 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
         self::assertNotFalse($comments, 'comments fixture: ' . $wpdb->last_error);
 
         $this->repo = new AnnouncementRepository(self::POSTS, self::META, self::COMMENTS);
+
+        // Every public read needs the notice's page to be a published page.
+        $this->seedPage(self::PAGE_ID);
+        $this->seedPage(self::OTHER_PAGE_ID);
+    }
+
+    private function seedPage(int $id, string $status = 'publish', string $type = 'peepso-page'): void
+    {
+        global $wpdb;
+
+        self::assertNotFalse($wpdb->insert(self::POSTS, [
+            'ID'                => $id,
+            'post_author'       => self::OPERATOR,
+            'post_parent'       => 0,
+            'post_date_gmt'     => '2025-01-01 00:00:00',
+            'post_modified_gmt' => '2025-01-01 00:00:00',
+            'post_title'        => 'page ' . $id,
+            'post_excerpt'      => '',
+            'post_content'      => '',
+            'post_status'       => $status,
+            'post_type'         => $type,
+        ]), 'seeding page ' . $id . ': ' . $wpdb->last_error);
+    }
+
+    /** Change the page row itself; null deletes it. */
+    private function setPage(?string $status, string $type = 'peepso-page'): void
+    {
+        global $wpdb;
+
+        self::assertNotFalse($wpdb->query('DELETE FROM `' . self::POSTS . '` WHERE ID = ' . self::PAGE_ID), $wpdb->last_error);
+        if ($status !== null) {
+            $this->seedPage(self::PAGE_ID, $status, $type);
+        }
     }
 
     protected function tearDown(): void
@@ -271,6 +304,7 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
     public function testRowsFromAnotherValidatorPageAreNotReturned(): void
     {
         $this->seed('ours');
+        $this->seedPage(9999);
         $this->seed('another page', parent: 9999);
         $this->seed('an ordinary post', postType: 'post');
 
@@ -335,7 +369,7 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
     /** Another page's announcement is not this page's. */
     public function testHasActiveDoesNotLeakAcrossPages(): void
     {
-        $this->seed('belongs to another page', parent: self::PAGE_ID + 1);
+        $this->seed('belongs to another page', parent: self::OTHER_PAGE_ID);
 
         self::assertFalse($this->repo->hasActive(self::PAGE_ID));
     }
@@ -814,6 +848,72 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
         self::assertTrue($threw);
     }
 
+    // ── 6a. The page rule: a notice is shown only while its page is ─────
+
+    /**
+     * An offline, trashed or deleted page takes its notices with it on every
+     * public read, the archive and the feed's page lookup included, and they
+     * are back with the page. The notice rows themselves are never touched.
+     */
+    #[DataProvider('pagesThatAreNotOnline')]
+    public function testAPageThatIsNotOnlineHidesItsNoticesUntilItIsBack(?string $status, string $type): void
+    {
+        $active   = $this->seed('active');
+        $archived = $this->seed('archived', archivedAt: '2026-02-01 00:00:00');
+        $other    = $this->seed('on another page', parent: self::OTHER_PAGE_ID);
+
+        $everyRead = fn (): array => [
+            'active'   => $this->titles($this->repo->listActive(self::PAGE_ID, 20, null)),
+            'archived' => $this->titles($this->repo->listArchived(self::PAGE_ID, 20, null)),
+            'rotator'  => $this->titles($this->repo->rotator(self::PAGE_ID)),
+            'any'      => $this->repo->hasActive(self::PAGE_ID),
+            'one'      => $this->repo->findPublic(self::PAGE_ID, $active) !== null,
+            'old one'  => $this->repo->findPublic(self::PAGE_ID, $archived) !== null,
+            'feed'     => $this->repo->pageIdsFor([$active, $archived, $other]),
+        ];
+        $online = [
+            'active'   => ['active'],
+            'archived' => ['archived'],
+            'rotator'  => ['active'],
+            'any'      => true,
+            'one'      => true,
+            'old one'  => true,
+            'feed'     => [$active => self::PAGE_ID, $archived => self::PAGE_ID, $other => self::OTHER_PAGE_ID],
+        ];
+        self::assertEquals($online, $everyRead(), 'the page is online');
+
+        $this->setPage($status, $type);
+
+        self::assertSame([
+            'active'   => [],
+            'archived' => [],
+            'rotator'  => [],
+            'any'      => false,
+            'one'      => false,
+            'old one'  => false,
+            'feed'     => [$other => self::OTHER_PAGE_ID],
+        ], $everyRead(), 'only the other page is left');
+
+        // The writer still finds both, and the owner read has no page rule.
+        self::assertNotNull($this->repo->findPublishedEvenOffline(self::PAGE_ID, $active));
+        self::assertNotNull($this->repo->findPublishedEvenOffline(self::PAGE_ID, $archived));
+        self::assertNotNull($this->repo->findForOwner(self::PAGE_ID, self::operator(), $active));
+
+        $this->setPage('publish');
+        self::assertEquals($online, $everyRead(), 'back with the page');
+    }
+
+    /** @return iterable<string, array{string|null, string}> */
+    public static function pagesThatAreNotOnline(): iterable
+    {
+        yield 'taken offline (draft)' => ['draft', 'peepso-page'];
+        yield 'pending'               => ['pending', 'peepso-page'];
+        yield 'private'               => ['private', 'peepso-page'];
+        yield 'in the trash'          => ['trash', 'peepso-page'];
+        yield 'deleted'               => [null, 'peepso-page'];
+        yield 'not a page at all'     => ['publish', 'post'];
+    }
+
     // ── 6b. The SINGLE-ROW finders — a separate SQL composition ──────────
 
     /**
@@ -864,6 +964,10 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
             $this->repo->findPublic(self::PAGE_ID, $id),
             $label . ' must not be publicly findable'
         );
+        self::assertNull(
+            $this->repo->findPublishedEvenOffline(self::PAGE_ID, $id),
+            $label . ' must not reach the writer as a published notice either'
+        );
     }
 
     /** @return iterable<string, array{string, array<string, string|null>}> */
@@ -900,6 +1004,7 @@ final class AnnouncementRepositoryIntegrationTest extends TestCase
 
         self::assertNull($this->repo->findPublic(self::PAGE_ID, $id));
         self::assertNull($this->repo->findForOwner(self::PAGE_ID, self::operator(), $id));
+        self::assertNull($this->repo->findPublishedEvenOffline(self::PAGE_ID, $id));
         self::assertNotNull($this->repo->findPublic(self::OTHER_PAGE_ID, $id), 'and it IS findable on its own page');
     }
 

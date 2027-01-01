@@ -439,6 +439,31 @@ final class AnnouncementRepository
      */
     public function findPublic(int $pageId, int $announcementId): ?\stdClass
     {
+        return $this->findPublished($pageId, $announcementId, true);
+    }
+
+    /**
+     * {@see self::findPublic()} by the notice's own rule alone, whether or
+     * not its page is online. For the WRITER only: confirming that a failed
+     * write left nothing up, and finding the notice an administrator
+     * archives. With the page offline findPublic() answers null for a notice
+     * that is still up and would be back with the page. Never a reader's
+     * answer.
+     *
+     * @return \stdClass|null the row as the driver returns it
+     * @throws RepositoryException when the read fails
+     */
+    public function findPublishedEvenOffline(int $pageId, int $announcementId): ?\stdClass
+    {
+        return $this->findPublished($pageId, $announcementId, false);
+    }
+
+    /**
+     * @return \stdClass|null the row as the driver returns it
+     * @throws RepositoryException when the read fails
+     */
+    private function findPublished(int $pageId, int $announcementId, bool $pageMustBeOnline): ?\stdClass
+    {
         if ($pageId <= 0 || $announcementId <= 0) {
             return null;
         }
@@ -449,6 +474,9 @@ final class AnnouncementRepository
             'p.ID = %d',
             AnnouncementVisibility::publicPredicateSql($this->metaTable, 'p'),
         ];
+        if ($pageMustBeOnline) {
+            $where[] = AnnouncementVisibility::pageOnlineSql($this->postsTable, 'p');
+        }
 
         return $this->findOne(
             $where,
@@ -628,9 +656,9 @@ final class AnnouncementRepository
      * A feed activity for an announcement names the announcement's wp_post
      * (its `external_id`) and nothing else; the page is only here.
      *
-     * ⚠ An id that is not an announcement, or whose post has no parent, is
-     * ABSENT from the map. The caller reads absent as "do not show", never
-     * as an open page.
+     * ⚠ An id that is not an announcement, whose post has no parent, or whose
+     * page is not published is ABSENT from the map. The caller reads absent
+     * as "do not show", never as an open page.
      *
      * ⚠ Bounded by its input, and the LIMIT says so: the feed passes the
      * announcements on ONE page (REST clamps a page to 50 items).
@@ -658,6 +686,7 @@ final class AnnouncementRepository
                   WHERE p.ID IN (' . $idIn . ')
                     AND p.post_type = %s
                     AND p.post_parent > 0
+                    AND ' . AnnouncementVisibility::pageOnlineSql($this->postsTable, 'p') . '
                   LIMIT ' . count($ids);
 
         $wpdb->last_error = '';
@@ -878,6 +907,8 @@ final class AnnouncementRepository
             // stops a row moved to `publish` early from becoming public
             // without ever passing the ownership recheck.
             AnnouncementVisibility::publicPredicateSql($this->metaTable, 'p'),
+            // An offline page shows none of its announcements.
+            AnnouncementVisibility::pageOnlineSql($this->postsTable, 'p'),
             $archivalSql,
         ];
 

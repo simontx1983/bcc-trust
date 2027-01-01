@@ -83,6 +83,7 @@ require_once __DIR__ . '/schema-ballots.php';
 require_once __DIR__ . '/schema-community-ownership-log.php';
 // Handles of deleted accounts, as fingerprints; nobody else can take one.
 require_once __DIR__ . '/schema-gone-handles.php';
+require_once __DIR__ . '/schema-member-erasures.php';
 // The page "Do not contact me again": a code and a time per press.
 require_once __DIR__ . '/schema-no-more-messages.php';
 // The feedback form: what members tell the team.
@@ -287,6 +288,10 @@ function bcc_trust_create_tables() {
         bcc_trust_create_gone_handles_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Gone handles table created', []);
     }
+    if (function_exists('bcc_trust_create_member_erasures_table')) {
+        bcc_trust_create_member_erasures_table();
+        \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Member erasures table created', []);
+    }
     if (function_exists('bcc_trust_create_no_more_messages_table')) {
         bcc_trust_create_no_more_messages_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: No more messages table created', []);
@@ -438,6 +443,8 @@ function bcc_trust_verify_all_tables() {
         'bcc_trust_community_ownership_log',
         // Handles of deleted accounts
         'bcc_gone_handles',
+        // What is left to remove after a deleted account
+        'bcc_member_erasures',
         // The page "Do not contact me again"
         'bcc_no_more_messages',
         // The feedback form

@@ -775,6 +775,10 @@ bcc_trust_create_digest_sends_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-gone-handles.php';
 bcc_trust_create_gone_handles_table();
 
+// What is left to remove after a deleted account.
+require_once dirname(__DIR__, 2) . '/includes/database/schema-member-erasures.php';
+bcc_trust_create_member_erasures_table();
+
 // The page "Do not contact me again".
 require_once dirname(__DIR__, 2) . '/includes/database/schema-no-more-messages.php';
 bcc_trust_create_no_more_messages_table();

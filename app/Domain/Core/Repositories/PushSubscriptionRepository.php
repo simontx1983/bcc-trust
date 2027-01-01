@@ -302,11 +302,11 @@ final class PushSubscriptionRepository
      * email-change verify. The frontend re-subscribes on the next opted-in
      * login.
      *
-     * Returns the number of rows deleted; 0 also on a DB error, which is
+     * Returns the number of rows deleted, or null on a DB error, which is
      * logged — callers cutting off revoked devices would otherwise read a
      * failure as "nothing to delete" and keep pushing to them.
      */
-    public function deleteAllForUser(int $userId): int
+    public function deleteAllForUser(int $userId): ?int
     {
         if ($userId <= 0) {
             return 0;
@@ -319,7 +319,7 @@ final class PushSubscriptionRepository
                 'user_id' => $userId,
                 'error'   => (string) ($wpdb->last_error ?? ''),
             ]);
-            return 0;
+            return null;
         }
         return $deleted;
     }

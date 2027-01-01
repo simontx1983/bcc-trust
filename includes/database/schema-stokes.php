@@ -38,6 +38,7 @@ function bcc_trust_create_stokes_table(): void {
         PRIMARY KEY (id),
         UNIQUE KEY uq_act_user (act_id, user_id),
         KEY idx_act_id (act_id),
+        KEY idx_user_id (user_id),
         KEY idx_last_stoked_at (last_stoked_at)
     ) {$charset};";
 

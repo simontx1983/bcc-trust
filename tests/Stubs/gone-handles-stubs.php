@@ -67,6 +67,7 @@ namespace {
         public ?array $gone = [];
         public int $failInserts = 0;
         public bool $failList = false;
+        public bool $failDeletes = false;
         public bool $failMeta = false;
         public bool $bail = false;
         /** @var list<string> */
@@ -117,6 +118,15 @@ namespace {
                 }
                 foreach ($this->args as $fingerprint) {
                     $this->gone[(string) $fingerprint] = true;
+                }
+                return count($this->args);
+            }
+            if (str_starts_with($sql, 'DELETE FROM')) {
+                if ($this->failDeletes) {
+                    return $this->fail('Lock wait timeout exceeded');
+                }
+                foreach ($this->args as $fingerprint) {
+                    unset($this->gone[(string) $fingerprint]);
                 }
                 return count($this->args);
             }

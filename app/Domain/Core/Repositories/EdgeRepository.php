@@ -510,27 +510,4 @@ class EdgeRepository {
             throw new RepositoryException( 'EdgeRepository::upsertOrDelete failed: ' . $wpdb->last_error );
         }
     }
-
-    /**
-     * Hard-delete all edges involving a user (as source or target).
-     *
-     * Used during user deletion to remove trust graph data.
-     *
-     * @param int $userId
-     */
-    public function deleteByUser(int $userId): void {
-        global $wpdb;
-
-        $wpdb->delete(
-            $this->table,
-            ['source_user_id' => $userId],
-            ['%d']
-        );
-
-        $wpdb->delete(
-            $this->table,
-            ['target_user_id' => $userId],
-            ['%d']
-        );
-    }
 }

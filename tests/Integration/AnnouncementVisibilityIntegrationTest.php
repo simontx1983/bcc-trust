@@ -479,8 +479,8 @@ final class AnnouncementVisibilityIntegrationTest extends TestCase
             }
         }
 
-        // And the archival filters guard it too — three producers, one rule.
-        foreach (['notArchivedSql', 'archivedSql'] as $method) {
+        // And the archival filters and the page rule guard it too.
+        foreach (['notArchivedSql', 'archivedSql', 'pageOnlineSql'] as $method) {
             try {
                 Vis::$method(self::META, 'p;--');
                 self::fail($method . ' should have refused the alias');
@@ -581,6 +581,12 @@ final class AnnouncementVisibilityIntegrationTest extends TestCase
             try {
                 Vis::publicPredicateSql($bad, 'p');
                 self::fail('meta table [' . $bad . '] should have been refused');
+            } catch (\InvalidArgumentException) {
+                self::assertTrue(true);
+            }
+            try {
+                Vis::pageOnlineSql($bad, 'p');
+                self::fail('posts table [' . $bad . '] should have been refused');
             } catch (\InvalidArgumentException) {
                 self::assertTrue(true);
             }

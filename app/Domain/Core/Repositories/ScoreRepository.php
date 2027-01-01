@@ -1021,6 +1021,9 @@ class ScoreRepository {
      *
      * INSERT IGNORE is a no-op on duplicate key, so the row created by
      * the first caller is preserved intact.
+     *
+     * The self-page of a deleted account gets no row: the answer is then the
+     * default score, not stored.
      */
     public function createIfNotExists(int $pageId, ?int $ownerId = null): PageScore {
         global $wpdb;
@@ -1040,6 +1043,10 @@ class ScoreRepository {
                 return $existing;
             }
             throw new Exception('Cannot create score: No owner ID found for page ' . $pageId);
+        }
+
+        if (\BCC\Trust\Core\Services\MemberSelfPageService::belongsToDeletedAccount($pageId)) {
+            return $this->getByPageId($pageId) ?? PageScore::createDefault($pageId, $ownerId);
         }
 
         $now = current_time('mysql');

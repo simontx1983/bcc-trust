@@ -39,7 +39,8 @@ function bcc_onchain_create_claims_table(): void {
     //    existing table). Wallet-keyed paths filter on the method, never on
     //    the address alone.
     //  - Nor does the ended owner row ('wallet', 'revoked') of a member whose
-    //    wallet is removed while they are still the page's author: it stays
+    //    wallet is removed, or whose account deletion has begun, while they
+    //    are still the page's author: it stays
     //    without the wallet until they are not (or the account goes), so that
     //    PageOwnershipAligner can free the page.
     //  - Team rows are entity_type 'page' with claim_role 'administrator'

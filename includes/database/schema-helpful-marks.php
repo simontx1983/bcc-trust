@@ -39,7 +39,8 @@ function bcc_trust_create_helpful_marks_table(): void {
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
         UNIQUE KEY uq_act_user (act_id, user_id),
-        KEY idx_act_id (act_id)
+        KEY idx_act_id (act_id),
+        KEY idx_user_id (user_id)
     ) ENGINE=InnoDB {$charset};";
 
     require_once ABSPATH . 'wp-admin/includes/upgrade.php';

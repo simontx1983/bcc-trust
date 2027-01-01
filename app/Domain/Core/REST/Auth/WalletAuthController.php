@@ -1004,10 +1004,7 @@ final class WalletAuthController
         );
 
         if (!$walletLinkId) {
-            if (!function_exists('wp_delete_user')) {
-                require_once ABSPATH . 'wp-admin/includes/user.php';
-            }
-            wp_delete_user($userIdInt);
+            \BCC\Trust\Core\Services\MemberErasure::discardSignup($userIdInt);
 
             // F-294: say "already linked" only when it IS (someone else's
             // link won the race). Any other link failure used to say so too,
