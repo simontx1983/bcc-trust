@@ -172,11 +172,10 @@ define('BCC_RELIABILITY_PRECONSENSUS_MAX_ORDER', 5);
 // this factor. Without a wallet, the first one. (WalletAgeWeighter)
 define('BCC_ATTEST_WALLET_AGE_FACTORS', [0 => 0.50, 90 => 0.75, 365 => 1.00]);
 
-// Two members who vouch for each other, and a giver whose own circle largely
-// backs the same person: noticed, but no discount (1.00). The reasons stand in
-// ReciprocityPenaltyResolver and CohortOverlapDampener. "Largely" is the share
-// from OVERLAP_MIN on; from there a member also can't contest a decision about
-// that person (MetaDisputeFilerEligibility).
+// The factors for mutual vouches and for a shared circle.
+// ReciprocityPenaltyResolver and CohortOverlapDampener say when they apply.
+// A circle counts as shared from OVERLAP_MIN on; from there a member also can't
+// contest a decision about that person (MetaDisputeFilerEligibility).
 define('BCC_ATTEST_MUTUAL_FACTOR', 1.00);
 define('BCC_ATTEST_OVERLAP_FACTOR', 1.00);
 define('BCC_ATTEST_OVERLAP_MIN', 0.50);
