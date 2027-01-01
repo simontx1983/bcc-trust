@@ -156,14 +156,20 @@ final class PostViewsEndpointTest extends TestCase
     }
 
     /**
-     * 30 requests in 5 minutes, one throttle for all posts. With no key of
-     * its own the throttle takes the member, or the network when signed out.
+     * In 5 minutes 12 requests of a member, or 30 of a network when signed
+     * out; one throttle for all posts. With no key of its own the throttle
+     * takes the member, or the network when signed out.
      */
     public function testTheThrottleNamesNoPostAndOverItNothingIsCounted(): void
     {
         $this->send(['feed' => [1]]);
         $this->send(['tag' => [2, 3]]);
-        self::assertSame([['post_views', 30, 300], ['post_views', 30, 300]], $GLOBALS['__bcc_pv']['throttle']);
+        $GLOBALS['__bcc_fig_viewer'] = 0;
+        $this->send(['feed' => [1]]);
+        self::assertSame(
+            [['post_views', 12, 300], ['post_views', 12, 300], ['post_views', 30, 300]],
+            $GLOBALS['__bcc_pv']['throttle']
+        );
 
         $GLOBALS['__bcc_pv']['written'] = [];
         $GLOBALS['__bcc_pv']['allow']   = false;

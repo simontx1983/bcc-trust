@@ -46,15 +46,17 @@ final class PostViewBeaconEndpoint
     private const ROUTE_PATH      = '/posts/views';
 
     /**
-     * Requests per member, or per network when signed out. The client sends
-     * at most one every 30 seconds (10 in this window), so 30 leaves room for
-     * several readers on one network.
+     * Requests in the window: per member, or per network when signed out.
+     * The client sends at most one every 30 seconds (10 in this window). A
+     * network gets more, because several readers can share it. Repeats are not
+     * recognised, so this is also the most one member can add to a post.
      *
      * ⛔ The key names no post, and must never do so: it would then say who
      * read what.
      */
-    private const RATE_LIMIT  = 30;
-    private const RATE_WINDOW = 300;
+    private const MEMBER_LIMIT  = 12;
+    private const NETWORK_LIMIT = 30;
+    private const RATE_WINDOW   = 300;
 
     public static function register(): void
     {
@@ -74,15 +76,17 @@ final class PostViewBeaconEndpoint
 
     public function handle(WP_REST_Request $request): WP_REST_Response
     {
-        $views = self::parse($request->get_param('views'));
+        $views    = self::parse($request->get_param('views'));
+        $viewerId = get_current_user_id();
+        $limit    = $viewerId > 0 ? self::MEMBER_LIMIT : self::NETWORK_LIMIT;
 
         if ($views !== null
             && PostViewRecorder::enabled()
             // ⚠ Over the limit is still 204, not 429: the client has nothing
             // useful to do with a refusal, the views are simply lost.
-            && \BCC\Core\Security\Throttle::allow('post_views', self::RATE_LIMIT, self::RATE_WINDOW)
+            && \BCC\Core\Security\Throttle::allow('post_views', $limit, self::RATE_WINDOW)
         ) {
-            PostViewRecorder::record($views, get_current_user_id());
+            PostViewRecorder::record($views, $viewerId);
         }
 
         // `private, no-store`: an intermediary must not keep this answer.

@@ -10,6 +10,7 @@ use BCC\Trust\Core\REST\PostViewBeaconEndpoint;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
+use BCC\Trust\Core\Security\RateLimiter;
 use BCC\Trust\Core\Services\FeedItemReportVisibility;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Services\GroupsService;
@@ -249,13 +250,31 @@ final class PostViewAudienceIntegrationTest extends TestCase
         self::assertSame(0, $this->views());
     }
 
+    /**
+     * A member's 12th request in five minutes counts and the 13th doesn't; a
+     * network's 30th counts and the 31st doesn't. Each answers 204 (send()).
+     * All come from one address, and no counter is shared: not by two
+     * members, and not by a member and the network.
+     */
     public function testOverTheThrottlesLimitNothingIsCounted(): void
     {
-        for ($i = 0; $i < 31; $i++) {
-            $this->send([self::ACT_ID], self::STRANGER);
-        }
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+        $now = time();
+        RateLimiter::setClockForTesting(static fn (): int => $now - $now % 300 + 30);
 
-        self::assertSame(30, $this->views());
+        try {
+            $counted = 0;
+            foreach ([[self::STRANGER, 12], [0, 30], [self::MEMBER, 12]] as [$viewer, $limit]) {
+                for ($i = 1; $i <= $limit; $i++) {
+                    $this->send([self::ACT_ID], $viewer);
+                    self::assertSame(++$counted, $this->views(), "request {$i} of reader {$viewer} counts");
+                }
+                $this->send([self::ACT_ID], $viewer);
+                self::assertSame($counted, $this->views(), "and the next one of reader {$viewer} doesn't");
+            }
+        } finally {
+            RateLimiter::setClockForTesting(null);
+        }
     }
 
     /** @return bool whether the view was counted */
