@@ -231,15 +231,24 @@ final class RemovalRequestRepository
                 AND NOT EXISTS (SELECT 1 FROM " . TableRegistry::blockedFiles() . ' f WHERE f.block = %s AND f.request_id = %d)', $block, $id, $block, $id);
     }
 
+    /** Which requests need a block. Takes the block twice. */
+    public static function needsBlock(): string
+    {
+        return '(also_block = %s OR id IN (SELECT f.request_id FROM ' . TableRegistry::blockedFiles() . ' f WHERE f.block = %s))';
+    }
+
     /**
-     * Every closed request that needs this block is open again, and it rings.
+     * A picture of this block comes back. Every closed request that needs it
+     * is open again: nobody has it, so it rings. Where one person has asked to
+     * close it, the other one must be asked anew.
      *
      * @throws RepositoryException
      */
     public function reopenAllWith(string $block): void
     {
-        $this->write('UPDATE ' . TableRegistry::removalRequests() . " SET outcome = '', closed_by = 0, closed_at = NULL, asked_by = 0, asked_for = '', rung_at = NULL
-              WHERE closed_at IS NOT NULL AND (also_block = %s OR id IN (SELECT f.request_id FROM " . TableRegistry::blockedFiles() . ' f WHERE f.block = %s))', $block, $block);
+        $this->write('UPDATE ' . TableRegistry::removalRequests() . " SET asked_for = '' WHERE closed_at IS NULL AND " . self::needsBlock(), $block, $block);
+        $this->write('UPDATE ' . TableRegistry::removalRequests() . " SET outcome = '', closed_by = 0, closed_at = NULL, asked_by = 0, asked_for = '', taken_by = 0, taken_at = NULL, rung_at = NULL
+              WHERE closed_at IS NOT NULL AND " . self::needsBlock(), $block, $block);
     }
 
     /**

@@ -47,6 +47,29 @@ final class RemovalRequestLogRepository
     }
 
     /**
+     * The same step for every closed request that needs this block.
+     *
+     * @throws RepositoryException when it was not written down
+     */
+    public function addToClosedWith(string $block, int $userId, string $step, string $at): void
+    {
+        global $wpdb;
+
+        $saved = $wpdb->query((string) $wpdb->prepare(
+            'INSERT INTO ' . TableRegistry::removalRequestLog() . ' (request_id, user_id, step, done_at)
+             SELECT id, %d, %s, %s FROM ' . TableRegistry::removalRequests() . ' WHERE closed_at IS NOT NULL AND ' . RemovalRequestRepository::needsBlock(),
+            $userId,
+            $step,
+            $at,
+            $block,
+            $block
+        ));
+        if ($saved === false) {
+            throw new RepositoryException('A step was not written down.');
+        }
+    }
+
+    /**
      * @return list<array{user_id: int, step: string, note: string, at: string}> newest first
      * @throws RepositoryReadFailure
      */

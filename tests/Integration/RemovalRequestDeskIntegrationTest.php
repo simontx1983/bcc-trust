@@ -255,9 +255,9 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         self::assertSame([PictureBlockService::RESTORED, 0], [$undone['result']['status'], $undone['request']['blocks'][0]['closed']]);
         self::assertSame([null, null, null], [$undone['request']['closed_at'], $undone['request']['closed_by'], $undone['request']['outcome']], 'it is open again');
         self::assertFileExists($this->picture());
-        self::assertSame(['3 asked_to_block', '3 result', '3 searched', '3 removed', '4 asked_to_bring_back', '4 result'], self::steps());
+        self::assertSame(['3 asked_to_block', '3 result', '3 searched', '3 removed', '4 asked_to_bring_back', '4 opened_again', '4 result'], self::steps());
         self::assertStringNotContainsString('bcc.test', (string) json_encode($GLOBALS['wpdb']->get_col('SELECT note FROM ' . TableRegistry::removalRequestLog())), 'notes are encrypted');
-        self::assertSame(self::PLACE, $this->desk()->open($id, self::FIRST)['steps'][6]['note']);
+        self::assertSame(self::PLACE, $this->desk()->open($id, self::FIRST)['steps'][7]['note']);
     }
 
     public function testAnotherAddressCanBeBlocked(): void
@@ -343,6 +343,25 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         self::assertSame('closed', $this->desk()->act($id, self::FIRST, 'close', ['outcome' => 'refused', 'reason' => 'It shows a house'])['result']['status']);
     }
 
+    public function testOneThatIsClosedWhileItsPictureComesBackIsOpenAgain(): void
+    {
+        global $wpdb;
+        $id    = self::request();
+        $block = $this->desk()->act($id, self::FIRST, 'block', [])['request']['blocks'][0]['block'];
+        // At the moment the file is back, somebody closes the request.
+        self::assertNotFalse($wpdb->query('CREATE TRIGGER rr_closes AFTER UPDATE ON ' . TableRegistry::blockedFiles() . ' FOR EACH ROW
+            UPDATE ' . TableRegistry::removalRequests() . " SET outcome = 'removed', closed_by = 4, closed_at = '2027-01-02 10:00:00'"), $wpdb->last_error);
+        try {
+            $undone = $this->desk()->act($id, self::FIRST, 'undo', ['block' => $block]);
+        } finally {
+            $wpdb->query('DROP TRIGGER rr_closes');
+        }
+
+        self::assertSame(PictureBlockService::RESTORED, $undone['result']['status']);
+        self::assertSame([null, 'Person 3'], [$undone['request']['closed_at'], $undone['request']['taken_by']]);
+        self::assertContains('3 opened_again', self::steps());
+    }
+
     public function testBringingBackLeavesAnOpenQuestionToTheOtherPerson(): void
     {
         $id = self::request();
@@ -354,6 +373,8 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         self::assertSame(PictureBlockService::RESTORED, $this->desk()->act($id, self::SECOND, 'undo', ['block' => $closed['block']])['result']['status']);
 
         self::assertSame((string) self::FIRST, self::column('asked_by'), 'so it keeps ringing');
+        $this->desk()->act($id, self::SECOND, 'block', []);
+        self::assertSame('waits_for_second', $this->desk()->act($id, self::SECOND, 'close', ['outcome' => 'removed', 'reason' => 'It is the one'])['result']['status'], 'the first yes was for what was offline then');
     }
 
     public function testTwoRequestsForOnePictureShareItsBlock(): void
@@ -374,6 +395,8 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         $undone = $this->desk()->act($first, self::FIRST, 'undo', ['block' => $block['block']]);
         self::assertSame([PictureBlockService::RESTORED, 1], [$undone['result']['status'], $undone['request']['blocks'][0]['others']]);
         self::assertSame([$first, $second], array_column($this->desk()->page(true, 1)['items'], 'id'), 'the second one is open again, the third is not');
+        self::assertSame(['Person 3', null], array_column($this->desk()->page(true, 1)['items'], 'taken_by'), 'so it rings');
+        self::assertSame('opened_again', $this->desk()->open($second, self::SECOND)['steps'][1]['step']);
         self::assertSame('waits_for_second', $this->desk()->act($second, self::FIRST, 'close', ['outcome' => 'refused', 'reason' => 'It shows a house'])['result']['status']);
     }
 

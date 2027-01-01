@@ -185,9 +185,26 @@ final class RemovalRequestDesk
             return self::notFound();
         }
         $this->step($id, $userId, 'asked_to_bring_back', $ours);
-        $this->requests->reopenAllWith($ours);
+        $this->reopen($id, $userId, $ours);
+        $result = $this->pictures->undo($ours, $userId);
+        // Somebody can have closed one while the files moved.
+        $this->reopen($id, $userId, $ours);
 
-        return $this->came($id, $userId, $this->pictures->undo($ours, $userId));
+        return $this->came($id, $userId, $result);
+    }
+
+    /**
+     * Opens every closed request that needs this block. Whoever brings the
+     * picture back has this one, the others ring.
+     *
+     * @throws RepositoryException
+     */
+    private function reopen(int $id, int $userId, string $block): void
+    {
+        $at = gmdate('Y-m-d H:i:s');
+        $this->log->addToClosedWith($block, $userId, 'opened_again', $at);
+        $this->requests->reopenAllWith($block);
+        $this->requests->take($id, $userId, $at);
     }
 
     /**
