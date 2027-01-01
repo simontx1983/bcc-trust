@@ -93,7 +93,7 @@ final class GroupInteractionGate
             return self::notFound();
         }
         $post    = self::postRow($postActId);
-        $refusal = self::profilePostRefusal($userId, $post, $takingBackOwn, $profilePosts, self::NOT_FOUND_POST);
+        $refusal = self::profilePostRefusal($userId, $postActId, $post, $takingBackOwn, $profilePosts, self::NOT_FOUND_POST);
         if ($refusal !== null) {
             return $refusal;
         }
@@ -173,7 +173,7 @@ final class GroupInteractionGate
         }
 
         $post    = self::postRow($parentActId);
-        $refusal = self::profilePostRefusal($userId, $post, $takingBackOwn, $profilePosts, self::NOT_FOUND_COMMENT);
+        $refusal = self::profilePostRefusal($userId, $parentActId, $post, $takingBackOwn, $profilePosts, self::NOT_FOUND_COMMENT);
         if ($refusal !== null) {
             return $refusal;
         }
@@ -199,18 +199,22 @@ final class GroupInteractionGate
     /**
      * A post on somebody's profile, and a comment under it, follow that
      * profile as well: {@see ProfilePostAccess::maySee()}. Null for every
-     * other post.
+     * other post. A post whose row could not be read may be either: try again.
      *
      * Taking back one's own asks for the profile only, so that a block or a
      * suspension doesn't hold on to somebody's stoke.
      */
     private static function profilePostRefusal(
         int $userId,
+        int $postActId,
         ?object $post,
         bool $takingBackOwn,
         bool $profilePosts,
         string $notFoundMessage
     ): ?WP_REST_Response {
+        if ($post === null && $postActId > 0) {
+            return self::unavailable();
+        }
         if ($post === null || !ProfilePostAccess::isProfilePost($post)) {
             return null;
         }

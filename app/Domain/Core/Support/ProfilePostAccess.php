@@ -28,7 +28,9 @@ if (!defined('ABSPATH')) {
  * ⚠ CURRENT VIEWER ONLY, except wouldShowTo(). PeepSo answers for the
  * signed-in member, so a $viewerId that isn't the request's user gets "no".
  *
- * ⚠ A read that can't answer never opens anything.
+ * ⚠ A read that can't answer never opens anything, with one exception: the
+ * suspension of an author, which hides nothing when it can't be read. That
+ * is the rule of the whole site ({@see ProfileAccess::suspendedAuthorsHiddenFrom()}).
  */
 final class ProfilePostAccess
 {
@@ -124,8 +126,8 @@ final class ProfilePostAccess
      * maySee() for somebody who isn't the request's user: whoever a bell
      * about this post would go to. Stricter where PeepSo can't be asked
      * about somebody else (the level "friends", a site administrator's
-     * exception), and a check that can't be read is a no: a missing bell is
-     * the cheap mistake.
+     * exception), and a level or a block that can't be read is a no: a
+     * missing bell is the cheap mistake.
      */
     public static function wouldShowTo(int $memberId, object $post): bool
     {

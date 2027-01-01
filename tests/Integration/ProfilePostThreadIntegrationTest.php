@@ -311,6 +311,26 @@ final class ProfilePostThreadIntegrationTest extends TestCase
         }
     }
 
+    /** Without its row nobody can say whether the post is on a profile. */
+    public function testAnUnreadablePostTakesNoStokeForNow(): void
+    {
+        $this->comment(0, self::TALKER);
+        $stokes = [
+            'the post'    => static fn () => GroupInteractionGate::check(self::READER, self::POST, false, true),
+            'its comment' => static fn () => GroupInteractionGate::checkComment(self::READER, self::FIRST, false, true),
+            'taking back' => static fn () => GroupInteractionGate::check(self::READER, self::POST, true, true),
+        ];
+        foreach ($stokes as $what => $ask) {
+            self::assertNull($this->gate(self::READER, $ask), $what);
+        }
+
+        // The plain read of the row, not the two before it: is it a feed item, and who is its audience.
+        $GLOBALS['wpdb']->failQueriesMatching = "/<> 'invalid'\\s+LIMIT 1/";
+        foreach ($stokes as $what => $ask) {
+            self::assertSame(503, $this->gate(self::READER, $ask), $what);
+        }
+    }
+
     /** A block doesn't hold on to somebody's stoke; a closed profile does. */
     public function testAStokeCanBeTakenBackAfterABlock(): void
     {
