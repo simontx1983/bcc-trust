@@ -230,35 +230,56 @@ final class AccountRecoveryService
      * (PendingEmailService::whileHoldingAddress()): two requests for the same
      * address never both get it.
      *
+     * The member's yes to "18 or older, and the Terms" is written in the same
+     * step ({@see TermsConfirmation::createWithRecord()}). While it is
+     * required, a caller that does not pass it gets NOT_CONFIRMED and nothing
+     * is created: a way to sign up that forgets it is refused here.
+     *
      * @param array<string, mixed> $userdata as for wp_insert_user(); a record of its own in
      *        `meta_input` is replaced
+     * @param array{terms: string, privacy: string}|null $confirmedTexts the versions the member
+     *        said yes to in this request ({@see TermsConfirmation::shownIn()}), null for no yes
      * @return int|\WP_Error the new user id, or the error wp_insert_user() gave
      */
-    public static function createAccount(array $userdata, bool $memberChoseThePassword): int|\WP_Error
-    {
+    public static function createAccount(
+        array $userdata,
+        bool $memberChoseThePassword,
+        ?array $confirmedTexts = null
+    ): int|\WP_Error {
+        if ($confirmedTexts === null && TermsConfirmation::isRequired()) {
+            return new \WP_Error(TermsConfirmation::NOT_CONFIRMED, TermsConfirmation::NOT_CONFIRMED_MESSAGE);
+        }
+
         $meta = isset($userdata['meta_input']) && is_array($userdata['meta_input']) ? $userdata['meta_input'] : [];
         $meta[self::META_HAS_PASSWORD] = $memberChoseThePassword ? '1' : '0';
         $userdata['meta_input']        = $meta;
 
         $email = (string) ($userdata['user_email'] ?? '');
         if (!self::isUsableEmail($email)) {
-            return self::insertAccount($userdata);
+            return self::insertAccount($userdata, $confirmedTexts);
         }
 
         return PendingEmailService::whileHoldingAddress(
             $email,
-            static fn (): int|\WP_Error => self::insertAccount($userdata),
+            static fn (): int|\WP_Error => self::insertAccount($userdata, $confirmedTexts),
             static fn (): \WP_Error => new \WP_Error(self::ADDRESS_BUSY, 'The address is being used by another request.')
         );
     }
 
-    /** @param array<string, mixed> $userdata */
-    private static function insertAccount(array $userdata): int|\WP_Error
+    /**
+     * @param array<string, mixed> $userdata
+     * @param array{terms: string, privacy: string}|null $confirmedTexts
+     */
+    private static function insertAccount(array $userdata, ?array $confirmedTexts): int|\WP_Error
     {
         $outer                 = self::$creatingAccount;
         self::$creatingAccount = true;
         try {
-            return wp_insert_user($userdata);
+            return TermsConfirmation::createWithRecord(
+                $userdata,
+                $confirmedTexts,
+                static fn (array $data): int|\WP_Error => wp_insert_user($data)
+            );
         } finally {
             self::$creatingAccount = $outer;
         }

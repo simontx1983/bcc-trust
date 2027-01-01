@@ -1647,6 +1647,9 @@ final class Plugin
         // half of the frontend's localStorage∪server "seen" union.
         \BCC\Trust\Core\REST\MeToursSeenEndpoint::register();
 
+        // POST /me/terms-confirmation: the answer to "18 or older, and the Terms".
+        \BCC\Trust\Core\REST\MyTermsConfirmationEndpoint::register();
+
         // Stoke — POST/DELETE /feed/{id}/stoke. NOT a reaction-kind
         // write (accumulates, capped, own bcc_trust_stokes table via
         // StokeRepository); cosmetic for trust, real feed-ranking input.

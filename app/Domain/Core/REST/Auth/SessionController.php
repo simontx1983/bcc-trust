@@ -260,6 +260,7 @@ final class SessionController
             // the suspension notice from this flag. Every write gate refuses.
             'suspended'        => AuthSupport::resolveSuspended($userId),
             'can_moderate'     => AuthSupport::resolveCanModerate($userId),
+            ...AuthSupport::termsPendingFlag($userId),
             'expires_at'       => $exp,
         ]));
     }
@@ -538,6 +539,7 @@ final class SessionController
             'token_type' => 'Bearer',
             'suspended'  => AuthSupport::resolveSuspended($userId),
             'can_moderate' => AuthSupport::resolveCanModerate($userId),
+            ...AuthSupport::termsPendingFlag($userId),
         ]);
         $response->header('Cache-Control', 'no-store');
 

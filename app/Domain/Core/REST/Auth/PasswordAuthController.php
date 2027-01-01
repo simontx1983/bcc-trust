@@ -28,6 +28,7 @@ use BCC\Trust\Core\Security\TurnstileVerifier;
 use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Services\HandleService;
+use BCC\Trust\Core\Services\TermsConfirmation;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\BearerAuth;
 use BCC\Trust\Core\Support\FrontendRedirect;
@@ -166,6 +167,12 @@ final class PasswordAuthController
             return ApiResponse::error('bcc_rate_limited', 'Too many signups. Please wait.', 429);
         }
 
+        // Before anything is stored or used up.
+        $refusal = TermsConfirmation::signUpRefusal($request);
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
         $email       = sanitize_email((string) $request->get_param('email'));
         $password    = AuthSupport::typedPassword($request->get_param('password'));
         $handle      = strtolower(trim((string) $request->get_param('handle')));
@@ -250,7 +257,7 @@ final class PasswordAuthController
             'meta_input'   => [
                 HandleService::META_HANDLE => $handle,
             ],
-        ], true); // the member chose this password
+        ], true, TermsConfirmation::shownIn($request)); // the member chose this password
 
         if (is_wp_error($userId)) {
             $code = $userId->get_error_code();
@@ -679,6 +686,7 @@ final class PasswordAuthController
                 // the suspension notice from this flag. Every write gate refuses.
                 'suspended'        => AuthSupport::resolveSuspended($userId),
                 'can_moderate'     => AuthSupport::resolveCanModerate($userId),
+                ...AuthSupport::termsPendingFlag($userId),
             ]);
             $response->header('Cache-Control', 'no-store');
 

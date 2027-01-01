@@ -54,12 +54,15 @@ final class HandleOnRegisterWiringTest extends TestCase
         ];
     }
 
-    /** The createAccount([...], bool) call's meta_input array, as source. */
+    /** What follows the userdata: whether the member knows the password, then the texts they agreed to. */
+    private const END = '\\], (?:true|false), TermsConfirmation::shownIn\\(\\$request\\)\\);';
+
+    /** The createAccount([...], bool, texts) call's meta_input array, as source. */
     private static function metaInput(string $src): string
     {
         self::assertSame(
             1,
-            preg_match("/AccountRecoveryService::createAccount\(\[(?:(?!\], (?:true|false)\);).)*'meta_input'\s*=>\s*\[(.*?)\]\s*,?\s*\], (?:true|false)\);/s", $src, $m),
+            preg_match("/AccountRecoveryService::createAccount\(\[(?:(?!" . self::END . ").)*'meta_input'\s*=>\s*\[(.*?)\]\s*,?\s*" . self::END . '/s', $src, $m),
             'one createAccount call with a meta_input array'
         );
         return $m[1];
@@ -97,7 +100,7 @@ final class HandleOnRegisterWiringTest extends TestCase
         $knows = $hasPassword === '1' ? 'true' : 'false';
 
         self::assertSame(1, substr_count($src, 'AccountRecoveryService::createAccount('), 'one shared creator call');
-        self::assertMatchesRegularExpression('/\], ' . $knows . '\); \/\/ /', $src, "the member knows the password: {$knows}");
+        self::assertMatchesRegularExpression('/\], ' . $knows . ', TermsConfirmation::shownIn\(\$request\)\); \/\/ /', $src, "the member knows the password: {$knows}");
         // Never again by hand: a record passed in meta_input is the second row.
         self::assertStringNotContainsString('META_HAS_PASSWORD', self::metaInput($src));
         self::assertStringNotContainsString('wp_insert_user(', preg_replace('~//[^\n]*|/\*.*?\*/~s', '', $src) ?? '', 'accounts are only created through the shared creator');

@@ -91,6 +91,7 @@ namespace {
         {
             $GLOBALS['__bcc_wl']['inserted'][]       = (string) $data['user_login'];
             $GLOBALS['__bcc_wl']['inserted_email'][] = (string) ($data['user_email'] ?? '');
+            $GLOBALS['__bcc_wl']['inserted_meta'][]  = $data['meta_input'] ?? [];
             // F-294 tests opt in to a successful insert (user 500) to reach
             // the wallet-link step; everything else keeps the old failure.
             if (!empty($GLOBALS['__bcc_wl']['insert_ok'])) {

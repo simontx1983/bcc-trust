@@ -570,6 +570,19 @@ final class AuthSupport
     }
 
     /**
+     * `terms_pending: true` for a member who is asked to confirm that they
+     * are 18 or older and agree to the Terms, next to `suspended` in every
+     * response that carries it. Left out for everybody else, and when it is
+     * not known: this is display, and TermsConfirmationGate asks on its own.
+     *
+     * @return array{terms_pending?: true}
+     */
+    public static function termsPendingFlag(int $userId): array
+    {
+        return \BCC\Trust\Core\Services\TermsConfirmation::isPending($userId) === true ? ['terms_pending' => true] : [];
+    }
+
+    /**
      * Resolve the in_good_standing boolean for the auth response. Reads
      * the user's reputation tier (single repo call) and routes through
      * the canonical UserViewService::isInGoodStanding tier-mapping so
@@ -717,6 +730,7 @@ final class AuthSupport
             // the suspension notice from this flag. Every write gate refuses.
             'suspended'        => self::resolveSuspended($userId),
             'can_moderate'     => self::resolveCanModerate($userId),
+            ...self::termsPendingFlag($userId),
             // How many wallets are linked to the account the caller just
             // proved the email of. > 0 tells the frontend to show "this
             // account has a wallet linked — is it yours?" (it lists them via

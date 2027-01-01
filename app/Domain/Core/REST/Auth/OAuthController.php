@@ -25,6 +25,7 @@ use BCC\Trust\Core\Services\AccountSecurityMailer;
 use BCC\Trust\Core\Services\AuthMailer;
 use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Services\OAuthIdentity;
+use BCC\Trust\Core\Services\TermsConfirmation;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FrontendRedirect;
 use BCC\Trust\Core\Support\JwtToken;
@@ -392,6 +393,7 @@ final class OAuthController
                 // the suspension notice from this flag. Every write gate refuses.
                 'suspended'        => AuthSupport::resolveSuspended($userId),
                 'can_moderate'     => AuthSupport::resolveCanModerate($userId),
+                ...AuthSupport::termsPendingFlag($userId),
             ]);
             $response->header('Cache-Control', 'no-store');
             return $response;
@@ -472,6 +474,12 @@ final class OAuthController
     {
         if (!\BCC\Core\Security\Throttle::allow('oauth_complete', AuthSupport::OAUTH_COMPLETE_RATE_LIMIT, 60)) {
             return ApiResponse::error('bcc_rate_limited', 'Too many requests. Please wait.', 429);
+        }
+
+        // Before anything is stored or used up.
+        $refusal = TermsConfirmation::signUpRefusal($request);
+        if ($refusal !== null) {
+            return $refusal;
         }
 
         $providerToken = sanitize_text_field((string) $request->get_param('provider_token'));
@@ -603,6 +611,7 @@ final class OAuthController
             // the suspension notice from this flag. Every write gate refuses.
             'suspended'        => AuthSupport::resolveSuspended($userId),
             'can_moderate'     => AuthSupport::resolveCanModerate($userId),
+            ...AuthSupport::termsPendingFlag($userId),
         ], 201);
         $response->header('Cache-Control', 'no-store');
 
@@ -733,7 +742,7 @@ final class OAuthController
                     HandleService::META_HANDLE => $handle,
                     ...$waiting,
                 ],
-            ], false); // the password above is random and never shown
+            ], false, TermsConfirmation::shownIn($request)); // the password above is random and never shown
 
             if (is_wp_error($userId)) {
                 $code = $userId->get_error_code();

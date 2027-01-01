@@ -191,6 +191,7 @@ final class TwoFactorController
             // the suspension notice from this flag. Every write gate refuses.
             'suspended'        => AuthSupport::resolveSuspended($userId),
             'can_moderate'     => AuthSupport::resolveCanModerate($userId),
+            ...AuthSupport::termsPendingFlag($userId),
         ]);
         $response->header('Cache-Control', 'no-store');
 
