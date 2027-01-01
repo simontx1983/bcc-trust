@@ -2527,6 +2527,15 @@ if (defined('WP_CLI') && WP_CLI) {
         \BCC\Trust\Core\CLI\AttestationOrphansCommand::class
     );
 
+    // Counts what an end date would take and switches its daily clean-up on
+    // (Services\RetentionLimits). THIS IS ITS ONLY ENTRY POINT. Counts only by
+    // default; --apply needs the --confirm token and a --user-id holding
+    // manage_options (ApplyGuard). Nothing is switched on by a deploy.
+    \WP_CLI::add_command(
+        'bcc-trust retention',
+        \BCC\Trust\Core\CLI\RetentionCommand::class
+    );
+
     // S2, the breach switch: refuse every session issued up to now, for
     // every member, and remove every WordPress session, application password
     // and push subscription. THIS IS ITS ONLY ENTRY POINT: no REST route,

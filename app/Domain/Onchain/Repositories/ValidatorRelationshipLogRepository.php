@@ -274,33 +274,36 @@ final class ValidatorRelationshipLogRepository
     }
 
     /**
-     * The members refused on this page because of a claiming hold, newest
-     * first, since $sinceUtc.
+     * Refused claims on a held key recorded here, before they went to the
+     * security log ({@see \BCC\Trust\Onchain\Services\ClaimHolds::noteTry()}).
+     * They are part of this log and stay with it.
      *
-     * @return list<array{user_id: int, hold_id: int}>
      * @throws RepositoryReadFailure
      */
-    public static function claimHoldTries(int $pageId, string $sinceUtc, int $limit): array
+    public static function countClaimHoldTries(): int
     {
         global $wpdb;
-        $rows  = self::runRead($wpdb->prepare(
-            'SELECT subject_user_id, payload FROM ' . self::table() . " WHERE page_id = %d AND action = %s AND created_at >= %s ORDER BY seq DESC LIMIT %d",
-            $pageId,
-            self::CLAIM_HOLD_TRY,
-            $sinceUtc,
-            self::bounded($limit)
-        ), __FUNCTION__, true);
-        $tries = [];
-        foreach ($rows as $row) {
-            $values  = get_object_vars($row);
-            $payload = json_decode((string) ($values['payload'] ?? ''), true);
-            $tries[] = [
-                'user_id' => (int) ($values['subject_user_id'] ?? 0),
-                'hold_id' => is_array($payload) ? (int) ($payload['hold_id'] ?? 0) : 0,
-            ];
-        }
 
-        return $tries;
+        return (int) self::runReadVar($wpdb->prepare(
+            'SELECT COUNT(*) FROM ' . self::table() . ' WHERE action = %s',
+            self::CLAIM_HOLD_TRY
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * Is there a row about this member, or one they caused?
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function namesMember(int $userId): bool
+    {
+        global $wpdb;
+
+        return self::runReadVar($wpdb->prepare(
+            'SELECT 1 FROM ' . self::table() . ' WHERE subject_user_id = %d UNION ALL SELECT 1 FROM ' . self::table() . ' WHERE actor_user_id = %d LIMIT 1',
+            $userId,
+            $userId
+        ), __FUNCTION__, true) !== null;
     }
 
     /**

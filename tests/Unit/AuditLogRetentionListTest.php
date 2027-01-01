@@ -22,7 +22,7 @@ final class AuditLogRetentionListTest extends TestCase
     private const DELETED = [
         'abandoned_signup_reclaimed', 'account_deleted', 'account_email_change_requested', 'account_email_changed',
         'account_password_changed', 'announcement_comment_removed_by_author', 'attestation_reaffirmed',
-        'automation_detected', 'content_auto_hidden', 'contribution_recovery_adjustment', 'cron_schedule_self_healed',
+        'automation_detected', 'claim_hold_try', 'content_auto_hidden', 'contribution_recovery_adjustment', 'cron_schedule_self_healed',
         'daily_fraud_high_risk', 'device_sharing_detected', 'downvote_velocity_alert', 'email_verified',
         'flag_created', 'fraud_analysis_vote', 'github_disconnected', 'github_verified',
         'group_create', 'group_invite_accepted', 'group_invite_revoked', 'group_invite_sent', 'group_join',
@@ -33,7 +33,7 @@ final class AuditLogRetentionListTest extends TestCase
         'page_flag_removed', 'password_reset_completed', 'password_reset_requested', 'rate_limit_exceeded',
         'recalc_batch_complete', 'recalc_quarantine_reset', 'recalc_quarantined', 'recovery_email_confirmed',
         'recovery_email_requested', 'retroactive_correction_dispatched', 'score_velocity_alert',
-        'server_fingerprint_shared', 'sessions_revoke_failed', 'sessions_revoked_all', 'user_blocked', 'user_unblocked',
+        'server_fingerprint_shared', 'sessions_revoke_failed', 'sessions_revoked_all', 'unconfirmed_signup_deleted', 'user_blocked', 'user_unblocked',
         'validator_group_created', 'validator_group_join', 'validator_group_leave', 'validator_group_min_stake_changed',
         'validator_group_revoked', 'validator_step_up_started', 'vmq_delivery_failed', 'vmq_suppressed',
         'voter_diversity_alert', 'wallet_linked', 'wallet_unlinked', 'x_disconnected', 'x_verified',

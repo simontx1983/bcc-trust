@@ -94,11 +94,12 @@ class AuditLogger {
      *     genuinely carries no context", not "the context was lost".
      *
      * @param  array<string, mixed> $meta Treated as REQUIRED when non-empty.
+     * @param  bool $withAddress False: the entry is written without the IP address.
      * @return int|null Row id on a fully-recorded audit; null if the caller
      *                  must treat the audit as having failed and roll back.
      */
-    public static function logChecked(string $action, ?int $targetId = null, array $meta = [], ?string $targetType = null, ?int $userId = null): ?int {
-        return self::write($action, $targetId, $meta, $targetType, $userId, true);
+    public static function logChecked(string $action, ?int $targetId = null, array $meta = [], ?string $targetType = null, ?int $userId = null, bool $withAddress = true): ?int {
+        return self::write($action, $targetId, $meta, $targetType, $userId, true, $withAddress);
     }
 
     /**
@@ -108,13 +109,13 @@ class AuditLogger {
      *                              write instead of degrading to meta = NULL.
      * @return int|null Inserted row id, or null on any failure.
      */
-    private static function write(string $action, ?int $targetId, array $meta, ?string $targetType, ?int $userId, bool $requireMeta): ?int {
+    private static function write(string $action, ?int $targetId, array $meta, ?string $targetType, ?int $userId, bool $requireMeta, bool $withAddress = true): ?int {
         if (!self::tableExists()) {
             return null;
         }
 
         $currentUserId = $userId ?? get_current_user_id();
-        $ip = self::getIp();
+        $ip = $withAddress ? self::getIp() : 'unknown';
 
         // Convert IP to binary for storage
         $ipBinary = null;

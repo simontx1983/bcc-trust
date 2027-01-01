@@ -174,6 +174,11 @@ define('BCC_TRUST_CLEANUP_SUSPENSIONS', 30);
 // ledger + its horizon were removed in the reputation cutover.)
 define('BCC_TRUST_CLEANUP_SCORE_EVENTS', 90);
 define('BCC_TRUST_CLEANUP_CONTENT_REPORTS', 90);
+// These three are off until each is switched on by itself: `wp bcc-trust retention`
+// (Services\RetentionLimits). Where the Privacy page names a number, change the two together.
+define('BCC_TRUST_CLEANUP_REVIEW_ADDRESS_MONTHS', 12);
+define('BCC_TRUST_CLEANUP_HOLD_ATTEMPT_MONTHS', 12);
+define('BCC_TRUST_CLEANUP_UNCONFIRMED_SIGNUPS', 30);
 
 // ======================================================
 // ADMIN UI SETTINGS

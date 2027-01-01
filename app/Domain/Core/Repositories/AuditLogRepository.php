@@ -181,6 +181,35 @@ class AuditLogRepository {
     }
 
     /**
+     * The members refused on this page because of a claiming hold, newest
+     * first, since $sinceUtc ({@see \BCC\Trust\Onchain\Services\ClaimHolds::noteTry()}).
+     *
+     * @return list<array{user_id: int, hold_id: int}>
+     * @throws RepositoryReadFailure
+     */
+    public function claimHoldTries( int $pageId, string $sinceUtc, int $limit ): array {
+        global $wpdb;
+        $rows = self::runRead( $wpdb->prepare(
+            "SELECT user_id, meta FROM {$this->table}
+              WHERE target_type = 'page' AND target_id = %d AND action = 'claim_hold_try' AND created_at >= %s
+              ORDER BY id DESC LIMIT %d",
+            $pageId,
+            $sinceUtc,
+            max( 1, $limit )
+        ), __FUNCTION__, true );
+
+        return array_map( static function ( object $row ): array {
+            $v    = get_object_vars( $row );
+            $meta = json_decode( (string) ( $v['meta'] ?? '' ), true );
+
+            return [
+                'user_id' => (int) ( $v['user_id'] ?? 0 ),
+                'hold_id' => is_array( $meta ) ? (int) ( $meta['hold_id'] ?? 0 ) : 0,
+            ];
+        }, $rows );
+    }
+
+    /**
      * Get the last error from the underlying wpdb instance.
      */
     public function getLastError(): string {
