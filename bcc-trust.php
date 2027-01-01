@@ -1783,6 +1783,10 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // WordPressSignInGate.
 \BCC\Trust\Core\Security\WordPressSignInGate::register();
 
+// Deleting an account never hands a member's content, or a claimed page, to
+// another account: wp-admin, WP-CLI and WordPress's own REST route.
+\BCC\Trust\Core\Security\ContentHandoverGate::register();
+
 // Security review 2026-11-19: WordPress's own front end on the cms host
 // serves no feeds (they 301 to the app), names no WordPress version and
 // links no feeds from its head; see WordPressFrontEndGate.
