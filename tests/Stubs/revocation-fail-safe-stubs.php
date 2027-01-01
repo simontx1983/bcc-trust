@@ -141,6 +141,10 @@ namespace {
             public static array $gateConfigs = [];
             /** @var array<int, \BCC\Trust\Onchain\ValueObjects\GateIdentity> */
             public static array $identities = [];
+            /** @var array<int, object> collectionId => row, what the collection read finds */
+            public static array $collections = [];
+            /** @var list<list<int>> the ids of every collection read, in order */
+            public static array $collectionReads = [];
             /** @var array<int, list<object>> groupId => ordered member rows {user_id, role} */
             public static array $members = [];
             /** @var array<int, true>|null groups that are not published; null = the read fails */
@@ -215,6 +219,7 @@ namespace {
                 self::$maxRequestsPerRead = 1;
                 self::$fetcherCalls = [];
                 self::$gateConfigs = self::$identities = self::$members = [];
+                self::$collections = self::$collectionReads = [];
                 self::$notPublished = [];
                 self::$leaves = self::$joins = self::$audit = [];
                 $GLOBALS['__bcc_sched'] = [];
@@ -969,13 +974,35 @@ namespace BCC\Trust\Onchain\Repositories {
                 return $chainId === null ? null : (object) ['id' => (string) $collectionId, 'chain_id' => (string) $chainId];
             }
 
+            /** null = no such collection; a failed read throws. */
+            public static function findByIdOrThrow(int $id): ?object
+            {
+                \BccRevokeWorld::$collectionReads[] = [$id];
+                if (\BccRevokeWorld::$failCollectionRead) {
+                    throw new RepositoryReadFailure(self::class, 'findByIdOrThrow', 'injected fault');
+                }
+
+                return \BccRevokeWorld::$collections[$id] ?? null;
+            }
+
             /**
+             * A failed read answers with no rows, like the real one.
+             *
              * @param list<int> $ids
              * @return array<int, object>
              */
             public static function findManyByIds(array $ids): array
             {
-                return [];
+                if ($ids === []) {
+                    return [];
+                }
+                \BccRevokeWorld::$collectionReads[] = $ids;
+                if (\BccRevokeWorld::$failCollectionRead) {
+                    return [];
+                }
+
+                // The real query ends in LIMIT 200.
+                return array_slice(array_intersect_key(\BccRevokeWorld::$collections, array_flip($ids)), 0, 200, true);
             }
         }
     }
@@ -1135,6 +1162,12 @@ namespace BCC\Trust\Onchain\Services {
             {
                 return \BccRevokeWorld::$identities[$config->groupId]
                     ?? \BCC\Trust\Onchain\ValueObjects\GateIdentity::unresolved();
+            }
+
+            /** @param array<int, object> $rowsById */
+            public static function resolveFromRows(\BCC\Trust\Onchain\ValueObjects\GatedGroupConfig $config, array $rowsById): \BCC\Trust\Onchain\ValueObjects\GateIdentity
+            {
+                return self::resolve($config);
             }
         }
     }
