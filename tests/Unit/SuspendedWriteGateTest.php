@@ -78,6 +78,7 @@ final class SuspendedWriteGateTest extends TestCase
             'block'              => ['POST', '/bcc/v1/me/blocks'],
             'unblock'            => ['DELETE', '/bcc/v1/me/blocks/71'],
             'password change'    => ['PATCH', '/bcc/v1/me/account/password'],
+            'the view count'     => ['POST', '/bcc/v1/posts/views'],
         ];
     }
 
@@ -116,6 +117,11 @@ final class SuspendedWriteGateTest extends TestCase
             'GitHub connect'       => ['POST', '/bcc-trust/v1/github/auth'],
             'X connect'            => ['POST', '/bcc-trust/v1/x/auth'],
             'another appeal verb'  => ['DELETE', '/bcc/v1/me/findings/123/appeal'],
+            'another view count verb' => ['DELETE', '/bcc/v1/posts/views'],
+            'beyond the view count' => ['POST', '/bcc/v1/posts/views/12'],
+            'a name that starts like it' => ['POST', '/bcc/v1/posts/viewsx'],
+            'before the view count' => ['POST', '/bcc/v1/me/posts/views'],
+            'an edit of a post'    => ['PATCH', '/bcc/v1/posts/12'],
         ];
     }
 

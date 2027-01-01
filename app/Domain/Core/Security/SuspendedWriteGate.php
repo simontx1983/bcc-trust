@@ -36,6 +36,9 @@ if (!defined('ABSPATH')) {
  *   - DELETE /me/push-subscriptions/:id   unsubscribe (subscribing is a write)
  *   - /me/blocks, /me/blocks/:id       block / unblock (safety)
  *   - /me/account/password             password change (user decision)
+ *   - POST /posts/views                the view count: a total that holds
+ *                                      nothing about the reader, and a route
+ *                                      that gives every reader one answer
  *
  * Account identity (classify() → ACCOUNT): email change and its verify
  * step, the recovery email and its verify step, linking a wallet
@@ -237,6 +240,9 @@ final class SuspendedWriteGate
             return self::ALLOW;
         }
         if ($path === '/me/account/password') {
+            return self::ALLOW;
+        }
+        if ($method === 'POST' && $path === '/posts/views') {
             return self::ALLOW;
         }
 
