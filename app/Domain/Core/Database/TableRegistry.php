@@ -471,6 +471,13 @@ final class TableRegistry
         return $wpdb->prefix . 'bcc_feedback';
     }
 
+    /** Requests to remove a picture, from the public form. */
+    public static function removalRequests(): string
+    {
+        global $wpdb;
+        return $wpdb->prefix . 'bcc_removal_requests';
+    }
+
     public static function hiddenActivities(): string
     {
         global $wpdb;
@@ -619,6 +626,7 @@ final class TableRegistry
             'watch_batches'      => self::watchBatches(),
             'content_reports'    => self::contentReports(),
             'feedback'           => self::feedback(),
+            'removal_requests'   => self::removalRequests(),
             'hidden_activities'  => self::hiddenActivities(),
             // V2 Phase 1 push notifications
             'push_subscriptions' => self::pushSubscriptions(),

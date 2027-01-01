@@ -22,6 +22,7 @@ use BCC\Trust\Core\REST\Auth\AuthSupport;
 use BCC\Trust\Core\Repositories\FeedbackRepository;
 use BCC\Trust\Core\Support\FeedbackContext;
 use BCC\Trust\Core\Support\FeedbackKind;
+use BCC\Trust\Core\Support\TypedText;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -74,11 +75,11 @@ final class FeedbackService
         if (!is_string($key) || preg_match('/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/i', $key) !== 1) {
             return self::invalid('client_key must be a UUID.');
         }
-        $message = self::text($input['message'] ?? null);
+        $message = TypedText::clean($input['message'] ?? null);
         if ($message === null || $message === '' || mb_strlen($message, 'UTF-8') > self::MESSAGE_MAX) {
             return self::invalid(sprintf('Your message must have 1 to %d characters.', self::MESSAGE_MAX));
         }
-        $followUp = self::text($input['follow_up'] ?? '');
+        $followUp = TypedText::clean($input['follow_up'] ?? '');
         if ($followUp === null || mb_strlen($followUp, 'UTF-8') > self::FOLLOW_UP_MAX) {
             return self::invalid(sprintf('The second answer can have up to %d characters.', self::FOLLOW_UP_MAX));
         }
@@ -118,30 +119,6 @@ final class FeedbackService
         }
 
         return ['received' => true];
-    }
-
-    /**
-     * Plain text as typed: one kind of line end, no control characters and no
-     * marks that turn the reading direction around. Empty when nothing in it
-     * can be seen, null when it is no text.
-     */
-    private static function text(#[\SensitiveParameter] mixed $typed): ?string
-    {
-        if ($typed === null) {
-            return '';
-        }
-        if (!is_string($typed) || preg_match('//u', $typed) !== 1) {
-            return null;
-        }
-        $text = str_replace(["\r\n", "\r"], "\n", $typed);
-        $text = (string) preg_replace('/(?![\n\t])\p{Cc}|[\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', '', $text);
-
-        if (preg_match('/[^\s\p{Z}\p{Cf}]/u', $text) !== 1) {
-            return '';
-        }
-
-        // The second half starts only where a run of blanks starts, so a long run is read once.
-        return (string) preg_replace('/^[\s\p{Z}]++|(?<![\s\p{Z}])[\s\p{Z}]++\z/u', '', $text);
     }
 
     /** One read on the claims' member index. Null = could not be read; the message is saved all the same. */

@@ -87,6 +87,8 @@ require_once __DIR__ . '/schema-gone-handles.php';
 require_once __DIR__ . '/schema-no-more-messages.php';
 // The feedback form: what members tell the team.
 require_once __DIR__ . '/schema-feedback.php';
+// Requests to remove a picture, from the public form.
+require_once __DIR__ . '/schema-removal-requests.php';
 // Validator relationships — hash-chained, append-only history of owner
 // links, revokes, cancels and team changes.
 require_once __DIR__ . '/schema-validator-relationship-log.php';
@@ -295,6 +297,10 @@ function bcc_trust_create_tables() {
         bcc_trust_create_feedback_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Feedback table created', []);
     }
+    if (function_exists('bcc_trust_create_removal_requests_table')) {
+        bcc_trust_create_removal_requests_table();
+        \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Removal requests table created', []);
+    }
     if (function_exists('bcc_trust_create_validator_relationship_log_table')) {
         bcc_trust_create_validator_relationship_log_table();
         \BCC\Core\Log\Logger::info('[bcc-trust] BCC Trust: Validator relationship log table created', []);
@@ -442,6 +448,8 @@ function bcc_trust_verify_all_tables() {
         'bcc_no_more_messages',
         // The feedback form
         'bcc_feedback',
+        // Requests to remove a picture
+        'bcc_removal_requests',
         // Rank redesign Phase 8 misconduct findings + decisions
         'bcc_trust_findings',
         'bcc_trust_finding_decisions',
