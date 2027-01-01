@@ -51,6 +51,9 @@ if (!defined('ABSPATH')) {
  *    can't be moved it stays queued: one try per run, logged and counted.
  *    Where somebody else is still the page's PeepSo owner, nothing is moved
  *    and the page is reported.
+ *  - The page's delegator group follows the same claims, in the same run and
+ *    whatever the page's own step answered ({@see DelegatorGroupOwnerAligner}).
+ *    Until its owner is right too, the page stays queued.
  *  - One run per page at a time (a per-page advisory lock); a second run
  *    is a no-op. An aligned page appends an `owner_aligned` row.
  *
@@ -115,12 +118,17 @@ final class PageOwnershipAligner
                 $handedOver = $settled === self::OUTCOME_ALIGNED || ($settled === null && $handedOver);
                 $outcome    = $settled ?? self::OUTCOME_UNKNOWN;
             }
+            $group = DelegatorGroupOwnerAligner::align($pageId); // counts its own failures
         } finally {
             AdvisoryLock::release($lock);
         }
 
         if ($outcome === self::OUTCOME_ALIGNED || $outcome === self::OUTCOME_NOOP) {
-            self::forget($pageId);
+            if ($group === DelegatorGroupOwnerAligner::OUTCOME_ALIGNED || $group === DelegatorGroupOwnerAligner::OUTCOME_NOOP) {
+                self::forget($pageId);
+            } else {
+                $outcome = $group; // the page is done, its group isn't
+            }
             // The stored page row names the owner: refresh it now that the page has the right one.
             \BCC\Trust\Core\Services\PageReadModelSync::markDirty($pageId);
         } else {
@@ -175,13 +183,14 @@ final class PageOwnershipAligner
      * a page never stays owned by a deleted user even when the deletion's
      * revoke could not run. A hand-reassigned or legacy page (a living author
      * who never owned it through a claim) is never queued. Bounded per run;
-     * a cursor walks the pages and wraps.
+     * a cursor walks the pages and wraps. Pages whose delegator group has
+     * another owner than the claims name are queued too.
      */
     public static function discover(): void
     {
         $after = (int) get_option(self::DISCOVERY_CURSOR, 0);
         $found = ClaimRepository::pagesOwnedByDepartedAuthors($after, self::DISCOVERY_BATCH);
-        foreach ($found as $pageId) {
+        foreach ([...$found, ...DelegatorGroupOwnerAligner::discover()] as $pageId) {
             self::remember($pageId);
         }
         update_option(self::DISCOVERY_CURSOR, count($found) < self::DISCOVERY_BATCH ? 0 : (int) end($found), false);
