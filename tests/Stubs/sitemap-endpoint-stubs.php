@@ -49,3 +49,19 @@ namespace BCC\Trust\Core\Support {
         }
     }
 }
+
+namespace {
+    // F-678: AnnouncementFeature reads its switch through the global
+    // get_option(). Answers from `$GLOBALS['__bcc_sitemap_options']`, so a
+    // test turns the announcements section on or off.
+    if (!\function_exists('get_option')) {
+        /**
+         * @param mixed $default
+         * @return mixed
+         */
+        function get_option(string $key, $default = false)
+        {
+            return $GLOBALS['__bcc_sitemap_options'][$key] ?? $default;
+        }
+    }
+}
