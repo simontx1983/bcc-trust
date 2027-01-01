@@ -27,6 +27,7 @@ final class NotificationOpensItsSubjectTest extends TestCase
     private const GROUP    = 31;
     private const CLAIM    = 55;
     private const PAGE     = 640;
+    private const NOTICE   = 5002;
 
     protected function setUp(): void
     {
@@ -56,6 +57,7 @@ final class NotificationOpensItsSubjectTest extends TestCase
         $GLOBALS['__ncl_privacy'] = [];
         $GLOBALS['__njr_statuses'] = [];
         $GLOBALS['__ncl_fail']   = '';
+        $GLOBALS['__ncl_primed'] = [];
     }
 
     private static function linkOf(string $type, int $externalId, int $fromUserId = self::READER): string
@@ -222,5 +224,57 @@ final class NotificationOpensItsSubjectTest extends TestCase
             $GLOBALS['__ncl_fail'] = $read;
             self::assertSame('/', self::linkOf(NotificationType::CLAIM_BADGE_REMOVED, self::CLAIM), $read);
         }
+    }
+
+    /** E-700: a comment under an announcement has no activity row; its bell opens the announcement. */
+    public function testACommentUnderAnAnnouncementOpensThatAnnouncement(): void
+    {
+        $this->announcement(self::NOTICE);
+
+        self::assertSame('/v/anvil-node/a/5002', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE, self::REVIEWER));
+    }
+
+    /** Nobody could open it, so the bell doesn't lead to a page that isn't there. */
+    public function testAnAnnouncementNobodyCanOpenIsNotLinked(): void
+    {
+        $this->announcement(self::NOTICE);
+        foreach ([self::NOTICE => 'draft', self::PAGE => 'trash'] as $id => $status) {
+            $GLOBALS['__ncl_status'] = [$id => $status];
+            self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE), "{$id} is {$status}");
+        }
+        $GLOBALS['__ncl_status'] = [];
+        self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, 999), 'deleted');
+        $GLOBALS['__ncl_posts'][5004] = ['name' => '', 'type' => '', 'post_type' => 'post', 'parent' => self::PAGE];
+        self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, 5004), 'no announcement');
+
+        $this->announcement(self::NOTICE, switchedOn: false);
+        self::assertSame('/', self::linkOf(NotificationType::COMMENT_RECEIVED, self::NOTICE), 'the feature is off');
+    }
+
+    public function testTheAnnouncementsOfAListAreReadTogether(): void
+    {
+        $this->announcement(self::NOTICE);
+        $this->announcement(5003);
+        $row = static fn (string $type, int $subject, int $act): object => (object) ['not_type' => $type, 'not_external_id' => $subject, 'not_act_id' => $act];
+
+        $prime = new \ReflectionMethod(NotificationViewService::class, 'primeAnnouncements');
+        $prime->invoke(null, [
+            $row(NotificationType::COMMENT_RECEIVED, self::NOTICE, 0),
+            $row(NotificationType::COMMENT_RECEIVED, 5003, 0),
+            $row(NotificationType::COMMENT_RECEIVED, self::NOTICE, 0),
+            $row(NotificationType::COMMENT_RECEIVED, 77, 88),
+            $row(NotificationType::REVIEW, self::PAGE, 0),
+        ]);
+        self::assertSame([[self::NOTICE, 5003], [self::PAGE]], $GLOBALS['__ncl_primed'], 'the announcements, then their pages');
+
+        $GLOBALS['__ncl_primed'] = [];
+        $prime->invoke(null, [$row(NotificationType::COMMENT_RECEIVED, 77, 88)]);
+        self::assertSame([], $GLOBALS['__ncl_primed'], 'a list without any reads nothing');
+    }
+
+    private function announcement(int $id, bool $switchedOn = true): void
+    {
+        $GLOBALS['__bcc_nah']['options'] = ['bcc_announcements_enabled' => $switchedOn ? '1' : '0'];
+        $GLOBALS['__ncl_posts'][$id]     = ['name' => '', 'type' => '', 'post_type' => 'bcc_announcement', 'parent' => self::PAGE];
     }
 }
