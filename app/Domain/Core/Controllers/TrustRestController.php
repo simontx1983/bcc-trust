@@ -115,9 +115,9 @@ class TrustRestController {
 
             // Per-user throttle — this legacy endpoint casts the same 'vouch'
             // attestation as POST /me/attestations, which is rate-limited
-            // 10/60; without this the legacy path was an unthrottled write
+            // the same way; without this the legacy path was an unthrottled write
             // hole into the trust graph. [audit M]
-            if (!\BCC\Core\Security\Throttle::allow('attestation_cast:' . $viewerId, 10, 60)) {
+            if (!\BCC\Core\Security\Throttle::allow('attestation_cast:' . $viewerId, BCC_TRUST_RATE_LIMIT_VOUCH, BCC_TRUST_RATE_WINDOW_VOUCH)) {
                 return self::errorWithCode('bcc_rate_limited', 'Too many requests.', 429);
             }
 
@@ -192,7 +192,7 @@ class TrustRestController {
 
             // Throttle the revoke path too — same bucket as the cast, so a
             // rapid cast/revoke toggle can't be used to churn the score. [audit M]
-            if (!\BCC\Core\Security\Throttle::allow('attestation_cast:' . $viewerId, 10, 60)) {
+            if (!\BCC\Core\Security\Throttle::allow('attestation_cast:' . $viewerId, BCC_TRUST_RATE_LIMIT_VOUCH, BCC_TRUST_RATE_WINDOW_VOUCH)) {
                 return self::errorWithCode('bcc_rate_limited', 'Too many requests.', 429);
             }
 

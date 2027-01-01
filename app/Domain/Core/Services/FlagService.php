@@ -23,10 +23,10 @@ class FlagService
     private const CACHE_GROUP = 'bcc_page_flags';
 
     /** @var int Cache TTL in seconds (5 minutes). */
-    private const CACHE_TTL = 300;
+    private const CACHE_TTL = 300; // Not a score number: cache time
 
     /** @var int Max flags per user per 24 hours (global, across all pages). */
-    private const DAILY_LIMIT = 3;
+    private const DAILY_LIMIT = BCC_TRUST_PAGE_FLAGS_PER_DAY;
 
     /**
      * Flag a page as suspicious.
@@ -167,7 +167,7 @@ class FlagService
      *
      * @return array<object{user_id: int|numeric-string, reason: ?string, created_at: string, display_name: string|null}>
      */
-    public static function getRecentFlags(int $pageId, int $limit = 20): array
+    public static function getRecentFlags(int $pageId, int $limit = 20): array // Not a score number: rows shown to staff
     {
         return (new \BCC\Trust\Core\Repositories\PageFlagRepository())->getRecentForPage($pageId, $limit);
     }

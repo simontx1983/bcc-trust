@@ -26,10 +26,6 @@ use BCC\Trust\Core\Repositories\UserInfoRepository;
 
 class RateLimiter {
 
-    // Default limits from config
-    const DEFAULT_LIMIT = 20;      // max actions
-    const DEFAULT_WINDOW = 60;     // seconds
-
     /**
      * @var array<string, array{limit: int, window: int}>|null Cached limits array, built at runtime.
      */
@@ -45,17 +41,15 @@ class RateLimiter {
      * config files have been require'd, a fatal "undefined constant" error
      * results. A lazy-loaded static method avoids this entirely.
      *
+     * It happens: without a usable encryption key bcc-trust.php stops after the
+     * autoloader, and bcc-core's Throttle still calls allowByKey(). So no
+     * class constant or static default here may name a config constant.
+     *
      * @return array<string, array{limit: int, window: int}>
      */
     public static function getLimits(): array {
         if (self::$limits === null) {
             self::$limits = [
-                'vote'    => ['limit' => BCC_TRUST_RATE_LIMIT_VOTE,    'window' => BCC_TRUST_RATE_WINDOW_VOTE],
-                'endorse' => ['limit' => BCC_TRUST_RATE_LIMIT_ENDORSE, 'window' => BCC_TRUST_RATE_WINDOW_ENDORSE],
-                'flag'    => ['limit' => BCC_TRUST_RATE_LIMIT_FLAG,    'window' => BCC_TRUST_RATE_WINDOW_FLAG],
-                'comment' => ['limit' => BCC_TRUST_RATE_LIMIT_COMMENT, 'window' => BCC_TRUST_RATE_WINDOW_COMMENT],
-                'message' => ['limit' => BCC_TRUST_RATE_LIMIT_MESSAGE, 'window' => BCC_TRUST_RATE_WINDOW_MESSAGE],
-                'login'   => ['limit' => BCC_TRUST_RATE_LIMIT_LOGIN,   'window' => BCC_TRUST_RATE_WINDOW_LOGIN],
                 'api'     => ['limit' => BCC_TRUST_RATE_LIMIT_API,     'window' => BCC_TRUST_RATE_WINDOW_API],
                 // Watch-graph watches/unwatches — anti-watch-farming.
                 // Tier multipliers in getAdjustedLimit() automatically
@@ -67,18 +61,6 @@ class RateLimiter {
         }
         return self::$limits;
     }
-
-    // Trust adjustment multipliers
-    private const TRUST_MULTIPLIERS = [
-        'critical_risk' => 0.2,   // 80% reduction
-        'high_risk' => 0.4,        // 60% reduction
-        'medium_risk' => 0.6,      // 40% reduction
-        'low_risk' => 0.8,         // 20% reduction
-        'minimal_risk' => 1.0,     // No reduction
-        'verified' => 1.2,         // 20% increase
-        'trusted' => 1.3,          // 30% increase
-        'elite' => 1.5,            // 50% increase
-    ];
 
     /**
      * F-219: the actions whose limit is a throughput ceiling that earned
@@ -185,6 +167,8 @@ class RateLimiter {
      * Keys are bucketed by time: hash(key + floor(now/window)).
      * Effective count = current_count + prev_count * overlap_weight.
      * This prevents boundary-edge spikes (2x limit in 2 seconds).
+     *
+     * Not score numbers: the arithmetic of the window.
      *
      * @return bool True if allowed, false if over limit.
      */
@@ -344,7 +328,7 @@ class RateLimiter {
             return ($window - $elapsed) + $second;
         }
         // The bucket after that no longer weighs this one at all.
-        return (2 * $window) - $elapsed;
+        return (2 * $window) - $elapsed; // Not a score number: two windows
     }
 
     /**
@@ -356,6 +340,8 @@ class RateLimiter {
      *     w(e) = 100 - floor(e * 100 / $window),
      *
      * and w only falls as e grows, so it is solved directly, not searched.
+     *
+     * Not score numbers: the arithmetic of the window.
      */
     private static function firstPassingSecond(int $current, int $previous, int $limit, int $window, int $from): ?int
     {
@@ -394,8 +380,8 @@ class RateLimiter {
         // Get action-specific limits if not provided
         if ($limit === null || $window === null) {
             $config = self::getLimits()[$action] ?? [
-                'limit' => self::DEFAULT_LIMIT, 
-                'window' => self::DEFAULT_WINDOW
+                'limit' => BCC_TRUST_RATE_LIMIT_DEFAULT,
+                'window' => BCC_TRUST_RATE_WINDOW_DEFAULT
             ];
             $limit = $limit ?? $config['limit'];
             $window = $window ?? $config['window'];
@@ -406,7 +392,7 @@ class RateLimiter {
 
         // Anonymous users have stricter limits
         if (!$userId) {
-            $adjustedLimit = min($adjustedLimit, 5);
+            $adjustedLimit = min($adjustedLimit, BCC_TRUST_RATE_LIMIT_SIGNED_OUT);
         }
 
         // Delegate to unified sliding-window implementation.
@@ -450,7 +436,7 @@ class RateLimiter {
             // base + adj + 1 <= 4 × base too: for a boosted caller the cap
             // is exactly max(10, 4 × base), the same as an unboosted one.
             // CRIT-2's flood bound per /24 is therefore unchanged by boosts.
-            $ipLimit   = max(10, min($adjustedLimit, $limit) * 4, $limit + $adjustedLimit + 1);
+            $ipLimit   = max(BCC_TRUST_RATE_NETWORK_MIN, min($adjustedLimit, $limit) * BCC_TRUST_RATE_NETWORK_TIMES, $limit + $adjustedLimit + 1);
             // Pessimistic (countDenied = true): votes, endorsements and the
             // other action limits keep counting denied calls (F-290 opt-out is
             // for the anonymous auth routes only).
@@ -496,7 +482,7 @@ class RateLimiter {
 
             $count = (int) (RateLimitRepository::getBucketCount($curKey) ?? 0);
 
-            if ($count > $adjustedLimit * 2) {
+            if ($count > $adjustedLimit * 2) { // Not a score number: when a denial is worth a log line
                 AuditLogger::log('rate_limit_exceeded', null, [
                     'action'  => $action,
                     'user_id' => $userId,
@@ -534,7 +520,7 @@ class RateLimiter {
             } catch (RepositoryException) {
                 return $baseLimit; // logged by the repository; not cached
             }
-            wp_cache_set($cacheKey, $userInfo, 'bcc_trust_rl', 300);
+            wp_cache_set($cacheKey, $userInfo, 'bcc_trust_rl', 300); // Not a score number: cache time
         }
 
         if (!$userInfo) {
@@ -553,13 +539,13 @@ class RateLimiter {
 
         // Risk penalties (fraud score) — lower = stricter
         if ($userInfo->fraud_score >= BCC_TRUST_FRAUD_CRITICAL) {
-            $riskMultiplier = self::TRUST_MULTIPLIERS['critical_risk'];
+            $riskMultiplier = BCC_TRUST_RATE_FACTORS_SUSPICION['critical'];
         } elseif ($userInfo->fraud_score >= BCC_TRUST_FRAUD_HIGH) {
-            $riskMultiplier = self::TRUST_MULTIPLIERS['high_risk'];
+            $riskMultiplier = BCC_TRUST_RATE_FACTORS_SUSPICION['high'];
         } elseif ($userInfo->fraud_score >= BCC_TRUST_FRAUD_MEDIUM) {
-            $riskMultiplier = self::TRUST_MULTIPLIERS['medium_risk'];
+            $riskMultiplier = BCC_TRUST_RATE_FACTORS_SUSPICION['medium'];
         } elseif ($userInfo->fraud_score >= BCC_TRUST_FRAUD_LOW) {
-            $riskMultiplier = self::TRUST_MULTIPLIERS['low_risk'];
+            $riskMultiplier = BCC_TRUST_RATE_FACTORS_SUSPICION['low'];
         }
 
         // Risk penalty always wins: a flagged user cannot be boosted
@@ -580,17 +566,17 @@ class RateLimiter {
         $tier = self::$reputationRepo->getTier($userId);
 
         if ($userInfo->is_verified) {
-            $trustMultiplier *= self::TRUST_MULTIPLIERS['verified'];
+            $trustMultiplier *= BCC_TRUST_RATE_FACTOR_VERIFIED;
         }
 
         if ($tier === 'elite') {
-            $trustMultiplier *= self::TRUST_MULTIPLIERS['elite'];
+            $trustMultiplier *= BCC_TRUST_RATE_FACTORS_TIER['elite'];
         } elseif ($tier === 'trusted') {
-            $trustMultiplier *= self::TRUST_MULTIPLIERS['trusted'];
+            $trustMultiplier *= BCC_TRUST_RATE_FACTORS_TIER['trusted'];
         }
 
-        if ($userInfo->trust_rank > 0.8) {
-            $trustMultiplier *= 1.2;
+        if ($userInfo->trust_rank > BCC_TRUST_RATE_NETWORK_ABOVE) {
+            $trustMultiplier *= BCC_TRUST_RATE_FACTOR_NETWORK;
         }
 
         $adjusted = (int) round($baseLimit * $trustMultiplier);
@@ -626,7 +612,7 @@ class RateLimiter {
             $wait = self::$lastDenial['retry_after'] ?? 1;
             throw new \Exception(
                 sprintf('Too many requests. Please wait %d seconds.', $wait),
-                429
+                429 // Not a score number: HTTP status
             );
         }
     }
@@ -660,6 +646,8 @@ class RateLimiter {
      * means. Promoted rather than copied — bcc-core's Throttle already
      * carries its own private copy of this logic, and a third would be a
      * §11 duplicate.
+     *
+     * Not score numbers: bytes of an address.
      */
     public static function normalizeIpToSubnet(string $ip): string
     {
