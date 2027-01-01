@@ -930,6 +930,9 @@ bcc_trust_create_validator_step_ups_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-validators.php';
 bcc_onchain_create_validators_table();
 
+require_once dirname(__DIR__, 2) . '/includes/database/schema-solana-votes.php';
+bcc_onchain_create_solana_votes_table();
+
 require_once dirname(__DIR__, 2) . '/includes/database/schema-collections.php';
 bcc_onchain_create_collections_table();
 
