@@ -58,9 +58,9 @@ namespace {
             $post->post_title   = (string) $row->post_title;
             $post->post_name    = (string) $row->post_name;
             $post->post_content = (string) $row->post_content;
-            $post->post_excerpt = (string) $row->post_excerpt;
+            $post->post_excerpt = (string) ($row->post_excerpt ?? ''); // not every suite's table has it
             $post->post_date_gmt = (string) $row->post_date_gmt;
-            $post->post_parent   = (int) ($row->post_parent ?? 0); // not every suite's table has it
+            $post->post_parent   = (int) ($row->post_parent ?? 0); // the same
 
             return $post;
         }
