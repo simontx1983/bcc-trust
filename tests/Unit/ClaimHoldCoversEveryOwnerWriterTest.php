@@ -9,8 +9,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Every place that writes the owner of a page, by name, and what a hold on
- * claiming means there. A new writer fails this test until somebody has
- * decided how it treats a held key and added it here.
+ * claiming means there. A new call of a listed writer, and a new method of
+ * ClaimRepository that writes the claims table, fail this test until somebody
+ * has decided how they treat a held key and added them here.
  *
  * Source scan (comments removed). What a hold does is proved on a database in
  * ClaimHoldServiceIntegrationTest.
@@ -33,6 +34,19 @@ final class ClaimHoldCoversEveryOwnerWriterTest extends TestCase
         'copyValidatorClaimToPage' => [self::SERVICE => 1],
         // A claim ended: the member's own page row moves to another claim of theirs that already stands.
         'pointMirrorAt' => ['app/Domain/Onchain/Repositories/ClaimRepository.php' => 1],
+    ];
+
+    /** Methods of ClaimRepository that insert or update claims, in the order of the file. */
+    private const WRITES_THE_TABLE = [
+        'upsert',                   // listed in WRITERS
+        'deleteByUserAndWallet',    // blanks the wallet on a former author's row; names nobody
+        'flipRevoked',              // ends a claim
+        'writeRelationshipClaim',   // listed in WRITERS
+        'copyValidatorClaimToPage', // listed in WRITERS
+        'inviteTeamMember',         // team roles, never the owner
+        'updateTeamMembership',     // team roles, never the owner
+        'writeRow',                 // private: the write of the three above that call it
+        'pointMirrorAt',            // listed in WRITERS
     ];
 
     /** @return array<string, string> file => code without comments */
@@ -66,6 +80,21 @@ final class ClaimHoldCoversEveryOwnerWriterTest extends TestCase
             }
             self::assertSame($expected, $found, $writer . '(): decide what a hold on claiming means at the new call, then list it here');
         }
+    }
+
+    public function testEveryMethodThatWritesTheClaimsTableIsListed(): void
+    {
+        $parts = preg_split('/\bfunction (\w+)\(/', GateOrder::code('app/Domain/Onchain/Repositories/ClaimRepository.php'), -1, PREG_SPLIT_DELIM_CAPTURE);
+        self::assertIsArray($parts);
+
+        $found = [];
+        for ($i = 1, $n = count($parts); $i < $n; $i += 2) {
+            if (preg_match('/\b(?:INSERT(?: IGNORE)?|REPLACE) INTO\b|["\']\s*UPDATE\s|\$wpdb->(?:insert|update|replace)\(|\bself::writeRow\(/', $parts[$i + 1]) === 1) {
+                $found[] = $parts[$i];
+            }
+        }
+
+        self::assertSame(self::WRITES_THE_TABLE, $found, 'decide what a hold on claiming means for the new write, then list it here (and in WRITERS when it can name an owner)');
     }
 
     /** The one way a wallet becomes the owner of a validator asks for a hold first, inside its locked run. */
