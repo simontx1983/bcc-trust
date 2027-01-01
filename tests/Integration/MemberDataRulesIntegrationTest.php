@@ -30,7 +30,7 @@ final class MemberDataRulesIntegrationTest extends TestCase
     private const OWN_HOOK = 'own hook';
     /** Goes, or stays, with the row; the rule of the row's own member counts. */
     private const WITH_ROW = 'with its row';
-    /** Decided, and not built yet. */
+    /** Goes later, by a rule of its own. */
     private const PLANNED = 'planned';
     /** Stays: the bare number of who decided something or of what a count needs, or text that explains a decision that stands. */
     private const KEPT = 'kept';
