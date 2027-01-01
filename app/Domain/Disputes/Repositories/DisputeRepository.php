@@ -63,13 +63,16 @@ class DisputeRepository
      * reference the poll, not the dispute row, and are retained.
      *
      * Called from UserLifecycleService::onPageDelete (before_delete_post) so
-     * a permanently-deleted page leaves no dispute residue. Disputes are
+     * a permanently-deleted page leaves no dispute residue, and from
+     * MemberErasureSteps with a deleted member's own score page. Disputes are
      * page-scoped via the disputes.page_id column.
+     *
+     * @return bool false when nothing was removed
      */
-    public static function deleteForPage(int $pageId): void
+    public static function deleteForPage(int $pageId): bool
     {
         if ($pageId <= 0) {
-            return;
+            return true;
         }
 
         global $wpdb;
@@ -80,18 +83,20 @@ class DisputeRepository
                 'page_id'  => $pageId,
                 'db_error' => (string) $wpdb->last_error,
             ]);
-            return;
+            return false;
         }
 
         try {
-            $wpdb->delete($disputeTable, ['page_id' => $pageId], ['%d']);
+            if ($wpdb->delete($disputeTable, ['page_id' => $pageId], ['%d']) === false) {
+                throw new \RuntimeException((string) $wpdb->last_error);
+            }
 
             if (!DisputeRepositorySupport::commitTx('deleteForPage')) {
                 \BCC\Core\Log\Logger::error('[bcc-disputes] COMMIT failed in deleteForPage', [
                     'page_id'  => $pageId,
                     'db_error' => (string) $wpdb->last_error,
                 ]);
-                return;
+                return false;
             }
         } catch (\Throwable $e) {
             DisputeRepositorySupport::rollbackTx('deleteForPage:exception');
@@ -99,12 +104,14 @@ class DisputeRepository
                 'page_id' => $pageId,
                 'error'   => $e->getMessage(),
             ]);
-            return;
+            return false;
         }
 
         // Invalidate the status-counts cache so post-delete reads reflect
         // the empty state.
         wp_cache_delete('dispute_status_counts', self::CACHE_GROUP);
+
+        return true;
     }
 
     /**
@@ -119,12 +126,14 @@ class DisputeRepository
      * are evaluated by the poll engine at close time.
      * Single transaction so the user's dispute footprint is removed atomically.
      *
-     * Called from UserLifecycleService::onUserDelete (delete_user).
+     * Called from MemberErasureSteps.
+     *
+     * @return bool false when nothing was removed
      */
-    public static function deleteForUser(int $userId): void
+    public static function deleteForUser(int $userId): bool
     {
         if ($userId <= 0) {
-            return;
+            return true;
         }
 
         global $wpdb;
@@ -135,20 +144,23 @@ class DisputeRepository
                 'user_id'  => $userId,
                 'db_error' => (string) $wpdb->last_error,
             ]);
-            return;
+            return false;
         }
 
         try {
             // bcc_user_reports keys the user in BOTH directions — clean each.
-            $wpdb->delete($reportsTable, ['reporter_id' => $userId], ['%d']);
-            $wpdb->delete($reportsTable, ['reported_id' => $userId], ['%d']);
+            if ($wpdb->delete($reportsTable, ['reporter_id' => $userId], ['%d']) === false
+                || $wpdb->delete($reportsTable, ['reported_id' => $userId], ['%d']) === false
+            ) {
+                throw new \RuntimeException((string) $wpdb->last_error);
+            }
 
             if (!DisputeRepositorySupport::commitTx('deleteForUser')) {
                 \BCC\Core\Log\Logger::error('[bcc-disputes] COMMIT failed in deleteForUser', [
                     'user_id'  => $userId,
                     'db_error' => (string) $wpdb->last_error,
                 ]);
-                return;
+                return false;
             }
         } catch (\Throwable $e) {
             DisputeRepositorySupport::rollbackTx('deleteForUser:exception');
@@ -156,11 +168,13 @@ class DisputeRepository
                 'user_id' => $userId,
                 'error'   => $e->getMessage(),
             ]);
-            return;
+            return false;
         }
 
         wp_cache_delete('dispute_status_counts', self::CACHE_GROUP);
         wp_cache_delete('report_status_counts', self::CACHE_GROUP);
+
+        return true;
     }
 
     // Verdict math retired (Rank Phase 6 Wave 3): quorum/majority for
@@ -1966,8 +1980,9 @@ class DisputeRepository
                 );
             }
 
+            $closed = [];
             // Close any open disputes filed BY this user (reporter leaving).
-            $wpdb->query($wpdb->prepare(
+            $closed[] = $wpdb->query($wpdb->prepare(
                 "UPDATE {$disputes} SET status = 'dismissed', resolved_at = UTC_TIMESTAMP()
                  WHERE reporter_id = %d AND status = 'reviewing'",
                 $userId
@@ -1976,18 +1991,24 @@ class DisputeRepository
             // Close any open disputes filed AGAINST this user (target leaving).
             // Same reasoning as the voter_id select above — no resolve path
             // should ever call the adjudicator against a deleted user.
-            $wpdb->query($wpdb->prepare(
+            $closed[] = $wpdb->query($wpdb->prepare(
                 "UPDATE {$disputes} SET status = 'dismissed', resolved_at = UTC_TIMESTAMP()
                  WHERE voter_id = %d AND status = 'reviewing'",
                 $userId
             ));
 
             // Close reports filed by or against this user.
-            $wpdb->query($wpdb->prepare(
+            $closed[] = $wpdb->query($wpdb->prepare(
                 "UPDATE {$reports} SET status = 'dismissed', reviewed_at = UTC_TIMESTAMP()
                  WHERE (reporter_id = %d OR reported_id = %d) AND status = 'open'",
                 $userId, $userId
             ));
+
+            if (in_array(false, $closed, true)) {
+                throw new \RuntimeException(
+                    '[bcc-disputes] an update did not run in cleanupForDeletedUser: ' . (string) $wpdb->last_error
+                );
+            }
 
             if (!DisputeRepositorySupport::commitTx('cleanupForDeletedUser')) {
                 // COMMIT failed → all cleanup writes were rolled back by MySQL.

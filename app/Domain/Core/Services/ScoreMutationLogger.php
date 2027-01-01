@@ -112,6 +112,9 @@ final class ScoreMutationLogger
      */
     private static function recordEvent(int $pageId, string $eventType, int $actorId, array $meta = []): void
     {
+        if (MemberSelfPageService::belongsToDeletedAccount($pageId)) {
+            return; // their score history went with the account
+        }
         $before = self::$snapshots[$pageId] ?? null;
 
         // Read fresh score after mutation.

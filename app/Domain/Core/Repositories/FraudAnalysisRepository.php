@@ -223,26 +223,7 @@ class FraudAnalysisRepository {
      * 
      * @param int $userId
      * @return bool
-     */
-    /**
-     * Delete analyses for a specific user.
-     *
-     * @throws RepositoryException on database failure
-     */
-    public function deleteForUser(int $userId): void {
-        global $wpdb;
-
-        $result = $wpdb->delete(
-            $this->table,
-            ['user_id' => $userId],
-            ['%d']
-        );
-
-        if ($result === false) {
-            throw new RepositoryException('FraudAnalysisRepository::deleteForUser failed: ' . $wpdb->last_error);
-        }
-    }
-    
+     */    
     /**
      * Count orphaned fraud analysis records (user no longer exists).
      */

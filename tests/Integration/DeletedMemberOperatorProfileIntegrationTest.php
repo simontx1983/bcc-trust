@@ -6,10 +6,10 @@ namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Services\MemberErasureSteps;
 use BCC\Trust\Core\Services\UserLifecycleService;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
-use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -87,7 +87,7 @@ final class DeletedMemberOperatorProfileIntegrationTest extends TestCase
 
     public function testAMemberWithoutAProfileIsNothingToReport(): void
     {
-        self::deleteProfileOf(self::ALICE);
+        self::assertTrue(self::deleteProfileOf(self::ALICE));
 
         self::assertSame([], $GLOBALS['__bcc_deleted_attachments']);
         self::assertSame([], self::warnings());
@@ -130,7 +130,7 @@ final class DeletedMemberOperatorProfileIntegrationTest extends TestCase
         self::assertTrue($this->repository->updatePageOverrides(self::ALICE, self::PAGES[0], ['bio' => 'One page']));
         $wpdb->failQueriesMatching = $statement;
 
-        self::deleteProfileOf(self::ALICE);
+        self::assertFalse(self::deleteProfileOf(self::ALICE), 'so the deletion tries it again');
 
         self::assertSame(1, $wpdb->injectedFailures);
         $wpdb->clearFaultInjection();
@@ -168,19 +168,19 @@ final class DeletedMemberOperatorProfileIntegrationTest extends TestCase
     /** Wiring: after the claims, because only somebody with a claim can save a profile. */
     public function testTheAccountsDeletionRunsItAfterTheClaimsEnded(): void
     {
-        require_once dirname(__DIR__) . '/Support/GateOrder.php';
-        $body   = GateOrder::body(GateOrder::code('app/Domain/Core/Services/UserLifecycleService.php'), 'onUserDelete');
-        $claims = strpos($body, 'ClaimService::purgeForDeletedUser($userId');
-        $here   = strpos($body, '$this->deleteOperatorProfileOf($userId);');
+        $steps    = MemberErasureSteps::all();
+        $claims   = array_search('claims', $steps, true);
+        $operator = array_search('operator', $steps, true);
 
         self::assertIsInt($claims);
-        self::assertIsInt($here);
-        self::assertGreaterThan($claims, $here);
+        self::assertIsInt($operator);
+        self::assertGreaterThan($claims, $operator);
+        self::assertContains('operator', MemberErasureSteps::WHILE_IT_EXISTS, 'the logo is still theirs');
     }
 
-    private static function deleteProfileOf(int $userId): void
+    private static function deleteProfileOf(int $userId): bool
     {
-        (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor()->deleteOperatorProfileOf($userId);
+        return (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor()->deleteOperatorProfileOf($userId);
     }
 
     private function logoOf(int $userId): int

@@ -13,6 +13,7 @@ use BCC\Trust\Core\REST\Auth\WalletAuthController;
 use BCC\Trust\Core\REST\MyAccountEndpoint;
 use BCC\Trust\Core\REST\RecoveryEmailEndpoint;
 use BCC\Trust\Core\Services\AccountRecoveryService;
+use BCC\Trust\Core\Services\MemberErasure;
 use BCC\Trust\Core\Services\PendingEmailService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -658,6 +659,23 @@ final class AccountWalletConfirmTest extends TestCase
         self::assertSame(200, $status);
         self::assertSame(['accountDeleted:' . $address], $GLOBALS['__bcc_ph']['canary']);
         self::assertSame([], $GLOBALS['__bcc_ph']['filters']['delete_user'], 'listens during this deletion only');
+    }
+
+    /** The account is still there, or nobody could check: they stay signed in and can try again. */
+    public function testADeletionThatIsNotProvenSaysNoGoodbye(): void
+    {
+        foreach ([false, true] as $proven) {
+            MemberErasure::$proven = $proven;
+            $sig                   = self::sign(WalletChallenge::PURPOSE_CONFIRM_ACCOUNT_DELETE);
+
+            [$status, $data] = self::call([new MyAccountEndpoint(), 'deleteAccount'], ['confirm' => 'DELETE'] + self::walletProof($sig));
+
+            self::assertSame($proven ? 200 : 500, $status);
+            self::assertSame($proven, $data['deleted'] ?? false);
+            self::assertCount((int) $proven, $GLOBALS['__bcc_ph']['canary'], 'the mail');
+            self::assertSame((int) $proven, $GLOBALS['__bcc_wc']['logouts'] ?? 0);
+            self::assertSame($proven, isset($GLOBALS['__bcc_ph']['audit_meta']['account_deleted']));
+        }
     }
 
     public function testAMissingConfirmWordKeepsTheChallengeAndDeletesNothing(): void

@@ -147,6 +147,7 @@ namespace {
             }
         }
     }
+    require_once __DIR__ . '/member-erasure-caller-stubs.php';
     if (!function_exists('add_action')) {
         function add_action(string $hook, callable $cb, int $priority = 10, int $args = 1): bool
         {
@@ -172,6 +173,7 @@ namespace {
     if (!function_exists('wp_logout')) {
         function wp_logout(): void
         {
+            $GLOBALS['__bcc_wc']['logouts'] = ($GLOBALS['__bcc_wc']['logouts'] ?? 0) + 1;
         }
     }
 }

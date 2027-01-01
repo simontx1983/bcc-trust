@@ -723,6 +723,8 @@ add_action('bcc_trust_feed_hot_warm', function () {
 // mayfly rows, registration-avatar temp files). Only those three steps;
 // see Integration\PeepSoUpkeep.
 add_action(\BCC\Trust\Core\Integration\PeepSoUpkeep::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoUpkeep::class, 'runScheduled']);
+// What deleted accounts left behind and the request could not remove.
+add_action(\BCC\Trust\Core\Services\MemberErasureJob::CRON_HOOK, [\BCC\Trust\Core\Services\MemberErasureJob::class, 'run']);
 // Ends PeepSo bans whose end date is reached.
 add_action(\BCC\Trust\Core\Integration\PeepSoBanExpiry::CRON_HOOK, [\BCC\Trust\Core\Integration\PeepSoBanExpiry::class, 'runScheduled']);
 // F-618: the background run the admin "Run now" button queues. A one-shot
@@ -880,6 +882,12 @@ add_filter(
 add_filter(
     'bcc_system_health',
     [\BCC\Trust\Onchain\Services\SolanaVoteGate::class, 'contributeHealth']
+);
+
+// Deleted accounts whose data is not all gone yet: counts and step names.
+add_filter(
+    'bcc_system_health',
+    [\BCC\Trust\Core\Services\MemberErasureJob::class, 'contributeHealth']
 );
 
 // Operator OS v1 Phase 3: contribute the Read Model panel to
@@ -2100,17 +2108,6 @@ add_action('plugins_loaded', function (): void {
         }
     }, 10, 3);
 
-    // User deletion: the on-chain signals. NFT holdings, NFT selections,
-    // claims and wallet links are cleaned up by
-    // UserLifecycleService::onUserDelete(), in the order they need: holdings
-    // before the wallet links they join through, and each verified claim
-    // revoked through the audited path (its page released) before the claim
-    // rows are purged (F-521). They are not repeated here: a second, bare
-    // claim delete would depend on hook order to keep that guarantee.
-    add_action('delete_user', function (int $userId): void {
-        \BCC\Trust\Onchain\Repositories\SignalRepository::deleteForUser($userId);
-    }, 10, 1);
-
     // REST API.
     add_action('rest_api_init', [\BCC\Trust\Onchain\Controllers\SignalController::class, 'registerRoutes']);
     add_action('rest_api_init', [\BCC\Trust\Onchain\Controllers\NftSelectionController::class, 'register_rest_routes']);
@@ -2310,20 +2307,6 @@ add_action('init', function () {
 
 });
 
-// User deletion: clean up disputes, panel assignments, and reports.
-add_action('delete_user', function (int $userId): void {
-    $result = \BCC\Trust\Disputes\Repositories\DisputeRepository::cleanupForDeletedUser($userId);
-
-    if (!$result['committed']) {
-        return;
-    }
-
-    foreach ($result['affected_dispute_ids'] as $disputeId) {
-        \BCC\Trust\Disputes\Repositories\DisputeRepository::invalidateDispute((int) $disputeId);
-    }
-    wp_cache_delete('report_status_counts', 'bcc_disputes');
-}, 10, 1);
-
 // Device-fingerprint consent: granted when a user completes signup. All
 // three BCC signup paths (password, wallet, OAuth) fire bcc_user_signup
 // only after the account is created through the disclosure-bearing signup
@@ -2505,6 +2488,13 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command(
         'bcc-trust sessions',
         \BCC\Trust\Core\CLI\SessionsCommand::class
+    );
+
+    // What deleted accounts left behind: open steps, and rows per table for
+    // one member number. Reads only.
+    \WP_CLI::add_command(
+        'bcc-trust erasure',
+        \BCC\Trust\Core\CLI\ErasureCommand::class
     );
 }
 

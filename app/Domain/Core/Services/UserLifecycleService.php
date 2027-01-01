@@ -59,7 +59,9 @@ class UserLifecycleService
     {
         add_action('user_register', [$this, 'onUserRegister']);
         add_action('profile_update', [$this, 'onProfileUpdate'], 10, 2);
-        add_action('delete_user', [$this, 'onUserDelete']);
+        // Before every other listener: a deletion that is refused must not
+        // have touched anything.
+        add_action('delete_user', [$this, 'onUserDelete'], 1);
         // Edge purge runs on `deleted_user` (AFTER the wp_users row is
         // gone) so a request racing the purge can't re-cache the member
         // list with the user still present.
@@ -67,7 +69,6 @@ class UserLifecycleService
         // Priority 10 is the order: bcc-core removes the follow rows of a
         // deleted account at 20, and the watch details are found through them.
         add_action('deleted_user', [$this, 'onUserDeletedWatchDetails'], 10);
-        add_action('deleted_user', [$this, 'onUserDeletedPageWatches'], 10);
         add_action('deleted_user', [$this, 'onUserDeletedFeedback']);
 
         // JWT revocation on credential change outside the BCC REST
@@ -332,8 +333,10 @@ class UserLifecycleService
      *
      * A failure is logged, without the member's number, and never stops the
      * deletion of the account.
+     *
+     * @return bool false when a part of it could not be removed
      */
-    public function deleteOperatorProfileOf(int $userId): void
+    public function deleteOperatorProfileOf(int $userId): bool
     {
         $complete = false;
         try {
@@ -348,16 +351,15 @@ class UserLifecycleService
         if (!$complete) {
             \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s operator profile was not completely removed');
         }
+
+        return $complete;
     }
 
+    /** WP `delete_user`: the account and its meta are still there. */
     public function onUserDelete(int $userId): void
     {
-        // Before anything else goes: from here on nobody can take the
-        // member's handles. A list that can't be written doesn't stop the
-        // deletion; it is logged.
-        GoneHandles::remember($userId);
-
-        $plugin = Plugin::instance();
+        // First: it may refuse, and then nothing else may have happened.
+        MemberErasure::onDeleteUser($userId);
 
         // Capture the public handle while usermeta still exists — the
         // deleted_user purge below needs it to target the profile URL.
@@ -367,122 +369,6 @@ class UserLifecycleService
             $handle = $user instanceof \WP_User ? $user->user_nicename : '';
         }
         $this->pendingDeleteHandles[$userId] = $handle;
-
-        // Remove the user's active votes through the single removal path, so
-        // the pages they voted on are recalculated (F-81: this path used to
-        // soft-delete with no recalc at all, leaving phantom scores) and the
-        // vote ids are audited. Dispute-removed votes keep their status.
-        // A failure must not block the WordPress account deletion itself:
-        // it is logged loudly instead.
-        try {
-            $plugin->voteRemovalService()->removeVotesCastBy([$userId], 'user_deleted_votes', get_current_user_id());
-        } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] onUserDelete vote removal failed', [
-                'user_id' => $userId,
-                'error'   => $e->getMessage(),
-            ]);
-        }
-
-        // Endorsement parity: the legacy endorsements table is retired.
-        // The user's vouch/stand_behind footprint is removed by the
-        // attestationRepository()->deleteForUser() call below (rows they
-        // cast AND rows cast against their profile), which also stops the
-        // attestation-backed endorsement_count denorm from counting them
-        // on the next per-target recompute.
-
-        // Hard-delete analytics data
-        //
-        // F-324 post reach: the table is POST-keyed, so unlike every other
-        // purge here this cannot be one user-keyed DELETE — the member's
-        // act_ids are resolved first (authorship lives on
-        // `wp_posts.post_author`, not on the activities table). Batched so a
-        // prolific member cannot turn account deletion into one long lock,
-        // and bounded so a repository that keeps answering "more" can never
-        // spin here.
-        $reachBatches = 0;
-        while ($reachBatches < 50) {
-            $purged = \BCC\Trust\Core\Repositories\PostReachRepository::deleteForAuthor($userId);
-            if ($purged === null) {
-                \BCC\Core\Log\Logger::error('[bcc-trust] post-reach purge failed on user delete', [
-                    'user_id' => $userId,
-                    'batches' => $reachBatches,
-                ]);
-                break;
-            }
-            if ($purged === 0) {
-                break;
-            }
-            $reachBatches++;
-        }
-
-        $plugin->userInfoRepository()->deleteByUserId($userId);
-        // Architecture A: the member's trust now lives on their self-page
-        // score row, not the legacy reputation snapshot — delete that instead.
-        $plugin->scoreRepository()->deleteSelfPage(
-            MemberSelfPageService::selfPageId($userId)
-        );
-        (new \BCC\Trust\Core\Repositories\DeviceFingerprintRepository())->deleteForUser($userId);
-        $plugin->fraudAnalysisRepository()->deleteForUser($userId);
-
-        // Delete edges where user is source or target
-        $plugin->edgeRepository()->deleteByUser($userId);
-
-        // Clean up additional tables not covered by the above repositories.
-        PageReadModelRepository::deleteUserData($userId, [
-            TableRegistry::questLog()    => 'user_id',
-            TableRegistry::patterns()    => 'user_id',
-            TableRegistry::suspensions() => 'user_id',
-            TableRegistry::pageFlags()   => 'user_id',
-            TableRegistry::scoreEvents() => 'actor_user_id',
-            // F-618: the digest send ledger. Its TTL would age these out
-            // within two windows anyway, but erasure must not wait on a
-            // retention sweep, and the schema docblock promises the row
-            // goes with the member.
-            TableRegistry::digestSends() => 'user_id',
-        ]);
-
-        // Identity verifications (github / x / wallet).
-        $plugin->verificationRepository()->deleteForUser($userId);
-
-        // Push subscriptions.
-        (new \BCC\Trust\Core\Repositories\PushSubscriptionRepository())->deleteAllForUser($userId);
-
-        // Trust attestations: rows the user cast AND rows cast against the
-        // user's profile, then the targets they backed are re-synthesized.
-        $this->purgeAttestationsFor($userId);
-
-        // Dispute footprint: panel seats, credited participations, and
-        // user-reports in both directions (reporter + reported). Dispute
-        // rows themselves are page-scoped and survive — see deleteForUser.
-        \BCC\Trust\Disputes\Repositories\DisputeRepository::deleteForUser($userId);
-
-        // On-chain wallet data. NFT holdings have no user_id of their own —
-        // they resolve ownership via a join to wallet_links, so they MUST be
-        // deleted BEFORE the wallet links are removed (otherwise the join
-        // finds nothing and the holdings orphan). Selections key on user_id
-        // directly. Claims and onchain signals also key on user_id.
-        \BCC\Trust\Onchain\Repositories\NftHoldingsRepository::deleteForUser($userId);
-        \BCC\Trust\Onchain\Repositories\NftSelectionRepository::deleteForUser($userId);
-        // F-521: revoke-and-release each verified claim (audited, frees the
-        // page it granted), then purge the rows. See purgeForDeletedUser().
-        // The initiator is read once here, at the boundary: the member
-        // deleting their own account, a staff member, or the system.
-        [$claimActorKind, $claimActorId] = \BCC\Trust\Onchain\Services\ClaimService::initiatorFor($userId, get_current_user_id());
-        \BCC\Trust\Onchain\Services\ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId);
-        // After the claims: without one, nobody can save this profile again.
-        $this->deleteOperatorProfileOf($userId);
-        \BCC\Trust\Onchain\Repositories\WalletRepository::deleteForUser($userId);
-        // ⛔ NOT a duplicate of the purge above. A claim that is being written
-        // locks its wallet link, so the delete of the links waits for it: a
-        // claim written after the first purge is there by now, and only this
-        // one ends it. The first has to stay too, because a revoke finds some
-        // pages through the wallet link. Not covered: such a page, when its
-        // claim is only found here, and a claim that needs no wallet link
-        // (a staff approval) and is written after this line.
-        \BCC\Trust\Onchain\Services\ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId);
-
-        // Wallet signals: delegate to onchain-signals via contract.
-        \BCC\Trust\Core\Repositories\WalletSignalRepository::deleteForUser($userId);
     }
 
     /**
@@ -507,6 +393,8 @@ class UserLifecycleService
         if ($handle !== '') {
             EdgeCache::purgeUrl(rest_url('bcc/v1/users/' . rawurlencode($handle)));
         }
+
+        MemberErasure::onDeletedUser($userId);
     }
 
     /**
@@ -551,40 +439,29 @@ class UserLifecycleService
     }
 
     /**
-     * WP `deleted_user`: the pages this member watched are watched by one
-     * member less.
+     * Account deletion: the pages this member watched are watched by one
+     * member less. A step of MemberErasureSteps, which tries again.
      *
-     * The account is already deleted, so a failure is logged and stops
-     * nothing.
+     * @return string an answer of MemberErasureSteps
+     * @throws RepositoryReadFailure when a read did not run
      */
-    public function onUserDeletedPageWatches(int $userId): void
+    public function removePageWatchesOf(int $userId, float $deadline): string
     {
-        $answer = 'refused';
         // The account must be PROVEN gone; a lookup that failed is not proof.
-        if ($userId > 0 && MemberFolders::isGone($userId)) {
-            $until      = microtime(true) + self::WATCH_DETAILS_SECONDS;
-            $repository = new PageFollowRepository();
-            try {
-                do {
-                    $pages   = $repository->findRowsOfMember($userId);
-                    $deleted = $repository->deleteByIds(array_keys($pages));
-                    if ($deleted === false) {
-                        break;
-                    }
-                    array_map(PageReadModelSync::markDirty(...), $pages);
-                } while (count($pages) === PageFollowRepository::DELETE_BATCH && microtime(true) < $until);
-                $answer = match (true) {
-                    $deleted === false                                  => 'failed',
-                    count($pages) === PageFollowRepository::DELETE_BATCH => 'more',
-                    default                                             => 'done',
-                };
-            } catch (RepositoryReadFailure) {
-                $answer = 'failed';
+        if ($userId <= 0 || !MemberFolders::isGone($userId)) {
+            return MemberErasureSteps::FAILED;
+        }
+        $repository = new PageFollowRepository();
+        do {
+            $pages = $repository->findRowsOfMember($userId);
+            if ($repository->deleteByIds(array_keys($pages)) === false) {
+                return MemberErasureSteps::FAILED;
             }
-        }
-        if ($answer !== 'done') {
-            \BCC\Core\Log\Logger::warning('[bcc-trust] a deleted member\'s page watches were not all removed', ['answer' => $answer]);
-        }
+            array_map(PageReadModelSync::markDirty(...), $pages);
+            $more = count($pages) === PageFollowRepository::DELETE_BATCH;
+        } while ($more && microtime(true) < $deadline);
+
+        return $more ? MemberErasureSteps::MORE : MemberErasureSteps::DONE;
     }
 
     /**
@@ -606,7 +483,10 @@ class UserLifecycleService
         $plugin = Plugin::instance();
 
         // Soft-delete all votes on this page.
-        PageReadModelRepository::softDeleteVotesForPage($postId);
+        if (!PageReadModelRepository::softDeleteVotesForPage($postId)) {
+            // One try: nothing comes back for the reviews of a page.
+            \BCC\Core\Log\Logger::error('[bcc-trust] the reviews of a deleted page were not ended', ['page_id' => $postId]);
+        }
 
         // Hard-delete derived/materialized data (no audit value).
         PageReadModelRepository::deletePageData($postId, [
