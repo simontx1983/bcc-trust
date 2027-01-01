@@ -213,6 +213,7 @@ final class FailedReadNotCachedIntegrationTest extends TestCase
         self::assertNull($repo->getByPageId(self::PAGE));
         self::assertSame([], $repo->getByPageIds([self::PAGE]));
         self::assertFalse($repo->hasData());
+        self::assertNull($repo->hasDataIfRead(), 'not read, not "empty"');
         $this->restore(TableRegistry::pageReadModel());
 
         // Re-read BEFORE anything clears the object cache: a cached failure

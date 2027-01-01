@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\REST\Auth\WalletAuthController;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -22,7 +23,9 @@ use PHPUnit\Framework\TestCase;
  *     challenge per chain);
  *   - no live challenge → 400; replay → 400; a lost consume race → 400;
  *   - each candidate is verified against its OWN stored message with its own
- *     chain's verifier; a candidate whose chain is gone is skipped.
+ *     chain's verifier; a candidate whose chain is gone is skipped;
+ *   - sign-up takes an address only in its chain's own form; sign-in does not
+ *     ask, so a link stored earlier in another form still works.
  *
  * ## Isolation
  * Subprocess-only; setUp() loads tests/Stubs/wallet-signup-stubs.php,
@@ -240,5 +243,92 @@ final class WalletSignInVerifyBeforeConsumeTest extends TestCase
         self::assertSame(409, $resp->get_status());
         self::assertSame('bcc_wallet_already_linked', $resp->get_data()['error']['code'] ?? null);
         self::assertSame([500], $GLOBALS['__bcc_wl']['deleted'] ?? []);
+    }
+
+    // ── A wallet is added only in the form of its own chain ─────────────
+
+    private const TAIL = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq';
+
+    /** One live, correctly signed challenge for $address on $chainId. */
+    private static function signed(string $address, int $chainId, string $type): void
+    {
+        $GLOBALS['__bcc_wl']['challenges'] = [$address => [['chain_id' => $chainId, 'message' => 'msg']]];
+        $GLOBALS['__bcc_wl']['valid']      = [$type . '|msg|good-sig'];
+    }
+
+    private static function signupWith(string $address): \WP_REST_Response
+    {
+        return (new WalletAuthController())->walletSignup(
+            new \WP_REST_Request(['wallet_address' => $address, 'signature' => 'good-sig', 'handle' => 'newhandle'])
+        );
+    }
+
+    /** @return array<string, array{string, int, string}> */
+    public static function foreignForms(): array
+    {
+        return [
+            'another chain on Cosmos Hub'  => ['osmo1' . self::TAIL, 4, 'cosmos'],
+            'another chain on THORChain'   => ['cosmos1' . self::TAIL, 5, 'thorchain'],
+            'another chain on Injective'   => ['cosmos1' . self::TAIL, 6, 'cosmos'],
+            'a longer prefix that starts the same' => ['cosmosx1' . self::TAIL, 4, 'cosmos'],
+        ];
+    }
+
+    #[DataProvider('foreignForms')]
+    public function testSignUpRefusesAnAddressInAnotherChainsForm(string $address, int $chainId, string $type): void
+    {
+        self::signed($address, $chainId, $type);
+
+        $resp = self::signupWith($address);
+
+        self::assertSame(400, $resp->get_status());
+        self::assertSame('Invalid wallet address format.', $resp->get_data()['error']['message'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_wl']['consumed'], 'nothing is used up');
+        self::assertSame([], $GLOBALS['__bcc_wl']['inserted'] ?? [], 'no account is created');
+    }
+
+    /** @return array<string, array{string, int, string}> */
+    public static function ownForms(): array
+    {
+        return [
+            'Cosmos Hub' => ['cosmos1' . self::TAIL, 4, 'cosmos'],
+            'THORChain'  => ['thor1' . self::TAIL, 5, 'thorchain'],
+            'Injective'  => ['inj1' . self::TAIL, 6, 'cosmos'],
+        ];
+    }
+
+    #[DataProvider('ownForms')]
+    public function testSignUpTakesTheChainsOwnForm(string $address, int $chainId, string $type): void
+    {
+        self::signed($address, $chainId, $type);
+
+        self::signupWith($address);
+
+        self::assertSame(['u_newhandle'], $GLOBALS['__bcc_wl']['inserted'] ?? [], 'reached the account step');
+    }
+
+    public function testSignUpIsARetryable503WhileTheChainsPrefixIsNotKnown(): void
+    {
+        $address = 'jkl1' . self::TAIL;
+        self::signed($address, 9, 'cosmos');
+
+        $resp = self::signupWith($address);
+
+        self::assertSame(503, $resp->get_status());
+        self::assertSame('bcc_unavailable', $resp->get_data()['error']['code'] ?? null);
+        self::assertSame([], $GLOBALS['__bcc_wl']['consumed']);
+        self::assertSame([], $GLOBALS['__bcc_wl']['inserted'] ?? []);
+        self::assertCount(1, $GLOBALS['__bcc_ph']['log_errors'] ?? [], 'someone has to repair the chain row');
+    }
+
+    /** The rule is for ADDING a wallet: a link stored earlier still signs its member in. */
+    #[DataProvider('foreignForms')]
+    public function testSignInWithALinkStoredEarlierInAnotherFormStillWorks(string $address, int $chainId, string $type): void
+    {
+        self::signed($address, $chainId, $type);
+        $GLOBALS['__bcc_wl']['get_var_queue'] = ['42'];
+        $GLOBALS['__bcc_ph']['meta'][42]['bcc_handle'] = 'alice';
+
+        self::assertSame(200, self::login('good-sig', $address));
     }
 }

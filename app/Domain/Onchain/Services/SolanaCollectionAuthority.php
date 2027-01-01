@@ -89,6 +89,27 @@ final class SolanaCollectionAuthority
     }
 
     /**
+     * Does ANY of these wallets hold the authority? One getAsset for all of
+     * them: true / false (a different real address does) / null (unknown, or
+     * no wallet to ask about).
+     *
+     * @param list<string> $wallets
+     */
+    public function isAuthorityAmong(array $wallets, string $collectionMint): ?bool
+    {
+        $answer = $wallets === [] ? null : false;
+        foreach ($wallets as $wallet) {
+            $one = $this->isAuthority($wallet, $collectionMint);
+            if ($one === true) {
+                return true;
+            }
+            $answer = $one === null ? null : $answer;
+        }
+
+        return $answer;
+    }
+
+    /**
      * @return self::VERDICT_*
      */
     public function verdict(string $wallet, string $collectionMint): string

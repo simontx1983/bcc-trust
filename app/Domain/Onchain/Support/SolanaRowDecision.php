@@ -36,7 +36,8 @@ if (!defined('ABSPATH')) {
  * concluded from it.
  *
  * An entry that belongs to no row is a new validator, unless a row already
- * has its vote account or its identity, or its identity names several.
+ * has its vote account or its identity, or its identity names several. One
+ * whose identity another validator had before is held back for staff.
  *
  * THE BRAKE: when more than one listed validator in ten (and at least
  * BRAKE_MIN) would be stopped in the same run, the list or its format is at
@@ -71,6 +72,9 @@ final class SolanaRowDecision
     /** No vote account was ever stored and the identity names one. */
     public const NO_VOTE = 'no_vote';
 
+    /** Not of a stored row: a new entry under an identity another validator had before. */
+    public const FORMER_ADDRESS = 'former_address';
+
     public const WAITING   = 'waiting';
     public const SUSPECTED = 'suspected';
     public const HELD      = 'held';
@@ -88,6 +92,9 @@ final class SolanaRowDecision
 
     /** @var list<array<string, mixed>> what the repository may write, by stored address */
     public array $writes = [];
+
+    /** @var list<array<string, mixed>> new entries that are not added by themselves */
+    public array $heldBack = [];
 
     /** @var array<int, SolanaState> validator id => its new state, only where it changed */
     public array $states = [];
@@ -127,8 +134,9 @@ final class SolanaRowDecision
      * @param bool                       $clean     a complete list against a verified baseline
      * @param bool                       $addNew    may unknown validators be added
      * @param string                     $now       UTC, `Y-m-d H:i:s`: the run's instant
+     * @param array<string, mixed>       $former    listed identities that a stored validator had before
      */
-    public function __construct(array $entries, array $rows, private readonly array $protected, bool $clean, bool $addNew, private readonly string $now)
+    public function __construct(array $entries, array $rows, private readonly array $protected, bool $clean, bool $addNew, private readonly string $now, private readonly array $former = [])
     {
         foreach ($entries as $entry) {
             $vote = self::text($entry, 'own_vote_account');
@@ -332,6 +340,10 @@ final class SolanaRowDecision
             $vote = self::text($entry, 'own_vote_account');
             $node = self::text($entry, 'operator_address');
             if ($vote === '' || isset($this->rowsByVote[$vote]) || isset($this->storedNodes[$node]) || count($this->byNode[$node]) > 1) {
+                continue;
+            }
+            if (isset($this->former[$node])) {
+                $this->heldBack[] = $entry;
                 continue;
             }
             $this->writes[] = self::forStorage($entry, $node, $vote);

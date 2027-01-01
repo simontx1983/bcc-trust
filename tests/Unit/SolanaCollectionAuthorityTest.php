@@ -51,6 +51,23 @@ final class SolanaCollectionAuthorityTest extends TestCase
         self::assertSame([self::MINT], $this->fetcher->assetCalls, 'one getAsset, on the collection mint');
     }
 
+    /** One getAsset answers for all of a member's wallets; an unknown is never a no. */
+    public function testAnyOfSeveralWalletsMayHoldTheAuthority(): void
+    {
+        $among = fn (array $wallets): ?bool => (new SolanaCollectionAuthority($this->fetcher))->isAuthorityAmong($wallets, self::MINT);
+        $third = '4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T';
+
+        $this->withAuthorities([['address' => self::OTHER, 'scopes' => ['full']]]);
+        self::assertTrue($among([self::WALLET, self::OTHER]));
+        self::assertSame([self::MINT], $this->fetcher->assetCalls, 'one getAsset for both wallets');
+        self::assertFalse($among([self::WALLET, $third]));
+        self::assertNull($among([]), 'no wallet, no question');
+
+        $this->withAuthorities([['address' => self::OTHER, 'scopes' => ['full']], ['address' => $third]]);
+        self::assertNull($among([self::WALLET, $third]), 'an unreadable entry could be one of them');
+        self::assertTrue($among([self::WALLET, self::OTHER]), 'an unknown for one wallet does not hide another');
+    }
+
     public function testItFindsTheWalletAmongSeveralAuthorities(): void
     {
         $this->withAuthorities([

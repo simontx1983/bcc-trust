@@ -358,6 +358,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertSame([4.0, 0.0, 0.0], $this->bonuses());
         self::assertSame([self::NEWER], array_keys(get_option(self::OPTION, [])));
 
+        $other->query("SELECT RELEASE_LOCK('bcc_onchain_bonus_" . self::NEWER . "')");
         $other->close();
         BonusRetryService::processAll();
         self::assertSame([4.0, 4.0, 0.0], $this->bonuses());
@@ -528,11 +529,94 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         $other = $this->otherConnection();
         self::assertSame('1', $other->query("SELECT GET_LOCK('bcc_bonus_retry', 0)")->fetch_row()[0]);
         self::assertSame(BonusService::FAILED, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
+        $other->query("SELECT RELEASE_LOCK('bcc_bonus_retry')");
         $other->close();
 
         $wpdb->clearFaultInjection();
         self::assertSame(BonusService::WRITTEN, BonusService::recomputeAndApply(self::OLDER, self::OWNER));
         self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
+    }
+
+    // ── the best wallet per network ─────────────────────────────────────
+
+    /**
+     * The live recompute and the retry read the same rows and must agree,
+     * also after the best wallet is gone.
+     */
+    public function testBothPathsCountTheBestWalletPerNetworkAndFallToTheNextBest(): void
+    {
+        $best   = ['solana', 2.5];
+        $others = [['solana', 1.5], ['solana', 1.5], ['ethereum', 0.75]];
+
+        foreach ([[[$best, ...$others], 3.25], [$others, 2.25]] as [$wallets, $expected]) {
+            $this->wallets($wallets);
+            foreach (['live', 'retry'] as $path) {
+                $this->purge();
+                $GLOBALS['__bcc_test_object_cache'] = [];
+                $this->row(self::OLDER, self::OWNER, 50.0);
+
+                if ($path === 'live') {
+                    BonusService::recomputeAndApply(self::OLDER, self::OWNER);
+                } else {
+                    BonusRetryService::queue(self::OLDER, 0.0);
+                    BonusRetryService::processAll();
+                }
+
+                self::assertEqualsWithDelta($expected, $this->bonus(self::OLDER), 0.0001, $path);
+            }
+        }
+    }
+
+    /**
+     * The owner has these wallets and no others.
+     *
+     * @param list<array{string, float}> $wallets network and points of each
+     */
+    private function wallets(array $wallets): void
+    {
+        global $wpdb;
+        $wpdb->delete(SignalRepository::table(), ['user_id' => self::OWNER]);
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER]);
+
+        foreach ($wallets as $i => [$network, $points]) {
+            $chainId = (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM `' . ChainRepository::table() . '` WHERE slug = %s', $network));
+            self::assertGreaterThan(0, $chainId, 'precondition: the installer seeded ' . $network);
+            self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
+                'user_id' => self::OWNER, 'post_id' => 0, 'wallet_address' => "bonus-routing-{$i}",
+                'chain_id' => $chainId, 'wallet_type' => 'user', 'verified_at' => '2026-11-01 00:00:00',
+            ]), $wpdb->last_error);
+            self::assertNotFalse($wpdb->insert(SignalRepository::table(), [
+                'user_id' => self::OWNER, 'wallet_address' => "bonus-routing-{$i}", 'chain' => $network,
+                'score_contribution' => $points,
+            ]), $wpdb->last_error);
+        }
+    }
+
+    /** ⭐ Removing the best wallet of a network through the real way: the next best one counts from then on. */
+    public function testRemovingTheBestWalletLeavesTheNextBest(): void
+    {
+        global $wpdb;
+        $chain = $wpdb->get_row('SELECT id, slug FROM `' . ChainRepository::table() . '` ORDER BY id LIMIT 1');
+        self::assertNotFalse($wpdb->insert(WalletRepository::table(), [
+            'user_id' => self::OWNER, 'post_id' => 0, 'wallet_address' => 'bonus-routing-second',
+            'chain_id' => (int) $chain->id, 'verified_at' => '2026-12-01 00:00:00', 'created_at' => '2026-12-01 00:00:00',
+        ]), $wpdb->last_error);
+        $first = $wpdb->get_row('SELECT * FROM `' . SignalRepository::table() . '` WHERE user_id = ' . self::OWNER, ARRAY_A);
+        self::assertIsArray($first);
+        self::assertNotFalse($wpdb->insert(SignalRepository::table(), array_diff_key(
+            ['wallet_address' => 'bonus-routing-second', 'score_contribution' => 2.5] + $first,
+            ['id' => 1]
+        )), $wpdb->last_error);
+        $GLOBALS['__bcc_test_object_cache'] = [];
+        $this->row(self::OLDER, self::OWNER, 50.0);
+
+        BonusService::recomputeAndApply(self::OLDER, self::OWNER);
+        self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001, 'two wallets, one network: the best one');
+
+        $wpdb->delete(WalletRepository::table(), ['user_id' => self::OWNER, 'wallet_address' => 'bonus-routing-wallet']);
+        BonusService::handleWalletDisconnect(self::OWNER, (string) $chain->slug, 'bonus-routing-wallet');
+
+        self::assertEqualsWithDelta(2.5, $this->bonus(self::OLDER), 0.0001);
     }
 
     // ── owner-0: the whole release ──────────────────────────────────────

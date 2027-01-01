@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Core\Support\AdminMail;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Support\RelationshipLogAnchor;
 
@@ -38,6 +39,8 @@ final class RelationshipLogHealthCheck
 
     /** When the verified head was last emailed to the administrators (unix time). */
     public const HEAD_EXPORTED_AT = 'bcc_vrl_head_exported_at';
+
+    private const MAIL_FAILED = 'validator_log_mail_failed';
 
     private const HEAD_EXPORT_INTERVAL = 7 * 86400;
 
@@ -80,13 +83,14 @@ final class RelationshipLogHealthCheck
         } elseif ($status === 'broken') {
             \BCC\Core\Observability\DegradationMetrics::record('validator_relationships', 'log_chain_broken');
             \BCC\Core\Log\Logger::error('[bcc-trust] validator relationship log failed verification', $result);
-            self::mailAdmins(
+            AdminMail::send(
                 'ALERT: validator relationship log failed verification',
                 "The validator relationship history failed its daily verification.\n\n"
                 . 'First bad entry: ' . ($verdict['first_bad_seq'] ?? 'unknown') . "\n"
                 . 'Reason: ' . ($reason ?? 'unknown') . "\n"
                 . 'Entries verified before it: ' . $verdict['rows_checked'] . "\n\n"
-                . 'Nothing was changed. Investigate before any further validator relationship change.'
+                . 'Nothing was changed. Investigate before any further validator relationship change.',
+                self::MAIL_FAILED
             );
         } elseif ($verdict['head_seq'] > 0) {
             self::exportHeadWeekly($verdict['head_seq']);
@@ -113,12 +117,13 @@ final class RelationshipLogHealthCheck
             if ($head['seq'] !== $verifiedHeadSeq) {
                 return;
             }
-            $sent = self::mailAdmins(
+            $sent = AdminMail::send(
                 'Validator relationship log: weekly record',
                 "The validator relationship history verified cleanly.\n\n"
                 . 'Entries: ' . $head['seq'] . "\n"
                 . 'Latest entry hash: ' . $head['row_hash'] . "\n\n"
-                . 'Keep this email: it records the history as it stood today.'
+                . 'Keep this email: it records the history as it stood today.',
+                self::MAIL_FAILED
             );
             // Stamped only when at least one send went out, so a day on
             // which every send failed is retried the next day. "Went out" is
@@ -159,33 +164,5 @@ final class RelationshipLogHealthCheck
             'first_bad_seq' => isset($stored['first_bad_seq']) ? (int) $stored['first_bad_seq'] : null,
             'reason'        => isset($stored['reason']) ? (string) $stored['reason'] : null,
         ];
-    }
-
-    /**
-     * @return int how many sends went out: BccMailer::send() answered true.
-     *             Anything else (false, or no answer from an older bcc-core)
-     *             counts as not sent, so the caller retries rather than skips.
-     */
-    private static function mailAdmins(string $subject, string $body): int
-    {
-        $site = get_bloginfo('name') ?: 'BCC';
-        $sent = 0;
-        foreach (\BCC\Trust\Core\Support\AdminRecipients::ids() as $adminId) {
-            $user = get_userdata($adminId);
-            if (!$user instanceof \WP_User || (string) $user->user_email === '') {
-                continue;
-            }
-            $went = \BCC\Core\Mail\BccMailer::send(
-                (string) $user->user_email,
-                '[' . $site . '] ' . $subject,
-                nl2br(esc_html($body)),
-                'validator_log_mail_failed'
-            );
-            if ($went === true) {
-                ++$sent;
-            }
-        }
-
-        return $sent;
     }
 }

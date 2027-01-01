@@ -89,6 +89,7 @@ final class WalletRemovalLockIntegrationTest extends TestCase
         $this->first->clearFaultInjection();
         $this->first->delete('wp_usermeta', ['user_id' => self::MEMBER]);
         $this->first->query("DELETE FROM `" . ChainRepository::table() . "` WHERE slug LIKE 'removal-test-%'");
+        $this->otherConnection->query('SELECT RELEASE_ALL_LOCKS()');
         $this->otherConnection->close();
         parent::tearDown();
     }
@@ -288,7 +289,7 @@ final class WalletRemovalLockIntegrationTest extends TestCase
 
         $this->first->clearFaultInjection();
         self::assertSame(WalletLinkWriteService::REMOVED, self::remove($a));
-        self::assertSame([self::MEMBER, $a, [], 0], $GLOBALS['bcc_scheduled'][0]['args'] ?? null);
+        self::assertSame([self::MEMBER, $a, [], 0, $this->activeChain], $GLOBALS['bcc_scheduled'][0]['args'] ?? null);
     }
 
     public function testAFailedDeleteIsReportedAsNotRemoved(): void

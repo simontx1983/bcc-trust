@@ -932,6 +932,11 @@ bcc_onchain_create_validators_table();
 
 require_once dirname(__DIR__, 2) . '/includes/database/schema-solana-votes.php';
 bcc_onchain_create_solana_votes_table();
+require_once dirname(__DIR__, 2) . '/includes/database/schema-claim-holds.php';
+bcc_onchain_create_claim_holds_table();
+
+require_once dirname(__DIR__, 2) . '/includes/database/schema-former-addresses.php';
+bcc_onchain_create_former_addresses_table();
 
 require_once dirname(__DIR__, 2) . '/includes/database/schema-collections.php';
 bcc_onchain_create_collections_table();

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\Services\NotificationDispatcher;
+use BCC\Trust\Onchain\Services\ClaimReverifySweepService;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -54,9 +55,15 @@ final class ClaimBadgeRemovedMessageTest extends TestCase
         self::assertSame($expected, NotificationDispatcher::claimBadgeRemovedMessage($name, $reason));
     }
 
+    /** A new reason of the weekly check needs its sentence decided here first. */
+    public function testEveryReasonOfTheWeeklyCheckHasItsSentenceAbove(): void
+    {
+        self::assertEqualsCanonicalizing(ClaimReverifySweepService::REASONS, array_values(array_unique(array_column(self::cases(), 1))));
+    }
+
     public function testNoMessageEverReadsYourThisClaimOrCarriesANudge(): void
     {
-        foreach (['wallet_link_gone', 'validator_row_gone', 'no_longer_holder', 'no_longer_owner', 'owner_key_changed', 'operator_address_mismatch'] as $reason) {
+        foreach (ClaimReverifySweepService::REASONS as $reason) {
             $text = NotificationDispatcher::claimBadgeRemovedMessage('', $reason);
             self::assertStringNotContainsString('your this', $text);
             self::assertStringNotContainsString('%s', $text);

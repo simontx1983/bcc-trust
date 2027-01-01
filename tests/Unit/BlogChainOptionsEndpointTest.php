@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Core\REST\BlogChainOptionsEndpoint;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -13,13 +14,14 @@ use PHPUnit\Framework\TestCase;
 /**
  * `GET /blog/chain-options`, the public picker list, by what it sends.
  *
- * The real handler runs over a fake ChainRead and a fake upload dir
+ * The real handler and ChainRepository run over a fake $wpdb and upload dir
  * (tests/Stubs/blog-chain-options-stubs.php). Until now this icon reader
  * was pinned only by its source text (LocalUploadUrlTest's wiring pin): a
  * wrapper or a later re-assignment would pass that pin while serving the
  * stored host. These tests read the output instead: the five picker
  * fields and nothing else, the sibling-host rebase of `icon_url`, null for
- * an unset or blank value, the envelope and the public cache header.
+ * an unset or blank value, the envelope and the public cache header. A read
+ * that failed is a 503 nobody keeps, never an empty list.
  *
  * Hosts are example domains: `cms.example.org` is this site's upload host,
  * `stage.example.org` a sibling (same last two labels), `cdn.example.net`
@@ -35,19 +37,26 @@ final class BlogChainOptionsEndpointTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        defined('ABSPATH') || define('ABSPATH', sys_get_temp_dir() . '/');
         require_once __DIR__ . '/../Stubs/cards-search-throttle-stubs.php';
+        require_once __DIR__ . '/../Stubs/page-discovery-chain-applied-stubs.php';
         require_once __DIR__ . '/../Stubs/blog-chain-options-stubs.php';
+        require_once CoreSibling::require('src/Repositories/ProbesReads.php');
+        eval('namespace BCC\Core\Log; final class Logger { /** @var list<string> */ public static array $lines = []; public static function error(string $m, array $c = []): void { self::$lines[] = $m; } }');
         $GLOBALS['__bcc_bco'] = [
-            'chains'           => [],
-            'upload_dir'       => ['baseurl' => self::BASEURL, 'basedir' => '/srv/uploads'],
-            'get_active_calls' => [],
+            'chains'     => [],
+            'fails'      => false,
+            'upload_dir' => ['baseurl' => self::BASEURL, 'basedir' => '/srv/uploads'],
+            'reads'      => [],
         ];
+        $GLOBALS['__bcc_cache'] = [];
+        $GLOBALS['wpdb']        = new \BccBlogChainOptionsWpdb();
         $GLOBALS['__bcc_cst'] = [];
     }
 
     protected function tearDown(): void
     {
-        unset($GLOBALS['__bcc_bco'], $GLOBALS['__bcc_cst']);
+        unset($GLOBALS['__bcc_bco'], $GLOBALS['__bcc_cst'], $GLOBALS['__bcc_cache'], $GLOBALS['wpdb']);
         parent::tearDown();
     }
 
@@ -183,7 +192,35 @@ final class BlogChainOptionsEndpointTest extends TestCase
     {
         $this->get();
 
-        self::assertSame([null], $GLOBALS['__bcc_bco']['get_active_calls']);
+        self::assertCount(1, $GLOBALS['__bcc_bco']['reads']);
+        self::assertStringContainsString(' WHERE is_active = 1 ORDER BY ', $GLOBALS['__bcc_bco']['reads'][0]);
+    }
+
+    public function testWhenTheChainsCannotBeReadTheAnswerIsTryAgainAndNobodyKeepsIt(): void
+    {
+        $GLOBALS['__bcc_bco']['chains'] = [self::row()];
+        $GLOBALS['__bcc_bco']['fails']  = true;
+
+        // The second request meets the remembered failure: the same answer, no second read.
+        foreach ([1, 2] as $ignored) {
+            $response = $this->get();
+            self::assertSame(503, $response->get_status());
+            self::assertSame(
+                ['code' => 'bcc_unavailable', 'message' => 'The requested information could not be read. Try again.', 'status' => 503],
+                $response->get_data()['error']
+            );
+            self::assertArrayNotHasKey('data', $response->get_data());
+            self::assertSame('no-store', $response->get_headers()['Cache-Control'] ?? null);
+        }
+        self::assertCount(1, $GLOBALS['__bcc_bco']['reads']);
+        self::assertCount(1, \BCC\Core\Log\Logger::$lines, 'the failure stays visible');
+
+        // Once the few seconds are over the list is there again.
+        $GLOBALS['__bcc_bco']['fails'] = false;
+        $GLOBALS['__bcc_cache']        = [];
+        $response                      = $this->get();
+        self::assertSame(['cosmos'], array_column($this->items($response), 'slug'));
+        self::assertSame('public, max-age=3600', $response->get_headers()['Cache-Control'] ?? null);
     }
 
     public function testTheRouteIsAnAnonymousGetOnList(): void

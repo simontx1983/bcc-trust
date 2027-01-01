@@ -56,6 +56,7 @@ namespace BCC\Core {
                         return [
                             7 => (object) ['id' => 7, 'slug' => 'ethereum', 'name' => 'Ethereum', 'chain_type' => 'evm'],
                             8 => (object) ['id' => 8, 'slug' => 'base', 'name' => 'Base', 'chain_type' => 'evm'],
+                            9 => (object) ['id' => 9, 'slug' => 'osmosis', 'name' => 'Osmosis', 'chain_type' => 'cosmos', 'bech32_prefix' => 'osmo'],
                         ][$id] ?? null;
                     }
                 };

@@ -5,6 +5,7 @@ namespace BCC\Trust\Core\Repositories;
 use BCC\Core\Repositories\PeepSoPagePrivacy;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Services\UserViewService;
+use BCC\Trust\Onchain\Repositories\ValidatorAddressRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -348,7 +349,8 @@ final class PageDiscoveryRepository
      * @param array<int, string> $stake_unseen_cutoffs chain id => the instant an `active`
      *        row's `last_indexed_at` must reach to still have a self-stake on that chain,
      *        whatever `status` was asked for; for chains in $stake_chain_ids.
-     * @return array{rows: list<object>, total: int, pages: int, page: int}
+     * @return array{rows: list<object>, total: int, pages: int, page: int, complete: bool}
+     *         `complete` is false when a read behind the answer failed
      * @phpstan-return array{
      *   rows: list<object{
      *     ID: int|numeric-string,
@@ -370,7 +372,8 @@ final class PageDiscoveryRepository
      *   }>,
      *   total: int,
      *   pages: int,
-     *   page: int
+     *   page: int,
+     *   complete: bool
      * }
      */
     public static function queryFromReadModel(
@@ -408,6 +411,8 @@ final class PageDiscoveryRepository
             PeepSoPagePrivacy::notSecretSql('p.ID'),
         ];
         $params = [];
+        // Turns false when a read behind this answer fails.
+        $complete = true;
 
         // Validator on-chain JOIN — shared by the chain filter and the
         // validator-only axes (status / min self-stake / self-stake sort).
@@ -494,9 +499,8 @@ final class PageDiscoveryRepository
             $params[] = $max_votes;
         }
         if ($search !== '') {
-            $like     = '%' . $wpdb->esc_like($search) . '%';
-            $where[]  = 'p.post_title LIKE %s';
-            $params[] = $like;
+            [$where[], $searchParams, $complete] = self::searchSql($search);
+            $params = array_merge($params, $searchParams);
         }
 
         $where_clause = implode(' AND ', $where);
@@ -558,13 +562,13 @@ final class PageDiscoveryRepository
         if ($total === null) {
             self::logReadFailure('read-model count', ['verified_only' => $verified_only]);
 
-            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page];
+            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page, 'complete' => false];
         }
 
         $totalPages = $total > 0 ? (int) ceil($total / $limit) : 0;
 
         if ($total === 0) {
-            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page];
+            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page, 'complete' => $complete];
         }
 
         $offset   = ($page - 1) * $limit;
@@ -645,14 +649,16 @@ final class PageDiscoveryRepository
         // set. Checked separately for that reason, not as a formality.
         if ($rows === null) {
             self::logReadFailure('read-model rows', ['verified_only' => $verified_only]);
-            $rows = [];
+            $rows     = [];
+            $complete = false;
         }
 
         return [
-            'rows'  => $rows,
-            'total' => $total,
-            'pages' => $totalPages,
-            'page'  => $page,
+            'rows'     => $rows,
+            'total'    => $total,
+            'pages'    => $totalPages,
+            'page'     => $page,
+            'complete' => $complete,
         ];
     }
 
@@ -666,7 +672,8 @@ final class PageDiscoveryRepository
      * PageFollowRepository::watcherCountSql().
      *
      * @param string[] $types
-     * @return array{rows: list<object>, total: int, pages: int, page: int}
+     * @return array{rows: list<object>, total: int, pages: int, page: int, complete: bool}
+     *         `complete` is false when a read behind the answer failed
      * @phpstan-return array{
      *   rows: list<object{
      *     ID: int|numeric-string,
@@ -683,7 +690,8 @@ final class PageDiscoveryRepository
      *   }>,
      *   total: int,
      *   pages: int,
-     *   page: int
+     *   page: int,
+     *   complete: bool
      * }
      */
     public static function queryFromPostsTable(
@@ -712,6 +720,8 @@ final class PageDiscoveryRepository
         ];
         $join    = '';
         $params  = [];
+        // Turns false when a read behind this answer fails.
+        $complete = true;
 
         if (!empty($types)) {
             $placeholders = implode(',', array_fill(0, count($types), '%s'));
@@ -737,9 +747,8 @@ final class PageDiscoveryRepository
             $join   .= " INNER JOIN {$user_info_table} ui ON ui.user_id = COALESCE(pm_owner.meta_value, p.post_author) AND ui.is_verified = 1";
         }
         if ($search !== '') {
-            $like     = '%' . $wpdb->esc_like($search) . '%';
-            $where[]  = 'p.post_title LIKE %s';
-            $params[] = $like;
+            [$where[], $searchParams, $complete] = self::searchSql($search);
+            $params = array_merge($params, $searchParams);
         }
 
         $join .= " LEFT JOIN {$scores_table} ps ON ps.page_id = p.ID AND ps.category_id = 0";
@@ -832,13 +841,13 @@ final class PageDiscoveryRepository
         if ($total === null) {
             self::logReadFailure('discovery count', ['verified_only' => $verified_only]);
 
-            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page];
+            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page, 'complete' => false];
         }
 
         $pages = $total > 0 ? (int) ceil($total / $limit) : 0;
 
         if ($total === 0) {
-            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page];
+            return ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => $page, 'complete' => $complete];
         }
 
         $offset         = ($page - 1) * $limit;
@@ -877,14 +886,16 @@ final class PageDiscoveryRepository
         // logged rather than inferred from the shape of the result.
         if ($rows === null) {
             self::logReadFailure('discovery rows', ['verified_only' => $verified_only]);
-            $rows = [];
+            $rows     = [];
+            $complete = false;
         }
 
         return [
-            'rows'  => $rows,
-            'total' => $total,
-            'pages' => $pages,
-            'page'  => $page,
+            'rows'     => $rows,
+            'total'    => $total,
+            'pages'    => $pages,
+            'page'     => $page,
+            'complete' => $complete,
         ];
     }
 
@@ -951,6 +962,28 @@ final class PageDiscoveryRepository
             'what'  => $what,
             'error' => (string) $wpdb->last_error,
         ] + $context);
+    }
+
+    /**
+     * What a search text matches: the page's title, or a whole public
+     * validator address the page stands for. Only a text that looks like an
+     * address costs a read.
+     *
+     * @return array{string, list<int|string>, bool} the condition, its placeholders'
+     *         values, and whether the address lookup ran; without it the title decides
+     */
+    private static function searchSql(string $search): array
+    {
+        global $wpdb;
+
+        $like    = '%' . $wpdb->esc_like($search) . '%';
+        $pageIds = ValidatorAddressRepository::pageIdsFor($search);
+        if ($pageIds === null || $pageIds === []) {
+            return ['p.post_title LIKE %s', [$like], $pageIds !== null];
+        }
+        $ph = implode(',', array_fill(0, count($pageIds), '%d'));
+
+        return ["(p.post_title LIKE %s OR p.ID IN ({$ph}))", [$like, ...$pageIds], true];
     }
 
     /**

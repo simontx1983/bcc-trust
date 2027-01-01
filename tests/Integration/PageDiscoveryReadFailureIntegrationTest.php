@@ -61,7 +61,10 @@ final class PageDiscoveryReadFailureIntegrationTest extends TestCase
     /** In the main SELECT list, and absent from the COUNT. */
     private const ROWS_NEEDLE = 'rm.owner_id';
 
-    private const EMPTY_PAYLOAD = ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => 1];
+    private const EMPTY_PAYLOAD  = ['rows' => [], 'total' => 0, 'pages' => 0, 'page' => 1, 'complete' => true];
+
+    /** The same list, marked: the service does not keep it. */
+    private const FAILED_PAYLOAD = ['complete' => false] + self::EMPTY_PAYLOAD;
 
     protected function setUp(): void
     {
@@ -113,7 +116,7 @@ final class PageDiscoveryReadFailureIntegrationTest extends TestCase
 
         $result = self::query();
 
-        self::assertSame(self::EMPTY_PAYLOAD, $result, 'the payload is unchanged by design');
+        self::assertEquals(self::FAILED_PAYLOAD, $result, 'the list is unchanged by design, and marked');
         self::assertSame(1, $GLOBALS['wpdb']->injectedFailures, 'exactly the COUNT was broken');
         self::assertSame('read-model count', self::loggedFailure()['context']['what']);
     }
@@ -134,6 +137,7 @@ final class PageDiscoveryReadFailureIntegrationTest extends TestCase
 
         self::assertSame(1, $result['total'], 'the COUNT ran and answered honestly');
         self::assertSame([], $result['rows'], 'the rows are empty because the read failed');
+        self::assertFalse($result['complete']);
         self::assertSame(1, $GLOBALS['wpdb']->injectedFailures, 'exactly the row read was broken');
         self::assertSame('read-model rows', self::loggedFailure()['context']['what']);
     }
@@ -260,7 +264,7 @@ final class PageDiscoveryReadFailureIntegrationTest extends TestCase
 
         $result = self::query();
 
-        self::assertSame(self::EMPTY_PAYLOAD, $result, 'the payload is unchanged by design');
+        self::assertEquals(self::FAILED_PAYLOAD, $result, 'the list is unchanged by design, and marked');
         self::assertSame(1, $GLOBALS['wpdb']->silentFailures);
         self::assertSame('read-model count', self::loggedFailure()['context']['what']);
     }

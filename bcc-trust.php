@@ -236,6 +236,7 @@ require_once BCC_TRUST_PATH . 'includes/database/release-wallet-signup-unverifie
 // Repoint THORChain and Polkadot off retired seeded endpoints (registered in migration-runner.php).
 require_once BCC_TRUST_PATH . 'includes/database/repoint-validator-feed-endpoints.php';
 require_once BCC_TRUST_PATH . 'includes/database/flush-object-cache-display-names.php';
+require_once BCC_TRUST_PATH . 'includes/database/copy-former-addresses.php';
 // One-shot repair of NFT-gate pointers orphaned by retire-stargaze-chain.php
 // (deleted chain + collections, surviving PeepSo group posts). Repoints only
 // groups whose _bcc_gate_chain_id no longer resolves; healthy groups are left
@@ -335,6 +336,8 @@ require_once BCC_TRUST_PATH . 'includes/database/schema-chains.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-wallets.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-validators.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-solana-votes.php';
+require_once BCC_TRUST_PATH . 'includes/database/schema-claim-holds.php';
+require_once BCC_TRUST_PATH . 'includes/database/schema-former-addresses.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-delegations.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-collections.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-nft-selections.php';
@@ -461,6 +464,8 @@ function bcc_onchain_ensure_schema(): bool {
     bcc_onchain_create_wallet_links_table();
     bcc_onchain_create_validators_table();
     bcc_onchain_create_solana_votes_table();
+    bcc_onchain_create_claim_holds_table();
+    bcc_onchain_create_former_addresses_table();
     bcc_onchain_create_delegations_table();
     bcc_onchain_create_collections_table();
     // PR 5a: canonical_identifier + uq_chain_canonical. Runs on BOTH the
@@ -1297,14 +1302,19 @@ add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::RECHECK_HOOK, stat
     \BCC\Trust\Onchain\Services\NftHoldingLostListener::runRecheck((int) $userId, (int) $groupId, (int) $attempt);
 }, 10, 3);
 
+// Communities that check has stopped, because unusually many members have no
+// wallet: where staff see them.
+add_filter('bcc_system_health', [\BCC\Trust\Onchain\Services\MissingWalletStop::class, 'addHealth']);
+add_filter('bcc_admin_notifications', [\BCC\Trust\Onchain\Services\MissingWalletStop::class, 'addNotification']);
+
 add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::CRON_HOOK, function () {
     try {
         $stats = \BCC\Trust\Onchain\OnchainPlugin::instance()
             ->nftGroupRevokeService()
             ->sweep();
-        if ($stats['revoked'] > 0 || $stats['skipped_unknown'] > 0 || $stats['awaiting_second_zero'] > 0) {
-            \BCC\Core\Log\Logger::info('[bcc-trust] Holder-group revoke sweep', $stats);
-        }
+        // Always, also with nothing to report: without a line per run nobody
+        // can tell a quiet run from one that never happened. Counts only.
+        \BCC\Core\Log\Logger::info('[bcc-trust] Holder-group revoke sweep', $stats);
     } catch (\Throwable $e) {
         \BCC\Core\Log\Logger::warning('[bcc-trust] Holder-group revoke sweep failed', [
             'error' => $e->getMessage(),
@@ -1321,9 +1331,9 @@ add_action(\BCC\Trust\Onchain\Services\NftGroupRevokeService::CRON_HOOK, functio
         $validatorStats = \BCC\Trust\Onchain\OnchainPlugin::instance()
             ->validatorGroupRevokeService()
             ->sweep();
-        if ($validatorStats['revoked'] > 0 || $validatorStats['skipped_unknown'] > 0) {
-            \BCC\Core\Log\Logger::info('[bcc-trust] Delegator-community revoke sweep', $validatorStats);
-        }
+        // Always, also with nothing to report: without a line per run nobody
+        // can tell a quiet run from one that never happened. Counts only.
+        \BCC\Core\Log\Logger::info('[bcc-trust] Delegator-community revoke sweep', $validatorStats);
     } catch (\Throwable $e) {
         \BCC\Core\Log\Logger::warning('[bcc-trust] Delegator-community revoke sweep failed', [
             'error' => $e->getMessage(),
@@ -1991,7 +2001,13 @@ add_action('plugins_loaded', function (): void {
         \BCC\Trust\Onchain\Services\WalletRemovalCleanup::HOOK,
         [\BCC\Trust\Onchain\Services\WalletRemovalCleanup::class, 'run'],
         10,
-        4
+        5
+    );
+    add_action(
+        \BCC\Trust\Onchain\Services\WalletRemovalCommunityCheck::HOOK,
+        [\BCC\Trust\Onchain\Services\WalletRemovalCommunityCheck::class, 'run'],
+        10,
+        3
     );
 
     // Bounded backoff for the Helius subscribe/unsubscribe async jobs.
@@ -2446,6 +2462,10 @@ if (defined('WP_CLI') && WP_CLI) {
     \WP_CLI::add_command(
         'bcc-trust claims-revoke-user',
         \BCC\Trust\Onchain\CLI\ClaimRevokeUserCommand::class
+    );
+    \WP_CLI::add_command(
+        'bcc-trust community-wallet-stop',
+        \BCC\Trust\Onchain\CLI\CommunityWalletStopCommand::class
     );
     // ── `bcc-trust cosmwasm` IS GONE ────────────────────────────────────
     //

@@ -40,7 +40,7 @@ final class SolanaIdentityPanelTest extends TestCase
     {
         return [
             'validator_id' => $id, 'moniker' => "Name <{$id}>", 'operator_address' => "address{$id}", 'vote_account' => "vote{$id}",
-            'case_kind' => $kind, 'case_state' => $state, 'seen_identity' => $seen, 'seen_vote' => "vote{$id}", 'since' => '2026-12-30 08:15:42',
+            'case_kind' => $kind, 'case_state' => $state, 'seen_identity' => $seen, 'seen_vote' => "vote{$id}", 'since' => '2026-12-30 08:15:42', 'former_of' => null,
         ];
     }
 
@@ -138,6 +138,29 @@ final class SolanaIdentityPanelTest extends TestCase
 
         \IdentityPanel::$cases = [self::a_case(1, 'no_vote', 'held')];
         self::assertStringNotContainsString('one message is enough', self::screen());
+    }
+
+    /** ⭐ When another validator had the address before, the text says so by name. */
+    public function testAFormerAddressOfAnotherValidatorIsExplained(): void
+    {
+        \IdentityPanel::$cases    = [['former_of' => 'Old <holder>'] + self::a_case(1, 'new_identity', 'waiting')];
+        \IdentityPanel::$heldBack = [[
+            'validator_id' => 0, 'moniker' => 'Newcomer', 'operator_address' => '', 'vote_account' => null, 'case_kind' => 'former_address', 'case_state' => 'held',
+            'seen_identity' => 'FreedAddress', 'seen_vote' => 'NewVote', 'since' => '2026-12-29 07:00:00', 'former_of' => 'Holder Two',
+        ]];
+
+        $html = self::screen();
+
+        self::assertStringContainsString('But another validator had this address before: Old &lt;holder&gt;. So it does not change by itself. Please ask the BCC developers before you use the button.', $html);
+        self::assertStringNotContainsString('changes by itself, usually', $html);
+        self::assertStringContainsString('another validator had its identity address before: Holder Two. So we did not add it, and it has no page here.', $html);
+        self::assertStringContainsString('Stored: <code style="word-break:break-all">none</code><br>Now: <code style="word-break:break-all">FreedAddress</code>', $html);
+        self::assertStringContainsString('NewVote', $html);
+        self::assertLessThan(strpos($html, 'Name &lt;1&gt;'), strpos($html, 'Newcomer'), 'what has no page comes first');
+        self::assertSame(1, substr_count($html, '<button'), 'only the stored validator has one');
+
+        \IdentityPanel::$cases = [];
+        self::assertStringContainsString('Newcomer', self::screen(), 'also with no other open case');
     }
 
     /** With the brake on the fault is in the list: one warning, and no row for each suspicion. */

@@ -523,6 +523,13 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'done_option' => 'bcc_trust_cached_member_rows_forgotten_v1',
                 'callback'    => 'bcc_trust_forget_cached_member_rows',
             ],
+            // Address changes from before the table of former addresses. See
+            // copy-former-addresses.php.
+            [
+                'id'          => 'copy_former_addresses_v1',
+                'done_option' => 'bcc_onchain_former_addresses_copied_v1',
+                'callback'    => 'bcc_onchain_copy_former_addresses',
+            ],
         ];
     }
 
