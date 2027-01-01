@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Support\UrgentReportReasons;
 use BCC\Trust\Disputes\Admin\ReportListTable;
 use BCC\Trust\Disputes\Controllers\DisputeController;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
@@ -329,6 +330,26 @@ final class PageReportIntegrationTest extends TestCase
         self::assertSame($again, $member, 'the reported member is not told where it came from');
     }
 
+    /** Staff decide first: for these reasons only they get a mail, from a page and from a profile. */
+    public function testTheReportedMemberGetsNoMailForAReasonStaffMustSeeFirst(): void
+    {
+        $GLOBALS['__bcc_test_options']['admin_email'] = 'staff@example.test';
+        foreach (UrgentReportReasons::STAFF_FIRST as $i => $reason) {
+            $GLOBALS['bcc_scheduled'] = [];
+            $GLOBALS['wpdb']->query('DELETE FROM `' . UserReportRepository::user_reports_table() . '`');
+            $answer = $this->report($i === 0 ? ['page_id' => self::PAGE] : ['reported_user_id' => self::OPERATOR], true, $reason);
+
+            self::assertSame(200, $answer->get_status(), $reason);
+            self::assertSame(['bcc_disputes_email_admin_report'], array_column($GLOBALS['bcc_scheduled'], 'hook'), $reason);
+            self::assertSame($reason, $this->stored()[0][3]);
+            DisputeNotificationService::emailAdminReport($GLOBALS['bcc_scheduled'][0]['args'][0]);
+        }
+        self::assertSame(
+            ['Reason: May be under 18', 'Reason: Intimate picture', 'Reason: Child abuse material'],
+            array_map(static fn (array $mail): string => explode("\n", $mail['body'])[2], $GLOBALS['__bcc_sent'])
+        );
+    }
+
     public function testNoMailAboutAReportThatIsGone(): void
     {
         DisputeNotificationService::emailAdminReport(77);
@@ -339,13 +360,13 @@ final class PageReportIntegrationTest extends TestCase
     // ── helpers ──────────────────────────────────────────────────────────
 
     /** @param array<string, int> $target */
-    private function report(array $target, bool $forget = true): \WP_REST_Response
+    private function report(array $target, bool $forget = true, string $reason = 'spam'): \WP_REST_Response
     {
         if ($forget) {
             $this->forgetThrottle();
         }
 
-        return (new DisputeController())->report_user(new \WP_REST_Request($target + ['reason_key' => 'spam']));
+        return (new DisputeController())->report_user(new \WP_REST_Request($target + ['reason_key' => $reason]));
     }
 
     /** @param array<string, int> $target */

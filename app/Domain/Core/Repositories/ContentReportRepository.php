@@ -16,6 +16,7 @@
 namespace BCC\Trust\Core\Repositories;
 
 use BCC\Trust\Core\Database\TableRegistry;
+use BCC\Trust\Core\Services\ContentReportService;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -278,14 +279,6 @@ final class ContentReportRepository
     ];
 
     /**
-     * Allowed reason_code filter values. Mirrors the enum the report
-     * endpoint already accepts.
-     *
-     * @var list<string>
-     */
-    private const ALLOWED_REASON_CODES = ['spam', 'harassment', 'hate', 'violence', 'misinformation', 'other'];
-
-    /**
      * Paginated admin queue read. `$status` filters: 0 = pending,
      * 1 = resolved, 2 = dismissed; null = all. Newest first.
      *
@@ -293,7 +286,7 @@ final class ContentReportRepository
      * only producer of this bag — it has already validated the inputs
      * and resolved any reporter handle to a list of user ids):
      *
-     *   - reason            string|null   one of ALLOWED_REASON_CODES
+     *   - reason            string|null   one of ContentReportService::REASON_CODES
      *   - reporter_user_ids list<int>|null bounded at REPORTER_IDS_MAX
      *   - post_kind         string|null   one of ALLOWED_POST_KINDS
      *   - since_mysql       string|null   'Y-m-d H:i:s' UTC
@@ -423,7 +416,7 @@ final class ContentReportRepository
         }
 
         $reason = isset($filters['reason']) && is_string($filters['reason']) ? $filters['reason'] : null;
-        if ($reason !== null && in_array($reason, self::ALLOWED_REASON_CODES, true)) {
+        if ($reason !== null && in_array($reason, ContentReportService::REASON_CODES, true)) {
             $conditions[] = 'r.reason_code = %s';
             $params[]     = $reason;
         }

@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Disputes\Admin;
 
+use BCC\Trust\Disputes\Domain\UserReportReasons;
 use BCC\Trust\Disputes\DTO\AdminReportRowDTO;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
 use BCC\Trust\Disputes\Services\ReportedPage;
@@ -154,22 +155,6 @@ class ReportListTable extends WP_List_Table
     }
 
     /**
-     * @return array<string, string>
-     */
-    private static function reason_labels(): array
-    {
-        return [
-            'spam'            => __('Spam or unsolicited content', 'bcc-disputes'),
-            'harassment'      => __('Harassment or bullying', 'bcc-disputes'),
-            'fraud'           => __('Fraudulent activity or scam', 'bcc-disputes'),
-            'misinformation'  => __('False or misleading information', 'bcc-disputes'),
-            'inappropriate'   => __('Inappropriate content', 'bcc-disputes'),
-            'impersonation'   => __('Impersonating another person', 'bcc-disputes'),
-            'other'           => __('Other', 'bcc-disputes'),
-        ];
-    }
-
-    /**
      * @param AdminReportRowDTO $item
      * @param string            $column_name
      * @return string|int
@@ -181,8 +166,6 @@ class ReportListTable extends WP_List_Table
         if (!$item instanceof AdminReportRowDTO) {
             return '';
         }
-
-        $labels = self::reason_labels();
 
         switch ($column_name) {
             case 'id':
@@ -198,7 +181,7 @@ class ReportListTable extends WP_List_Table
                 return self::memberLink($item->reporter_id, $item->reporter_name);
 
             case 'reason_key':
-                return esc_html($labels[$item->reason_key] ?? $item->reason_key);
+                return esc_html(UserReportReasons::label($item->reason_key));
 
             case 'reason_detail':
                 // F-311 (M14): up to 1000 characters are accepted, and the

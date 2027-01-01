@@ -21,6 +21,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\ContentReportService;
 use BCC\Trust\Core\Services\ModerationQueueService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
@@ -78,7 +79,7 @@ final class AdminReportsEndpoint
                     'reason' => [
                         'required'          => false,
                         'type'              => 'string',
-                        'enum'              => ['spam', 'harassment', 'hate', 'violence', 'misinformation', 'other'],
+                        'enum'              => ContentReportService::REASON_CODES,
                         'sanitize_callback' => 'sanitize_key',
                     ],
                     'reporter_handle' => [

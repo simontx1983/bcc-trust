@@ -367,6 +367,7 @@ final class AnnouncementModerationPolicyTest extends TestCase
             'app/Domain/Core/Plugin.php',                            // the auto-hide
             'app/Domain/Core/Services/ContentReportBellService.php', // the administrators' bell: no score, no status
             'app/Domain/Core/Services/ContentReportService.php',     // sends the event, listens to nothing
+            'app/Domain/Core/Services/UrgentReportMailer.php',       // a mail to staff for three reasons: hides nothing, no score, no status, the author isn't told
         ], $named, 'another bcc_content_reported subscriber needs a §4.32.16 review');
     }
 }

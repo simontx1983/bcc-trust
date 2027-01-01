@@ -57,6 +57,9 @@ final class ContentReportService
         'hate',
         'violence',
         'misinformation',
+        'under_18',
+        'intimate_picture',
+        'child_abuse',
         'other',
     ];
 

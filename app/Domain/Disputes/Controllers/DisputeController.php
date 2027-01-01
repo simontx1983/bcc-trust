@@ -12,8 +12,10 @@ use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\PublicIdentity;
+use BCC\Trust\Core\Support\UrgentReportReasons;
 use BCC\Trust\Disputes\DisputesPlugin;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
+use BCC\Trust\Disputes\Domain\UserReportReasons;
 use BCC\Trust\Disputes\DTO\DisputeDetailDTO;
 use BCC\Trust\Disputes\DTO\VoteContextDTO;
 use BCC\Trust\Disputes\Repositories\DisputeAdminRepository;
@@ -113,7 +115,7 @@ class DisputeController
                 'reported_user_id' => ['required' => false, 'type' => 'integer', 'minimum' => 1],
                 'page_id'          => ['required' => false, 'type' => 'integer', 'minimum' => 1],
                 'reason_key'       => ['required' => true,  'type' => 'string',  'sanitize_callback' => 'sanitize_key',
-                                       'enum'     => ['spam','harassment','fraud','misinformation','inappropriate','impersonation','other']],
+                                       'enum'     => array_keys(UserReportReasons::LABELS)],
                 'reason_detail'    => ['required' => false, 'type' => 'string',  'sanitize_callback' => 'sanitize_textarea_field', 'maxLength' => 1000,
                                        'default'  => ''],
             ],
@@ -716,9 +718,12 @@ class DisputeController
         // REST response stays 200. Nothing sends these two emails later: one
         // that could not be queued is lost, and the error below is its only
         // trace. The report itself is in the admin list either way.
-        $reportedOk = false;
+        //
+        // For the reasons staff must see first the reported member gets none:
+        // staff decide before anybody else is told.
+        $reportedOk = UrgentReportReasons::isStaffFirst($reason_key);
         try {
-            $reportedOk = DisputeNotificationService::enqueueAsync(
+            $reportedOk = $reportedOk || DisputeNotificationService::enqueueAsync(
                 'bcc_disputes_email_reported_user',
                 [$report_id, $reported_id]
             );

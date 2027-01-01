@@ -5,6 +5,7 @@ namespace BCC\Trust\Disputes\Services;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Disputes\Domain\DisputeStatus;
+use BCC\Trust\Disputes\Domain\UserReportReasons;
 use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
@@ -372,23 +373,13 @@ class DisputeNotificationService
             return;
         }
 
-        $reason_labels = [
-            'spam'            => 'Spam or unsolicited content',
-            'harassment'      => 'Harassment or bullying',
-            'fraud'           => 'Fraudulent activity or scam',
-            'misinformation'  => 'False or misleading information',
-            'inappropriate'   => 'Inappropriate content',
-            'impersonation'   => 'Impersonating another person',
-            'other'           => 'Other',
-        ];
-
         $subject = sprintf('[BCC] Report #%d about a member', $report_id);
         $body    = sprintf(
             "A member has reported another member.\n\n" .
             "Reason: %s\n" .
             "Reported from: %s\n\n" .
             "Read the report and decide:\n%s\n",
-            $reason_labels[$report->reason_key] ?? $report->reason_key,
+            UserReportReasons::label($report->reason_key),
             $report->page_id > 0 ? 'a validator page' : 'a profile',
             admin_url('admin.php?page=bcc-reports&report_status=open')
         );
