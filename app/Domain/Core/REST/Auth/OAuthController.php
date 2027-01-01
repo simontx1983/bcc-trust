@@ -629,6 +629,10 @@ final class OAuthController
         if ($data === null) {
             return self::spentProviderToken();
         }
+        $eligibilityError = AuthSupport::requireSignupEligibility($request);
+        if ($eligibilityError !== null) {
+            return $eligibilityError;
+        }
 
         $provider   = (string) ($data['provider'] ?? '');
         $providerId = (string) ($data['provider_id'] ?? '');
