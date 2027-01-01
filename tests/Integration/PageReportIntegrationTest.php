@@ -120,7 +120,9 @@ final class PageReportIntegrationTest extends TestCase
             'website'  => [['website_url' => 'https://op.example.test/']],
             'x'        => [['x_url' => 'https://x.com/op']],
             'discord'  => [['discord_url' => 'https://discord.gg/op']],
-            'telegram' => [['telegram_url' => 'https://t.me/op']],
+            'telegram' => [['telegram_url' => 'https://t.me/anvil']],
+            'youtube'  => [['youtube_url' => 'https://www.youtube.com/@op']],
+            'own link' => [['links' => '[{"label":"Docs","url":"https://op.example.test/docs"}]']],
         ];
     }
 
@@ -185,6 +187,15 @@ final class PageReportIntegrationTest extends TestCase
         self::assertTrue(UserReportRepository::existsRecentReportBetween(self::VIEWER, self::OPERATOR, $since));
     }
 
+    public function testTheLogNamesTheReportAndNobody(): void
+    {
+        \BCC\Core\Log\Logger::reset();
+        $this->report(['page_id' => self::PAGE]);
+
+        $audit = array_values(array_filter(\BCC\Core\Log\Logger::$lines, static fn (array $line): bool => $line['level'] === 'audit'));
+        self::assertSame([['level' => 'audit', 'message' => 'user_reported', 'context' => ['report_id' => 1]]], $audit);
+    }
+
     // ── nobody to report there ───────────────────────────────────────────
 
     /** @return array<string, array{string}> */
@@ -192,7 +203,7 @@ final class PageReportIntegrationTest extends TestCase
     {
         $cases = [
             'no such page', 'a draft', 'a secret page', 'not a validator page', 'nobody claimed it', 'two operators', 'their own page',
-            'hidden by staff', 'suspended', 'the page belongs to somebody else', 'only a name and a logo', 'nothing written',
+            'hidden by staff', 'suspended', 'the page belongs to somebody else', 'only a name and a logo', 'only an address the card leaves out', 'nothing written',
             'account gone', 'pages unreadable', 'privacy unreadable', 'claims unreadable', 'profile unreadable',
         ];
 
@@ -216,6 +227,7 @@ final class PageReportIntegrationTest extends TestCase
             'suspended'            => $this->insert(TableRegistry::userInfo(), ['user_id' => self::OPERATOR, 'user_login' => 'op', 'user_email' => 'op@example.invalid', 'display_name' => 'Op', 'is_suspended' => 1]),
             'the page belongs to somebody else' => $wpdb->update($wpdb->posts, ['post_author' => self::OTHER], ['ID' => $page]),
             'only a name and a logo' => [$this->profile(['brand_name' => 'Brand']), (new OperatorProfileRepository())->setLogoAttachment(self::OPERATOR, 4242)],
+            'only an address the card leaves out' => $this->profile(['x_url' => 'https://elsewhere.example.test/op']),
             'nothing written'      => $this->profile([]),
             'account gone'         => $GLOBALS['__bcc_pg']['users'] = [],
             'pages unreadable'     => $wpdb->failQueriesMatching = '/AS page_type/',
@@ -394,7 +406,7 @@ final class PageReportIntegrationTest extends TestCase
     private function profile(array $fields): void
     {
         $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::operatorProfiles() . '`');
-        self::assertTrue((new OperatorProfileRepository())->updateProfile(self::OPERATOR, $fields + array_fill_keys(['brand_name', 'bio', 'website_url', 'x_url', 'discord_url', 'telegram_url'], '')));
+        self::assertTrue((new OperatorProfileRepository())->updateProfile(self::OPERATOR, $fields + array_fill_keys(['brand_name', 'bio', 'website_url', 'x_url', 'discord_url', 'telegram_url', 'youtube_url', 'links'], '')));
     }
 
     /** @param array<string, float|int|string|null> $row */

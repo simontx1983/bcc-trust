@@ -2456,7 +2456,7 @@ final class CardViewService
      * @param array{brand_name: string, bio: string, website_url: string, x_url: string, discord_url: string, telegram_url: string, youtube_url: string, links: string, logo_attachment_id: int|null}|null $profile
      * @return array{brand_name: string, bio: string, website_url: string, socials: array{x: string, discord: string, telegram: string, youtube: string}, links: list<array{label: string, url: string}>, logo_url: string|null}|null
      */
-    private static function shapeOperatorProfile(?array $profile, ?string $logoUrl): ?array
+    public static function shapeOperatorProfile(?array $profile, ?string $logoUrl): ?array
     {
         if ($profile === null) {
             return null;

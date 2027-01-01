@@ -54,11 +54,17 @@ final class ReportedPage
             return null;
         }
 
-        $shown = (new OperatorProfileRepository())->findPublicForResolvedPages([$pageId => $operator])[$pageId] ?? [];
-        // The name and the logo stand elsewhere on the page, not in the box.
-        unset($shown['brand_name'], $shown['logo_attachment_id']);
+        // As the card shows it: an address it leaves out doesn't count. The
+        // name and the logo stand elsewhere on the page, not in the box.
+        $shown = CardViewService::shapeOperatorProfile(
+            (new OperatorProfileRepository())->findPublicForResolvedPages([$pageId => $operator])[$pageId] ?? null,
+            null
+        );
+        if ($shown === null || array_filter([$shown['bio'], $shown['website_url'], ...array_values($shown['socials']), $shown['links']]) === []) {
+            return null;
+        }
 
-        return array_filter($shown) === [] ? null : $operatorId;
+        return $operatorId;
     }
 
     /**

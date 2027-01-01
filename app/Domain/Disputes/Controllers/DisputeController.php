@@ -752,7 +752,7 @@ class DisputeController
             ]);
         }
 
-        CoreLogger::audit('user_reported', ['reporter' => $reporter_id, 'reported' => $reported_id, 'page_id' => $page_id, 'reason' => $reason_key]);
+        CoreLogger::audit('user_reported', ['report_id' => $report_id]);
 
         return ApiResponse::ok([
             'message' => 'Your report has been submitted. Our team will review it shortly.',
