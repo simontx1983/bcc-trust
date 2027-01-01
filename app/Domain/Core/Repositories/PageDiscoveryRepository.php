@@ -1039,7 +1039,7 @@ final class PageDiscoveryRepository
         $placeholders = implode(',', array_fill(0, count($pageIds), '%d'));
 
         /** @var list<object{ID: int|numeric-string, post_author: int|numeric-string, post_title: string, post_name: string, page_type: string|null}>|null $rows */
-        $rows = self::trustedRows($wpdb->prepare(
+        $rows = QuietReads::rows($wpdb->prepare(
             "SELECT p.ID, p.post_author, p.post_title, p.post_name,
                     (SELECT m.meta_value FROM {$wpdb->postmeta} m
                       WHERE m.post_id = p.ID AND m.meta_key = '_bcc_page_type'
