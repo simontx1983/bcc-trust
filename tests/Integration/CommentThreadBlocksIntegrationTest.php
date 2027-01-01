@@ -431,10 +431,17 @@ final class CommentThreadBlocksIntegrationTest extends TestCase
         self::assertSame(['ok' => true, 'report_id' => $id, 'status' => 'created'], $file('child_abuse'));
         self::assertNull($row()['comment']);
 
-        $wpdb->failQueriesMatching = '/SET reason_code/';
-        self::assertSame('bcc_unavailable', $file('intimate_picture')['error'] ?? null, 'not stored is never an ok');
-        $wpdb->clearFaultInjection();
-        self::assertSame('child_abuse', $row()['reason_code']);
+        $told = static fn (): array => array_values(array_filter($GLOBALS['__bcc_actions'] ?? [], static fn (mixed $a): bool => is_array($a) && $a[0] === 'bcc_content_reported'));
+        $GLOBALS['__bcc_actions'] = [];
+        foreach (['/SET reason_code/', '/SELECT id FROM \S*content_reports/'] as $broken) {
+            $wpdb->failQueriesMatching = $broken;
+            self::assertSame('bcc_unavailable', $file('intimate_picture')['error'] ?? null, 'not stored is never an ok: ' . $broken);
+            $wpdb->clearFaultInjection();
+            self::assertSame('child_abuse', $row()['reason_code'], $broken);
+        }
+        self::assertSame([], $told());
+        self::assertSame(['ok' => true, 'report_id' => $id, 'status' => 'created'], $file('intimate_picture'), 'the next try');
+        self::assertSame([['bcc_content_reported', self::OTHER, 'feed_item', self::FIRST, $id, 'intimate_picture']], $told(), 'announced once');
     }
 
     // ── fixture ──────────────────────────────────────────────────────
