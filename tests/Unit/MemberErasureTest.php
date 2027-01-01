@@ -60,9 +60,10 @@ final class MemberErasureTest extends TestCase
         );
         self::assertSame([
             'memberInfo:10', 'selfPage:10', 'fingerprints.user_id:10', 'fraudAnalysis.user_id:10',
+            'disputes:10', 'disputeCache:5', 'reviewsAbout:10', 'disputesOnReviews:10', // before the edges, which are written from active reviews
             'edges.source_user_id:10', 'edges.target_user_id:10', 'questLog.user_id:10', 'patterns.user_id:10',
             'suspensions.user_id:10', 'pageFlags.user_id:10', 'scoreEvents.actor_user_id:10', 'digestSends.user_id:10',
-            'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reviewsAbout:10', 'disputesOnReviews:10', 'reports:10',
+            'userVerifications.user_id:10', 'push:10', 'attestations:10', 'reports:10',
             'divergence:10', 'scoreVelocity.page_id:10', 'scoreEvents.page_id:10', 'pageFlags.page_id:10', 'dirtyQueue.page_id:10',
             'attestorReliabilityCache.user_id:10',
             'rankState.user_id:10', 'rankPending.user_id:10', 'rankEvents.subject_user_id:10', 'tierDays.user_id:10', 'loginDays.user_id:10',

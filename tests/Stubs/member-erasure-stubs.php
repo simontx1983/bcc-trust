@@ -485,9 +485,9 @@ namespace BCC\Trust\Core\Repositories {
 
     final class PageReadModelRepository
     {
-        public static function softDeleteVotesForPage(int $pageId): bool
+        public static function softDeleteVotesForPage(int $pageId, bool $alsoByDispute = false): bool
         {
-            return \ErasureWorld::touch('reviewsAbout', $pageId);
+            return \ErasureWorld::touch($alsoByDispute ? 'reviewsAbout' : 'reviewsAboutButNotAll', $pageId);
         }
     }
 

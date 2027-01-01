@@ -936,21 +936,26 @@ class PageReadModelRepository
      * deletes the rows BCC_TRUST_CLEANUP_VOTES days later.
      *
      * Also those staff removed: restoring them would bring back a review of
-     * something that is no longer there. A dispute's removal stands as it is.
+     * something that is no longer there.
      *
+     * @param bool $alsoByDispute also those a dispute removed: for a member
+     *                            whose account is gone. On a page they stand.
      * @return bool false when it did not run
      */
-    public static function softDeleteVotesForPage(int $pageId): bool
+    public static function softDeleteVotesForPage(int $pageId, bool $alsoByDispute = false): bool
     {
         global $wpdb;
         $table = TableRegistry::votes();
+        $ended = [VoteRepository::STATUS_ACTIVE, VoteRepository::STATUS_MODERATION_REMOVED];
+        if ($alsoByDispute) {
+            $ended[] = VoteRepository::STATUS_DISPUTE_REMOVED;
+        }
 
         return $wpdb->query($wpdb->prepare(
-            "UPDATE {$table} SET status = %d WHERE page_id = %d AND status IN (%d, %d)",
+            "UPDATE {$table} SET status = %d WHERE page_id = %d AND status IN (" . implode(', ', array_fill(0, count($ended), '%d')) . ')',
             VoteRepository::STATUS_REMOVED,
             $pageId,
-            VoteRepository::STATUS_ACTIVE,
-            VoteRepository::STATUS_MODERATION_REMOVED
+            ...$ended
         )) !== false;
     }
 

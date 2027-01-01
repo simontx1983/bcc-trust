@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Integration;
 
+use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Services\UserLifecycleService;
@@ -133,6 +134,24 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         $this->service()->onPageDelete(self::PAGE);
 
         self::assertSame([[self::ALICE, self::OTHER], [self::BOB, self::POST]], $this->watches());
+    }
+
+    /** Nobody tries again for a page, so the log has to say it. */
+    public function testReviewsOfAPageThatCouldNotBeEndedAreLogged(): void
+    {
+        global $wpdb;
+        $said = static fn (): int => count(array_filter(Logger::$lines, static fn (array $line): bool => $line['level'] === 'error' && str_contains($line['message'], 'reviews of a deleted page')));
+        Logger::reset();
+        $wpdb->failQueriesMatching = '/^UPDATE ' . preg_quote(TableRegistry::votes(), '/') . ' SET status/';
+        $this->service()->onPageDelete(self::PAGE);
+
+        self::assertSame(1, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame(1, $said());
+        self::assertSame([[self::ALICE, self::OTHER], [self::BOB, self::POST]], $this->watches(), 'the rest of the page still goes');
+
+        $this->service()->onPageDelete(self::PAGE);
+        self::assertSame(1, $said(), 'nothing to say when they ended');
     }
 
     public function testADeletedPostThatIsNoPageEndsNoWatch(): void

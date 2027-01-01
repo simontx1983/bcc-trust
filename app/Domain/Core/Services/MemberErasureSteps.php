@@ -66,13 +66,19 @@ final class MemberErasureSteps
      */
     public const ACCOUNT = 'account';
 
-    /** These run once the account is gone. The wallets first: until they are free, nobody can sign up with them. */
+    /**
+     * These run once the account is gone. The wallets first: until they are
+     * free, nobody can sign up with them. The reviews about the member before
+     * the edges: a new edge to them is only written from an active review.
+     */
     private const ONCE_IT_IS_GONE = [
         'wallets',
         'member_info',
         'self_page',
         'fingerprints',
         'fraud_analysis',
+        'disputes',
+        'reviews_about_them',
         'edges',
         'quest_log',
         'patterns',
@@ -83,8 +89,6 @@ final class MemberErasureSteps
         'verifications',
         'push',
         'attestations',
-        'disputes',
-        'reviews_about_them',
         'reports',
         'own_score_rows',
         'reliability',
@@ -426,14 +430,15 @@ final class MemberErasureSteps
 
     /**
      * What others wrote about them ends as the reviews of a deleted page do
-     * (UserLifecycleService::onPageDelete()), with the disputes on it. The
-     * writers keep the credit they earned with it.
+     * (UserLifecycleService::onPageDelete()), with the disputes on it, and
+     * here also what such a dispute removed. The writers keep the credit they
+     * earned with it.
      */
     private static function endReviewsAbout(int $userId): bool
     {
         $selfPage = MemberSelfPageService::selfPageId($userId);
 
-        return PageReadModelRepository::softDeleteVotesForPage($selfPage)
+        return PageReadModelRepository::softDeleteVotesForPage($selfPage, true)
             && DisputeRepository::deleteForPage($selfPage);
     }
 

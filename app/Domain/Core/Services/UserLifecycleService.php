@@ -483,7 +483,10 @@ class UserLifecycleService
         $plugin = Plugin::instance();
 
         // Soft-delete all votes on this page.
-        PageReadModelRepository::softDeleteVotesForPage($postId);
+        if (!PageReadModelRepository::softDeleteVotesForPage($postId)) {
+            // One try: nothing comes back for the reviews of a page.
+            \BCC\Core\Log\Logger::error('[bcc-trust] the reviews of a deleted page were not ended', ['page_id' => $postId]);
+        }
 
         // Hard-delete derived/materialized data (no audit value).
         PageReadModelRepository::deletePageData($postId, [

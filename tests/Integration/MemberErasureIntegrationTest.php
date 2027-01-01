@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
+use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\GoneHandles;
 use BCC\Trust\Core\Services\HandleService;
@@ -274,7 +275,7 @@ final class MemberErasureIntegrationTest extends TestCase
 
     /**
      * What others wrote about them goes as the reviews of a deleted page do,
-     * also what staff removed and could restore. A dispute's removal stands.
+     * also what staff or a dispute had removed.
      */
     public function testReviewsAboutThemAndTheDisputesOnThoseGo(): void
     {
@@ -289,6 +290,14 @@ final class MemberErasureIntegrationTest extends TestCase
                 self::insert($disputes, ['page_id' => MemberSelfPageService::selfPageId($about), 'vote_id' => (int) $wpdb->insert_id, 'reporter_id' => $about, 'voter_id' => self::OTHER - $i, 'status' => $i === 0 ? 'reviewing' : 'accepted']);
             }
         }
+        // On a page, what a dispute removed stands.
+        foreach ([VoteRepository::STATUS_ACTIVE, VoteRepository::STATUS_DISPUTE_REMOVED, VoteRepository::STATUS_MODERATION_REMOVED] as $i => $status) {
+            self::insert($votes, ['voter_user_id' => self::OTHER - $i, 'page_id' => self::BOB, 'vote_type' => 1, 'status' => $status]);
+        }
+        self::assertTrue(PageReadModelRepository::softDeleteVotesForPage(self::BOB));
+        self::assertSame(['0', '2', '0'], $wpdb->get_col($wpdb->prepare("SELECT status FROM `{$votes}` WHERE page_id = %d ORDER BY id", self::BOB)));
+        $wpdb->delete($votes, ['page_id' => self::BOB]);
+
         // A page with the member's own number is not theirs.
         self::insert($votes, ['voter_user_id' => self::OTHER, 'page_id' => self::ALICE, 'vote_type' => 1, 'status' => 1]);
         $statuses = static fn (int $about): array => array_map('intval', $wpdb->get_col("SELECT status FROM `{$votes}` WHERE id IN (" . implode(',', $reviews[$about]) . ') ORDER BY id'));
@@ -296,7 +305,7 @@ final class MemberErasureIntegrationTest extends TestCase
 
         self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
 
-        self::assertSame([VoteRepository::STATUS_REMOVED, VoteRepository::STATUS_DISPUTE_REMOVED, VoteRepository::STATUS_REMOVED], $statuses(self::ALICE));
+        self::assertSame(array_fill(0, 3, VoteRepository::STATUS_REMOVED), $statuses(self::ALICE));
         self::assertSame([], (new VoteRepository())->findManyActiveByIds($reviews[self::ALICE]), 'no card in the feed any more');
         self::assertSame(0, self::rowCount($disputes, 'page_id', MemberSelfPageService::selfPageId(self::ALICE)));
         self::assertEquals($bob, $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$votes}` WHERE page_id = %d ORDER BY id", MemberSelfPageService::selfPageId(self::BOB))));
@@ -308,7 +317,7 @@ final class MemberErasureIntegrationTest extends TestCase
 
         $wpdb->query($wpdb->prepare("UPDATE `{$votes}` SET updated_at = DATE_SUB(NOW(), INTERVAL %d DAY)", BCC_TRUST_CLEANUP_VOTES + 2));
         (new VoteRepository())->cleanupOldDeleted();
-        self::assertSame([VoteRepository::STATUS_DISPUTE_REMOVED], $statuses(self::ALICE), 'the rows and their text are gone');
+        self::assertSame([], $statuses(self::ALICE), 'the rows and their text are gone');
         self::assertSame([1, 2, 1], $statuses(self::BOB));
     }
 
