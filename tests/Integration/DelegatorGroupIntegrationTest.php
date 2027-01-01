@@ -1654,6 +1654,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
             self::assertSame('locked', $service->recheckMember(2000, $groupId));
             self::assertSame('member', $this->memberStatus(2000, $groupId));
         } finally {
+            $other->query("SELECT RELEASE_LOCK('" . ValidatorGroupRevokeService::SWEEP_LOCK . "')");
             $other->close();
         }
 

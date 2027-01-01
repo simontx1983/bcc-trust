@@ -264,6 +264,7 @@ final class RepairKeepsEveryScorePartIntegrationTest extends TestCase
         try {
             $results = $this->press($hook);
         } finally {
+            $other->query("SELECT RELEASE_LOCK('" . AdvisoryLock::nameOnServer('bcc_recalc_lock') . "')");
             $other->close();
         }
         self::assertSame([1, 1], [$results['pages_queued'], $results['pages_still_waiting']]);
