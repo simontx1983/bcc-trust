@@ -107,6 +107,7 @@ class AuditLogRepository {
         'dispute_vote_withdrawn',
         'dispute_rejection_penalty',
         'dispute_staff_decision',
+        'dispute_review_deleted',
         // Staff, or a page's team, acting without the prefix.
         'public_exclusion_changed',
         'announcement_archived_not_author',
