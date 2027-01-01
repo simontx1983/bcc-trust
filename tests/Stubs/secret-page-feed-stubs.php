@@ -436,8 +436,9 @@ namespace BCC\Trust\Core\Support {
     if (!class_exists(__NAMESPACE__ . '\\ProfileSectionVisibility', false)) {
         final class ProfileSectionVisibility
         {
-            public const SECTION_BLOGS   = 'blogs';
-            public const SECTION_REVIEWS = 'reviews';
+            public const SECTION_BLOGS    = 'blogs';
+            public const SECTION_REVIEWS  = 'reviews';
+            public const SECTION_OPERATOR = 'operator';
 
             /** @param list<int> $ownerIds */
             public static function prime(array $ownerIds): void
@@ -447,6 +448,17 @@ namespace BCC\Trust\Core\Support {
             public static function hides(string $section, int $ownerId, int $viewerId): bool
             {
                 return false;
+            }
+
+            /**
+             * Everybody shows everything here; the switch has its own tests in PagePostsIntegrationTest.
+             *
+             * @param list<int> $ownerIds
+             * @return list<int>
+             */
+            public static function switchedOffAmongOrUnknown(string $section, array $ownerIds): array
+            {
+                return [];
             }
         }
     }
