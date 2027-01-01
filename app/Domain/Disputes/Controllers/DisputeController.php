@@ -738,7 +738,7 @@ class DisputeController
         try {
             $adminOk = DisputeNotificationService::enqueueAsync(
                 'bcc_disputes_email_admin_report',
-                [$report_id, $reporter_id, $reported_id, $reason_key, $reason_detail]
+                [$report_id]
             );
         } catch (\Throwable $e) {
             CoreLogger::error('[bcc-disputes] admin_report_enqueue_failed', [

@@ -1,7 +1,7 @@
 <?php
 /**
  * What PageReportIntegrationTest needs beyond attestor-visibility-stubs.php:
- * mail, two addresses and the list table's parent. Subprocess only.
+ * mail, an address and the list table's parent. Subprocess only.
  */
 
 declare(strict_types=1);
@@ -24,13 +24,6 @@ if (!function_exists('get_bloginfo')) {
     function get_bloginfo(string $show = ''): string
     {
         return 'BCC';
-    }
-}
-
-if (!function_exists('get_author_posts_url')) {
-    function get_author_posts_url(int $userId): string
-    {
-        return 'https://example.test/author/' . $userId;
     }
 }
 

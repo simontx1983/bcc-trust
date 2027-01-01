@@ -9,6 +9,7 @@ use BCC\Trust\Disputes\Admin\ReportListTable;
 use BCC\Trust\Disputes\Controllers\DisputeController;
 use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Disputes\Repositories\UserReportRepository;
+use BCC\Trust\Disputes\Services\DisputeNotificationService;
 use BCC\Trust\Disputes\Services\ReportedPage;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
@@ -33,6 +34,7 @@ use PHPUnit\Framework\TestCase;
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 #[CoversClass(DisputeController::class)]
+#[CoversClass(DisputeNotificationService::class)]
 #[CoversClass(ReportedPage::class)]
 #[CoversClass(UserReportRepository::class)]
 final class PageReportIntegrationTest extends TestCase
@@ -96,7 +98,7 @@ final class PageReportIntegrationTest extends TestCase
     {
         $GLOBALS['wpdb']->clearFaultInjection();
         $this->purge();
-        unset($GLOBALS['__bcc_pg'], $GLOBALS['__bcc_test_caps'], $GLOBALS['__bcc_sent']);
+        unset($GLOBALS['__bcc_pg'], $GLOBALS['__bcc_test_caps'], $GLOBALS['__bcc_sent'], $GLOBALS['__bcc_test_options']['admin_email']);
     }
 
     // ── a report from the page ───────────────────────────────────────────
@@ -286,6 +288,40 @@ final class PageReportIntegrationTest extends TestCase
 
         self::assertSame(0, $reads([]));
         self::assertSame($reads([self::PAGE]), $reads([self::PAGE, self::PAGE_TWO]));
+    }
+
+    public function testTheMailsSayNeitherWhoNorWhatWasWritten(): void
+    {
+        $GLOBALS['__bcc_test_options']['admin_email'] = 'staff@example.test';
+        $this->report(['page_id' => self::PAGE, 'reason_detail' => 'What I saw there.']);
+        $this->report(['reported_user_id' => self::OPERATOR, 'reason_detail' => 'What I saw there.']);
+
+        $jobs = $GLOBALS['bcc_scheduled'];
+        self::assertSame(
+            ['bcc_disputes_email_reported_user', 'bcc_disputes_email_admin_report', 'bcc_disputes_email_reported_user', 'bcc_disputes_email_admin_report'],
+            array_column($jobs, 'hook')
+        );
+        self::assertSame([1], $jobs[1]['args'], "only the report's number waits in the queue");
+        DisputeNotificationService::emailReportedUser($jobs[0]['args'][0], get_userdata(self::OPERATOR));
+        DisputeNotificationService::emailAdminReport(1);
+        DisputeNotificationService::emailReportedUser($jobs[2]['args'][0], get_userdata(self::OPERATOR));
+        DisputeNotificationService::emailAdminReport(2);
+        DisputeNotificationService::emailAdminReport(2);
+
+        $text = "A member has reported another member.\n\nReason: Spam or unsolicited content\nReported from: %s\n\n"
+            . "Read the report and decide:\nhttps://example.test/wp-admin/admin.php?page=bcc-reports&report_status=open\n";
+        [$member, $staff, $again, $profile] = $GLOBALS['__bcc_sent'];
+        self::assertCount(4, $GLOBALS['__bcc_sent'], 'the second try for the same report sends nothing');
+        self::assertSame(['to' => 'staff@example.test', 'subject' => '[BCC] Report #1 about a member', 'body' => sprintf($text, 'a validator page')], $staff);
+        self::assertSame(['to' => 'staff@example.test', 'subject' => '[BCC] Report #2 about a member', 'body' => sprintf($text, 'a profile')], $profile);
+        self::assertSame($again, $member, 'the reported member is not told where it came from');
+    }
+
+    public function testNoMailAboutAReportThatIsGone(): void
+    {
+        DisputeNotificationService::emailAdminReport(77);
+
+        self::assertSame([], $GLOBALS['__bcc_sent']);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
