@@ -176,14 +176,15 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
 
     public function testTheListShowsNothingThatWasTyped(): void
     {
-        $old = self::request(3 * 3600 + 60, now: time());
-        $new = self::request(60, now: time());
+        $over = self::request(48 * 3600 + 60, now: time());
+        $old  = self::request(3 * 3600 + 60, now: time());
+        $new  = self::request(60, now: time());
 
         $page = $this->desk()->page(true, 1);
 
-        self::assertSame([$old, $new], array_column($page['items'], 'id'), 'the oldest first');
+        self::assertSame([$over, $old, $new], array_column($page['items'], 'id'), 'the oldest first');
         self::assertFalse($page['has_more']);
-        self::assertSame([44, 47], array_column($page['items'], 'hours_left'));
+        self::assertSame([-1, 44, 47], array_column($page['items'], 'hours_left'), 'below 0 from the first minute over its time');
         foreach (['bcc.test', 'My words', 'example.test', 'Typed'] as $part) {
             self::assertStringNotContainsString($part, (string) json_encode($page, JSON_UNESCAPED_SLASHES));
         }

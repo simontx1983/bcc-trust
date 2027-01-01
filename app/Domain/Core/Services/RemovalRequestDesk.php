@@ -346,7 +346,7 @@ final class RemovalRequestDesk
             },
             'received_at' => self::time($row->received_at),
             'due_at'      => gmdate('Y-m-d\TH:i:s\Z', $due),
-            'hours_left'  => $row->closed_at === null ? intdiv($due - time(), HOUR_IN_SECONDS) : null,
+            'hours_left'  => $row->closed_at === null ? (int) floor(($due - time()) / HOUR_IN_SECONDS) : null,
             'taken_by'    => self::nameOf((int) $row->taken_by),
             // One person asks to close it, the other one must agree.
             'asked_by'    => self::nameOf((int) $row->asked_by),
