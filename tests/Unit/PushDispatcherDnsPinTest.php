@@ -197,6 +197,7 @@ final class PushDispatcherDnsPinTest extends TestCase
     {
         $this->subscribe(1, 'https://push.example.com/a');
         $this->subscribe(2, 'https://push.example.com/b');
+        PushPinWorld::$byHost = ['push.example.com' => 'push.example.com:443:142.250.1.1'];
 
         $this->dispatcher()->sendNow(self::USER, 'urgent', ['title' => 't', 'body' => 'b', 'url' => '/']);
 
