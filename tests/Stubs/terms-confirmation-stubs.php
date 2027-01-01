@@ -3,14 +3,15 @@
  * User meta for the "18 or older, and the Terms" record: WordPress's writes
  * with the filters that can refuse one, several rows per key, and bcc-core's
  * reader with its copy per request, which a write of this request or `fresh`
- * goes past. Load it before account-prehijack-stubs.php, which supplies the rest
+ * goes past. Like the real one it answers "unknown" from five rows per key on.
+ * Load it before account-prehijack-stubs.php, which supplies the rest
  * (requests, answers, locks, switches, throttle).
  *
  * $GLOBALS['__bcc_tc'] = [
  *   'db'        => [userId => [key => [values…]]],   the table
  *   'memo'      => what this request has read
  *   'fail_read' => bool   the next reads of the table answer nothing
- *   'fail_add'  => bool   an insert fails
+ *   'fail_add'  => bool   writes of the record fail
  *   'filters'   => [hook => [callable…]]
  *   'user'      => int    the signed-in member
  * ]
@@ -36,6 +37,9 @@ namespace BCC\Core\Repositories {
                 return null;
             }
             $values = [$key => $GLOBALS['__bcc_tc']['db'][$id][$key] ?? []];
+            if (count($values[$key]) >= 5) {
+                return null;
+            }
             if (!$fresh) {
                 $GLOBALS['__bcc_tc']['memo'][$id] = $values;
             }
@@ -80,7 +84,7 @@ function bcc_tc_refused(string $hook, ...$args): bool
 /** @param mixed $value */
 function add_user_meta(int $userId, string $key, $value, bool $unique = false): int|false
 {
-    if (bcc_tc_refused('add_user_metadata', $userId, $key) || !empty($GLOBALS['__bcc_tc']['fail_add'])) {
+    if (bcc_tc_refused('add_user_metadata', $userId, $key)) {
         return false;
     }
     $GLOBALS['__bcc_tc']['db'][$userId][$key][] = $value;
@@ -92,13 +96,20 @@ function add_user_meta(int $userId, string $key, $value, bool $unique = false): 
 /** @param mixed $value */
 function update_user_meta(int $userId, string $key, $value): int|bool
 {
-    if (bcc_tc_refused('update_user_metadata', $userId, $key)) {
+    if (bcc_tc_refused('update_user_metadata', $userId, $key)
+        || (!empty($GLOBALS['__bcc_tc']['fail_add']) && $key === '_bcc_terms_confirmation')
+    ) {
         return false;
     }
     $GLOBALS['__bcc_tc']['db'][$userId][$key] = [$value];
     unset($GLOBALS['__bcc_tc']['memo'][$userId]);
 
     return true;
+}
+
+function get_user_meta(int $userId, string $key = '', bool $single = false): mixed
+{
+    return $GLOBALS['__bcc_tc']['db'][$userId][$key][0] ?? $GLOBALS['__bcc_ph']['meta'][$userId][$key] ?? '';
 }
 
 function delete_user_meta(int $userId, string $key): bool

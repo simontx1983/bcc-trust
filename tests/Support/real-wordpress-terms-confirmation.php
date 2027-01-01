@@ -83,7 +83,7 @@ $error  = $signUp(null);
 $out['refused'] = [is_wp_error($error) ? $error->get_error_code() : 'made', (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->users}") - $users];
 $id     = $signUp($shown);
 $stored = $rows((int) $id);
-$out['record']  = [count($stored), json_decode($stored[0]['meta_value'] ?? '', true)];
+$out['record']  = [count($stored), json_decode($stored[0]['meta_value'] ?? '', true)[0] ?? null];
 
 // Other code.
 update_user_meta($id, KEY, 'x');
@@ -118,6 +118,22 @@ $first                = $rows($old);
 $out['answered_again'] = $call('POST', '/bcc/v1/me/terms-confirmation', $json(true));
 $out['one_record']    = count($first) === 1 && $rows($old) === $first;
 $out['free']          = $call('POST', '/bcc/v1/posts');
+
+// Years later: seven yeses to earlier versions.
+$many    = $member();
+$earlier = array_map(static fn (int $month): array => [
+    'age_18_or_older' => true, 'terms_version' => "2020-0{$month}-01", 'privacy_version' => '2020-01-01', 'confirmed_at' => '2020-01-01T00:00:00Z',
+], range(1, 7));
+$wpdb->insert($wpdb->usermeta, ['user_id' => $many, 'meta_key' => KEY, 'meta_value' => json_encode($earlier)]);
+wp_set_current_user($many);
+$out['many'] = [
+    TermsConfirmation::isPending($many),
+    $call('POST', '/bcc/v1/me/terms-confirmation', $json(true)),
+    TermsConfirmation::isPending($many),
+    count($rows($many)),
+    array_column(json_decode($rows($many)[0]['meta_value'], true), 'terms_version'),
+];
+wp_set_current_user($old);
 
 // The record can't be read: the table answers nothing.
 $table = $wpdb->usermeta;

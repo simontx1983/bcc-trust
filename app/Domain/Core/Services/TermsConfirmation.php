@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\DB\AdvisoryLock;
+use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Support\ApiResponse;
 use WP_REST_Request;
@@ -18,22 +19,24 @@ if (!defined('ABSPATH')) {
  * The box "I'm 18 or older, and I agree to the Terms of Service.": what is
  * saved when a member ticks it, and who still has to answer.
  *
- * The record is one private user-meta entry per answer, JSON with exactly four
- * values ({@see self::newRecord()}): that the member is 18 or older, the
- * version of the Terms agreed to, the version of the Privacy Policy shown
- * beside it, and the time in UTC. The request says that the box was ticked
- * and which versions the page showed. They count only when this class knows
- * them ({@see self::shownIn()}); from any other page the answer is "reload"
- * and nothing is stored, so a record never names a text the member did not
- * see. The time is always the server's.
+ * The record is one private user-meta entry per member: a JSON list with one
+ * item per answer, each with exactly four values ({@see self::newRecord()}):
+ * that the member is 18 or older, the version of the Terms agreed to, the
+ * version of the Privacy Policy shown beside it, and the time in UTC. One
+ * entry, not one per answer: bcc-core's reader is for keys with a single one.
+ * The request says that the box was ticked and which versions the page
+ * showed. They count only when this class knows them ({@see
+ * self::shownIn()}); from any other page the answer is "reload" and nothing
+ * is stored, so a record never names a text the member did not see. The time
+ * is always the server's.
  *
  * Nobody is given a record they did not make: nothing fills one in for an
  * earlier member, and the time is always the moment of the answer.
  *
  * Only this class reads or writes the entry. Any other code that tries to
  * add, change or remove it through WordPress is refused ({@see
- * self::guardWrite()}). A new answer is a new entry; the earlier ones stay
- * until the account is deleted, which removes all of its user meta.
+ * self::guardWrite()}). A new answer is added to the list; the earlier ones
+ * stay until the account is deleted, which removes all of its user meta.
  *
  * Three switches, each OFF until an operator turns it on:
  *   wp option update bcc_terms_confirmation_save 1     save an answer
@@ -42,6 +45,10 @@ if (!defined('ABSPATH')) {
  *                                                      no answer yet, and hold
  *                                                      their writing until then
  * Requiring or asking saves as well, whatever the first one says.
+ *
+ * Before any of them is turned on, compare the dates on the live /terms and
+ * /privacy pages with the two lists below. A date that is missing here refuses
+ * every sign-up with a ticked box.
  */
 final class TermsConfirmation
 {
@@ -181,11 +188,17 @@ final class TermsConfirmation
         $meta = isset($userdata['meta_input']) && is_array($userdata['meta_input']) ? $userdata['meta_input'] : [];
         unset($meta[self::META]);
         if ($shown !== null && self::isSaving()) {
-            $meta[self::META] = self::newRecord($shown);
+            $meta[self::META] = self::encode([self::newRecord($shown)]);
         }
         $userdata['meta_input'] = $meta;
 
-        return self::whileWriting(static fn (): int|\WP_Error => $insert($userdata));
+        $id = self::whileWriting(static fn (): int|\WP_Error => $insert($userdata));
+        if (isset($meta[self::META]) && is_int($id) && get_user_meta($id, self::META, true) === '') {
+            // The account exists all the same; the question reaches this member once it is asked.
+            Logger::error('[bcc-trust] terms confirmation: an account was created, its answer was not saved');
+        }
+
+        return $id;
     }
 
     /**
@@ -226,7 +239,11 @@ final class TermsConfirmation
             }
 
             return self::whileWriting(
-                static fn (): bool => add_user_meta($userId, self::META, self::newRecord($shown)) !== false
+                static fn (): bool => update_user_meta(
+                    $userId,
+                    self::META,
+                    self::encode([...$records, self::newRecord($shown)])
+                ) !== false
             );
         } finally {
             AdvisoryLock::release($lock);
@@ -235,7 +252,7 @@ final class TermsConfirmation
 
     /**
      * Is there a yes to version $since of the Terms, or to a later one?
-     * An entry that is not a complete record does not count.
+     * An item that is not a complete record does not count.
      *
      * @param list<mixed> $records
      */
@@ -272,15 +289,22 @@ final class TermsConfirmation
 
     /**
      * @param array{terms: string, privacy: string} $shown
+     * @return array{age_18_or_older: true, terms_version: string, privacy_version: string, confirmed_at: string}
      */
-    private static function newRecord(array $shown): string
+    private static function newRecord(array $shown): array
     {
-        return (string) wp_json_encode([
+        return [
             'age_18_or_older' => true,
             'terms_version'   => $shown['terms'],
             'privacy_version' => $shown['privacy'],
             'confirmed_at'    => gmdate('Y-m-d\TH:i:s\Z'),
-        ]);
+        ];
+    }
+
+    /** @param list<mixed> $records */
+    private static function encode(array $records): string
+    {
+        return (string) wp_json_encode($records);
     }
 
     /**
@@ -292,9 +316,12 @@ final class TermsConfirmation
     {
         $values = UserMetaRepository::valuesOrUnknown([$userId], [self::META], $fresh);
 
-        return $values === null
-            ? null
-            : array_map(static fn (string $json): mixed => json_decode($json, true), $values[$userId][self::META] ?? []);
+        if ($values === null) {
+            return null;
+        }
+        $records = json_decode($values[$userId][self::META][0] ?? '[]', true);
+
+        return is_array($records) ? array_values($records) : [];
     }
 
     /**

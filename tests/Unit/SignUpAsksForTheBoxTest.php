@@ -107,7 +107,7 @@ final class SignUpAsksForTheBoxTest extends TestCase
     {
         $metas = [...array_values($GLOBALS['__bcc_ph']['meta']), ...$GLOBALS['__bcc_wl']['inserted_meta']];
 
-        return array_map(static fn (string $json): mixed => json_decode($json, true), array_column($metas, self::KEY));
+        return array_merge(...array_map(static fn (string $json): array => json_decode($json, true), array_column($metas, self::KEY)));
     }
 
     /** @return array<string, array{string}> */

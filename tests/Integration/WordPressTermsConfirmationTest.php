@@ -44,7 +44,7 @@ final class WordPressTermsConfirmationTest extends TestCase
         $saw = self::outcome();
 
         self::assertSame($saw['sign_up_without'][1] + 1, $saw['sign_up_with'][1], 'one more write per sign-up');
-        self::assertSame($saw['sign_up_without'][0] + 1, $saw['sign_up_with'][0], "and WordPress's own look for an older one");
+        self::assertSame($saw['sign_up_without'][0] + 2, $saw['sign_up_with'][0], "WordPress's own look for an older one, and the look whether it was saved");
         self::assertSame(['bcc_age_not_confirmed', 0], $saw['refused'], 'no account was made');
 
         self::assertSame(1, $saw['record'][0]);
@@ -65,6 +65,9 @@ final class WordPressTermsConfirmationTest extends TestCase
         self::assertSame([200, ''], $saw['answered_again']);
         self::assertTrue($saw['one_record'], 'the first one, unchanged');
         self::assertSame([200, ''], $saw['free']);
+
+        self::assertSame([true, [200, ''], false, 1], array_slice($saw['many'], 0, 4), 'many earlier answers, one entry');
+        self::assertCount(8, $saw['many'][4]);
 
         self::assertNull($saw['unreadable'], 'not known');
         self::assertFalse($saw['readable_again']);

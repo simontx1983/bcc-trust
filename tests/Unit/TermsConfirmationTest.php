@@ -60,21 +60,21 @@ final class TermsConfirmationTest extends TestCase
     /** @return list<mixed> */
     private static function saved(int $userId = self::MEMBER): array
     {
-        return array_map(
-            static fn (string $json): mixed => json_decode($json, true),
-            $GLOBALS['__bcc_tc']['db'][$userId][self::KEY] ?? []
-        );
+        $entries = $GLOBALS['__bcc_tc']['db'][$userId][self::KEY] ?? [];
+        self::assertLessThanOrEqual(1, count($entries), 'one entry per member');
+
+        return json_decode($entries[0] ?? '[]', true);
     }
 
     /** A record as another request, or an earlier day, left it in the table. */
     private static function given(string $termsVersion, string $at = '2026-01-02T03:04:05Z'): void
     {
-        $GLOBALS['__bcc_tc']['db'][self::MEMBER][self::KEY][] = json_encode([
+        $GLOBALS['__bcc_tc']['db'][self::MEMBER][self::KEY] = [json_encode([...self::saved(), [
             'age_18_or_older' => true,
             'terms_version'   => $termsVersion,
             'privacy_version' => '2026-01-01',
             'confirmed_at'    => $at,
-        ]);
+        ]])];
         $GLOBALS['__bcc_tc']['memo'] = [];
     }
 
@@ -349,6 +349,35 @@ final class TermsConfirmationTest extends TestCase
         self::assertFalse(TermsConfirmation::isPending(self::MEMBER));
     }
 
+    public function testAMemberWithManyEarlierAnswersCanStillAnswer(): void
+    {
+        self::turnOn(TermsConfirmation::OPTION_ASK);
+        $earlier = ['2026-01-01', '2026-02-01', '2026-03-01', '2026-04-01', '2026-05-01', '2026-06-01', '2026-07-01'];
+        foreach ($earlier as $version) {
+            self::given($version);
+        }
+        self::assertSame(self::HELD, self::write());
+
+        self::assertSame(200, self::answer()[0]);
+
+        self::assertSame([...$earlier, self::TERMS], array_column(self::saved(), 'terms_version'));
+        self::assertNull(self::write());
+    }
+
+    public function testADamagedEntryIsNoAnswerAndCanBeAnswered(): void
+    {
+        self::turnOn(TermsConfirmation::OPTION_ASK);
+        foreach (['not json', '7', 'null'] as $damaged) {
+            $GLOBALS['__bcc_tc']['db'][self::MEMBER][self::KEY] = [$damaged];
+            $GLOBALS['__bcc_tc']['memo'] = [];
+            self::assertTrue(TermsConfirmation::isPending(self::MEMBER), $damaged);
+
+            self::assertSame(200, self::answer()[0], $damaged);
+
+            self::assertCount(1, self::saved(), $damaged);
+        }
+    }
+
     public function testOnlyAVersionThatNeedsANewYesAsksAgain(): void
     {
         $yes = static fn (string $terms, string $privacy = '2027-02-01'): array => [
@@ -417,6 +446,10 @@ final class TermsConfirmationTest extends TestCase
             'leave a holder group'   => ['POST', '/bcc/v1/me/holder-groups/5/leave'],
             'leave a validator group' => ['POST', '/bcc/v1/me/validator-groups/5/leave'],
             'leave a team'           => ['POST', '/bcc/v1/me/validator-pages/5/team/leave'],
+            'cancel my join request' => ['POST', '/bcc/v1/me/groups/5/request-join/cancel'],
+            'decline an invitation'  => ['POST', '/bcc/v1/me/groups/5/invite/decline'],
+            'decline a team'         => ['POST', '/bcc/v1/me/team-invites/5/decline'],
+            'notifications read'     => ['POST', '/bcc/v1/me/notifications/mark-read'],
             'report content'         => ['POST', '/bcc/v1/me/reports'],
             'report a member'        => ['POST', '/bcc-trust/v1/report-user'],
             'capital letters'        => ['post', '/BCC/v1/Me/Reports/'],
@@ -451,9 +484,14 @@ final class TermsConfirmationTest extends TestCase
             'comment'                  => ['POST', '/bcc/v1/posts/feed_1/comments'],
             'link a wallet'            => ['POST', '/bcc/v1/auth/wallet-link'],
             'join a group'             => ['POST', '/bcc/v1/me/groups/5/join'],
+            'ask to join'              => ['POST', '/bcc/v1/me/groups/5/request-join'],
+            'accept an invitation'     => ['POST', '/bcc/v1/me/groups/5/invite/accept'],
+            'accept a team'            => ['POST', '/bcc/v1/me/team-invites/5/accept'],
+            'invite somebody'          => ['POST', '/bcc/v1/me/groups/5/invites'],
             'edit a post'              => ['PATCH', '/bcc/v1/posts/5'],
             'another method there'     => ['PATCH', '/bcc/v1/me/account'],
             'below the report route'   => ['POST', '/bcc/v1/me/reports/1'],
+            'below a leave route'      => ['POST', '/bcc/v1/me/groups/5/leave/1'],
             'a write added later'      => ['POST', '/bcc/v1/something-new'],
             'capital letters'          => ['post', '/BCC/v1/Posts'],
         ];
@@ -578,6 +616,23 @@ final class TermsConfirmationTest extends TestCase
         self::assertCount(1, self::saved($id));
         self::assertSame(self::TERMS, self::saved($id)[0]['terms_version'], 'never a record the caller brought');
         self::assertFalse(update_user_meta($id, self::KEY, 'x'), 'closed again afterwards');
+    }
+
+    public function testAnAnswerThatWasNotSavedWithTheAccountIsLoggedWithoutTheMember(): void
+    {
+        self::turnOn(TermsConfirmation::OPTION_SAVE);
+        self::assertIsInt(self::create(true));
+        self::assertSame([], $GLOBALS['__bcc_ph']['log_errors'] ?? []);
+
+        $GLOBALS['__bcc_tc']['fail_add'] = true;
+        $id = self::create(true);
+
+        self::assertIsInt($id);
+        self::assertSame([], self::saved($id));
+        self::assertSame(
+            ['[bcc-trust] terms confirmation: an account was created, its answer was not saved'],
+            $GLOBALS['__bcc_ph']['log_errors']
+        );
     }
 
     public function testNoTickOrNoSavingMeansNoRecord(): void

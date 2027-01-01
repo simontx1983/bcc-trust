@@ -24,9 +24,11 @@ if (!defined('ABSPATH')) {
  *   - protecting the account: the email and recovery email address;
  *   - reporting;
  *   - taking away what is one's own: every DELETE (the account, a post, a
- *     comment, a picture, a review, a wallet), disconnecting X or GitHub, and
- *     leaving a group or team. Each route still checks whose it is.
- * Every other write, also one added later, waits: it adds something.
+ *     comment, a picture, a review, a wallet), disconnecting X or GitHub,
+ *     leaving a group or team, and cancelling one's own request to join;
+ *   - tidying up: marking notifications as read, and declining an invitation.
+ * Each route still checks whose it is. Every other write, also one added
+ * later, waits: it adds something.
  *
  * Held: 403 `bcc_forbidden`, `reason_code: terms_pending`. When the member's
  * record can't be read: 503 "try again", on held routes only.
@@ -45,14 +47,21 @@ final class TermsConfirmationGate
         '/me/account/email/verify',
         '/me/account/recovery-email',
         '/me/account/recovery-email/verify',
+        '/me/notifications/mark-read',
         '/me/reports',
         '/report-user',
         '/github/disconnect',
         '/x/disconnect',
     ];
 
-    /** Leaving a group, holder group or validator group, or a page's team. */
-    private const LEAVING = '#^/me/(?:(?:groups|holder-groups|validator-groups)/\d+|validator-pages/\d+/team)/leave$#';
+    /**
+     * Leaving a group, holder group or validator group, or a page's team;
+     * cancelling a request to join; declining an invitation to a group or team.
+     */
+    private const LEAVING = '#^/me/(?:'
+        . '(?:groups|holder-groups|validator-groups)/\d+/leave|validator-pages/\d+/team/leave'
+        . '|groups/\d+/(?:request-join/cancel|invite/decline)|team-invites/\d+/decline'
+        . ')$#';
 
     public static function register(): void
     {
