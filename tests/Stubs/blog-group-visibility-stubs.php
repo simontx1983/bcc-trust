@@ -220,6 +220,8 @@ namespace BCC\Core\Feed {
     if (!class_exists('BCC\Core\Feed\FeedItemNormalizer', false)) {
         final class FeedItemNormalizer
         {
+            public const PROFILE_POST_MODULE_ID = 209;
+
             /** @param mixed ...$args */
             public static function normalize(...$args): array
             {

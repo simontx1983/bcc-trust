@@ -3,10 +3,10 @@
  * Post Reach Daily Table Schema
  *
  * F-324 post analytics, REACH half. One row per
- * (post, UTC day, distribution source) holding three additive counters:
- * `views`, `unique_viewers` and `profile_visits`. Written on the request
- * path by PostReachRepository via a single-statement
- * `INSERT … ON DUPLICATE KEY UPDATE col = col + 1`.
+ * (post, UTC day, distribution source) holding an additive counter,
+ * `views`. Written on the request path by
+ * PostReachRepository::incrementViews(), one statement for all the posts of
+ * a request: `INSERT … ON DUPLICATE KEY UPDATE views = views + 1`.
  *
  * ── WHY (post, day, source) AND NOT A LIFETIME ROW ──────────────────
  * Keying per day is what bounds write contention. A lifetime-per-post row
@@ -19,20 +19,11 @@
  * views from several surfaces on the same day.
  *
  * ── THE COUNTERS ─────────────────────────────────────────────────────
- *   views           every counted view (repeat views by the same reader
- *                   count, subject to the 30-minute dedupe window)
- *   unique_viewers  distinct readers THAT DAY — see the note below
- *   profile_visits  clicks from this post through to the author's profile
- *
- * ⚠ `unique_viewers` is deliberately **per day**, not per lifetime. The
- * dedupe hash that makes it possible is salted per day and deleted within
- * 48 hours (see `schema-post-view-dedupe.php`), so there is no durable
- * per-reader identity to deduplicate across days — by design, that being
- * the most private option. Consequence that MUST be carried into the API
- * and the UI copy: summing days overcounts a reader who returns on two
- * days, so any lifetime figure is a conservative upper bound on viewers
- * and the engagement rate computed from it is a conservative LOWER bound.
- * Label it "daily unique viewers"; never present it as lifetime uniques.
+ *   views           every counted view. Nothing about a reader is kept, so a
+ *                   reader who loads the post again counts again.
+ *   unique_viewers  RETIRED, not written and not read (owner decision,
+ *   profile_visits  2027-01-01). Both needed a code per reader. The columns
+ *                   stay so that a step back to an older release works.
  *
  * ── SOURCE VALUES ────────────────────────────────────────────────────
  * 'feed' | 'hot' | 'tag' | 'profile' | 'group' | 'direct'
@@ -68,11 +59,6 @@
  * `RetentionHealthRepository`, so if the estimate above is wrong the row
  * count surfaces in the overgrown-table alarm instead of being discovered
  * as a disk problem.
- *
- * ⚠ The 48-hour purge on the DEDUPE table is unaffected and stays
- * mandatory — see `schema-post-view-dedupe.php`. That retention is a
- * privacy promise made in user-facing copy; this one was only ever
- * housekeeping.
  *
  * `idx_day` stays: it serves day-ranged reads, and would serve a prune if
  * one is ever added. Reads by post use the PRIMARY KEY prefix.

@@ -988,12 +988,10 @@ class CronService
             'bcc_attestor_reliability_sweep'   => 'daily',           // Slice 3: nightly operator-reliability recompute
             'bcc_trust_elite_eligibility_sweep' => 'daily',          // §J.12: nightly elite-gate recompute
             'bcc_trust_feed_hot_warm'          => 'bcc_one_minute',  // anon /feed/hot first-page payload warm
-            // F-324: the age TTL on post-view dedupe rows
+            // F-324: empties the retired post-view dedupe table
             // (PostReachRepository::DEDUPE_MAX_AGE_SECONDS, 36h). Hourly, not
-            // daily — the retention backs a privacy promise of deletion
-            // within 48 hours, so the sweep must run far more often than the
-            // window it enforces, AND the window is held below the promise so
-            // that this interval plus cron drift still fits inside it.
+            // daily: the privacy copy promises deletion within 48 hours, and
+            // the sweep's interval plus cron drift has to fit inside that.
             'bcc_trust_post_reach_dedupe_sweep' => 'hourly',
             // F-581: the PeepSo upkeep BCC depends on (trending hashtags,
             // expired mayfly rows, registration-avatar temp files), run by

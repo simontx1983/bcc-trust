@@ -66,7 +66,7 @@
  * count, and that count has to stay under the shared overgrown-table
  * watermark; `DigestSendLedgerRepository::MAX_ROWS` carries the arithmetic.
  *
- * Unlike the post-view dedupe table this one holds a real `user_id`: it
+ * This table holds a real `user_id`: it
  * records a mail this member was sent, which the site must be able to
  * account for. There is nothing to pseudonymise — a one-way hash would
  * make the ledger unusable for its only purpose — and the row is deleted

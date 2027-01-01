@@ -35,6 +35,16 @@ namespace {
 }
 
 namespace BCC\Trust\Core\Services {
+    if (!function_exists('BCC\\Trust\\Core\\Services\\_prime_post_caches')) {
+        /**
+         * forManyGroups() primes WordPress's post cache; get_post() below reads the fixture anyway.
+         *
+         * @param list<int> $ids
+         */
+        function _prime_post_caches(array $ids, bool $terms = true, bool $meta = true): void
+        {
+        }
+    }
     if (!function_exists('BCC\\Trust\\Core\\Services\\get_post')) {
         function get_post($id)
         {

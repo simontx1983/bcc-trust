@@ -25,6 +25,7 @@ use BCC\Trust\Disputes\Services\DisputeNotificationService;
 use BCC\Trust\Disputes\Services\DisputeRoomService;
 use BCC\Trust\Disputes\Services\DisputeSubjects;
 use BCC\Trust\Disputes\Services\DisputeVoteException;
+use BCC\Trust\Disputes\Services\ReportedPage;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -103,13 +104,14 @@ class DisputeController
             ],
         ]);
 
-        // Report a user
+        // Report a user, or the operator of a validator page by the page's id.
         register_rest_route(self::NS, '/report-user', [
             'methods'             => WP_REST_Server::CREATABLE,
             'callback'            => [$this, 'report_user'],
             'permission_callback' => function () { return is_user_logged_in() && Permissions::is_not_suspended(null, false); },
             'args'                => [
-                'reported_user_id' => ['required' => true,  'type' => 'integer', 'minimum' => 1],
+                'reported_user_id' => ['required' => false, 'type' => 'integer', 'minimum' => 1],
+                'page_id'          => ['required' => false, 'type' => 'integer', 'minimum' => 1],
                 'reason_key'       => ['required' => true,  'type' => 'string',  'sanitize_callback' => 'sanitize_key',
                                        'enum'     => ['spam','harassment','fraud','misinformation','inappropriate','impersonation','other']],
                 'reason_detail'    => ['required' => false, 'type' => 'string',  'sanitize_callback' => 'sanitize_textarea_field', 'maxLength' => 1000,
@@ -641,6 +643,7 @@ class DisputeController
         $reporter_id      = get_current_user_id();
 
         $reported_id      = (int) $req->get_param('reported_user_id');
+        $page_id          = (int) $req->get_param('page_id');
         $reason_key       = $req->get_param('reason_key');
         $reason_detail    = (string) $req->get_param('reason_detail');
 
@@ -648,7 +651,11 @@ class DisputeController
         // refused-then-corrected submit must not hit a 429. None of them
         // looks up another account: already_reported reads only the
         // reporter's OWN open reports.
-        if ( $reported_id === $reporter_id ) {
+        if ( ( $reported_id > 0 ) === ( $page_id > 0 ) ) {
+            return $this->error('invalid_target', 'Send either reported_user_id or page_id.', 400);
+        }
+
+        if ( $page_id === 0 && $reported_id === $reporter_id ) {
             return $this->error('cannot_self_report', 'You cannot report yourself.', 400);
         }
 
@@ -656,8 +663,23 @@ class DisputeController
             return $this->error('detail_required', 'Please provide at least ' . BCC_DISPUTES_MIN_DETAIL_LENGTH . ' characters describing your reason.', 400);
         }
 
-        if ( UserReportRepository::hasActiveReport($reporter_id, $reported_id) ) {
-            return $this->error('already_reported', 'You have already submitted an active report against this user.', 409);
+        // Who runs a page can be a private matter, so an answer to a page
+        // report speaks of the page only, and every reason why nobody can be
+        // reported there gets the same one. It says no more than the page:
+        // that there is no box from the operator, or that it is your own.
+        if ( $page_id > 0 ) {
+            $reported_id = ReportedPage::operatorShownTo($page_id, $reporter_id);
+            if ( $reported_id === null ) {
+                return $this->pageNotReportable();
+            }
+        }
+
+        if ( UserReportRepository::hasActiveReport($reporter_id, $reported_id, $page_id) ) {
+            return $this->error(
+                'already_reported',
+                'You have already submitted an active report against this ' . ( $page_id > 0 ? 'page' : 'user' ) . '.',
+                409
+            );
         }
 
         $throttled = $this->throttle('report_user', $reporter_id, 60);
@@ -668,7 +690,7 @@ class DisputeController
         // signed in probe user ids at full speed.
         $reported_user = get_userdata( $reported_id );
         if ( ! $reported_user ) {
-            return $this->error('user_not_found', 'User not found.', 404);
+            return $page_id > 0 ? $this->pageNotReportable() : $this->error('user_not_found', 'User not found.', 404);
         }
 
         if ( UserReportRepository::countRecentReportsByReporter($reporter_id) >= 5 ) {
@@ -676,11 +698,15 @@ class DisputeController
         }
 
         // Protect targets from coordinated report campaigns.
-        if ( UserReportRepository::countActiveReportsAgainst($reported_id) >= 10 ) {
-            return $this->error('target_report_limit', 'This user already has reports pending review.', 429);
+        if ( UserReportRepository::countActiveReportsAgainst($reported_id, $page_id) >= 10 ) {
+            return $this->error(
+                'target_report_limit',
+                'This ' . ( $page_id > 0 ? 'page' : 'user' ) . ' already has reports pending review.',
+                429
+            );
         }
 
-        $report_id = UserReportRepository::createReport($reported_id, $reporter_id, $reason_key, $reason_detail);
+        $report_id = UserReportRepository::createReport($reported_id, $reporter_id, $reason_key, $reason_detail, $page_id);
         if ( ! $report_id ) {
             return $this->error('db_error', 'Failed to submit report.', 500);
         }
@@ -712,7 +738,7 @@ class DisputeController
         try {
             $adminOk = DisputeNotificationService::enqueueAsync(
                 'bcc_disputes_email_admin_report',
-                [$report_id, $reporter_id, $reported_id, $reason_key, $reason_detail]
+                [$report_id]
             );
         } catch (\Throwable $e) {
             CoreLogger::error('[bcc-disputes] admin_report_enqueue_failed', [
@@ -726,11 +752,16 @@ class DisputeController
             ]);
         }
 
-        CoreLogger::audit('user_reported', ['reporter' => $reporter_id, 'reported' => $reported_id, 'reason' => $reason_key]);
+        CoreLogger::audit('user_reported', ['report_id' => $report_id]);
 
         return ApiResponse::ok([
             'message' => 'Your report has been submitted. Our team will review it shortly.',
         ]);
+    }
+
+    private function pageNotReportable(): WP_REST_Response
+    {
+        return $this->error('page_not_reportable', "This page can't be reported right now.", 409);
     }
 
     /**

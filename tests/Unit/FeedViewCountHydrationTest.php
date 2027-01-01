@@ -60,13 +60,38 @@ final class FeedViewCountHydrationTest extends TestCase
         require_once __DIR__ . '/../Stubs/feed-view-count-stubs.php';
 
         $GLOBALS['__bcc_gate_fixture'] = ['status_map' => [], 'counts' => [], 'calls' => []];
-        $GLOBALS['__bcc_views']        = ['views' => [], 'calls' => []];
+        $GLOBALS['__bcc_views']        = ['enabled' => true, 'views' => [], 'calls' => []];
     }
 
     protected function tearDown(): void
     {
         unset($GLOBALS['__bcc_gate_fixture'], $GLOBALS['__bcc_views']);
         parent::tearDown();
+    }
+
+    // ──────────────────────────────────────────────────────────────────
+    // The switch
+    // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * Switched off, and off is what a site without the option is: the items
+     * come back exactly as they went in, and no count is asked for.
+     *
+     * @param array<string, mixed> $switch
+     */
+    #[\PHPUnit\Framework\Attributes\TestWith([[]])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['enabled' => false]])]
+    #[\PHPUnit\Framework\Attributes\TestWith([['enabled' => '0']])]
+    public function testSwitchedOffNoItemCarriesACountAndNoneIsAskedFor(array $switch): void
+    {
+        $items = [$this->post(self::ACT_A, self::EXT_A), $this->post(self::ACT_B, self::EXT_B)];
+        $GLOBALS['__bcc_views'] = $switch + ['views' => [self::ACT_A => 40, self::ACT_B => 80], 'calls' => []];
+
+        self::assertSame($items, $this->hydrate($items, self::VIEWER));
+        self::assertSame([], $GLOBALS['__bcc_views']['calls']);
+
+        $GLOBALS['__bcc_views']['enabled'] = '1';
+        self::assertSame(40, $this->hydrate($items, self::VIEWER)[0]['view_count'], 'the control: switched on');
     }
 
     // ──────────────────────────────────────────────────────────────────

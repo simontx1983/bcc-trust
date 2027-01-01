@@ -105,12 +105,12 @@ final class StokeEndpoint
         // F-345: only a FEED ITEM takes engagement here. A review reply
         // (module 206) and any other off-feed activity is not a post on
         // this route; same 404 as an unknown id (FeedItemGate).
-        $notFeedItem = FeedItemGate::check($actId);
+        $notFeedItem = FeedItemGate::check($actId, true);
         if ($notFeedItem !== null) {
             return $notFeedItem;
         }
 
-        $gateError = GroupInteractionGate::check($userId, $actId);
+        $gateError = GroupInteractionGate::check($userId, $actId, false, true);
         if ($gateError !== null) {
             return $gateError;
         }
@@ -155,7 +155,7 @@ final class StokeEndpoint
         // F-345: only a FEED ITEM takes engagement here. A review reply
         // (module 206) and any other off-feed activity is not a post on
         // this route; same 404 as an unknown id (FeedItemGate).
-        $notFeedItem = FeedItemGate::check($actId);
+        $notFeedItem = FeedItemGate::check($actId, true);
         if ($notFeedItem !== null) {
             return $notFeedItem;
         }
@@ -163,7 +163,7 @@ final class StokeEndpoint
         // A stoke of one's own can be taken back while the post's author is
         // suspended; with none to take back the answer is addStoke()'s.
         $ownStoke  = Plugin::instance()->stokeRepository()->viewerHasStoked($actId, $userId);
-        $gateError = GroupInteractionGate::check($userId, $actId, $ownStoke);
+        $gateError = GroupInteractionGate::check($userId, $actId, $ownStoke, true);
         if ($gateError !== null) {
             return $gateError;
         }

@@ -55,8 +55,8 @@ require_once __DIR__ . '/schema-attestor-reliability-cache.php';
 // Post-shortcode permalink sidecar — act_id → 8-letter code behind
 // /u/{handle}/post/{code}. Includes a one-time option-guarded dev backfill.
 require_once __DIR__ . '/schema-post-shortcodes.php';
-// F-324 post analytics (REACH half) — per (post, UTC day, source) counters
-// plus the 48-hour dedupe guard that makes `unique_viewers` meaningful.
+// F-324 post analytics (REACH half) — per (post, UTC day, source) counters,
+// and the retired per-reader table, which is only swept empty.
 require_once __DIR__ . '/schema-post-reach-daily.php';
 require_once __DIR__ . '/schema-post-view-dedupe.php';
 // F-618 digest send ledger -- one row per (member, weekly digest window),

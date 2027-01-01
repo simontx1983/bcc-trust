@@ -32,6 +32,7 @@ final class FeedItemGateTest extends TestCase
     private const STATUS_ACT = 9001;
     private const REVIEW_ACT = 9202;
     private const POLL_ACT   = 9030;
+    private const PROFILE_POST_ACT = 9209;
 
     /** A COMMENT act: module 1, exactly like a status post. */
     private const COMMENT_ACT = 9777;
@@ -52,6 +53,7 @@ final class FeedItemGateTest extends TestCase
             self::STATUS_ACT => '1',
             self::REVIEW_ACT => '202',
             self::POLL_ACT   => '30',
+            self::PROFILE_POST_ACT => '209',
             self::COMMENT_ACT => '1',
             self::NOTICE_ACT  => '205',
         ];
@@ -109,6 +111,11 @@ final class FeedItemGateTest extends TestCase
     public function testAnyOtherOffFeedModuleIsRefusedToo(): void
     {
         self::assertNotNull(FeedItemGate::check(self::POLL_ACT), 'an allowlist, not a 206 denylist');
+        self::assertEquals(
+            FeedItemGate::check(424242)?->get_data(),
+            FeedItemGate::check(self::PROFILE_POST_ACT)?->get_data(),
+            'a post on another member\'s profile answers like an unknown one'
+        );
     }
 
     public function testAnUnreadableModuleFailsClosed(): void
@@ -243,11 +250,10 @@ final class FeedItemGateTest extends TestCase
     {
         $expected = [
             // file => number of FeedItemGate::isFeedModule( call sites
-            'CommentService.php'           => 2, // list + create
+            'CommentService.php'           => 1, // takesComments(), for list + create
             'PostsService.php'             => 1, // DELETE /feed/{feed_id}
-            'PostViewRecorder.php'         => 1, // postSeenBy(), for record + recordProfileVisit
             'PostAnalyticsService.php'     => 1, // GET /me/posts/{id}/analytics
-            'FeedItemReportVisibility.php' => 1, // the report check: one rule, not a copy
+            'FeedItemReportVisibility.php' => 2, // visibleRows() leaves a review reply out; decide() is the rule
         ];
         foreach ($expected as $file => $want) {
             $src = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Services/' . $file);

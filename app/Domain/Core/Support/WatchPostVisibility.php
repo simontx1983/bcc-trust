@@ -106,8 +106,31 @@ final class WatchPostVisibility
      */
     public static function hiddenFromRow(object $row, int $viewerId): bool
     {
-        return (string) ($row->act_module_id ?? '') === self::MODULE_ID
-            && self::hides((int) ($row->act_user_id ?? 0), $viewerId);
+        return self::hiddenAmongRows([$row], $viewerId) !== [];
+    }
+
+    /**
+     * {@see hiddenFromRow()} for several rows, with one read of their
+     * authors' switches: the act ids of the watch posts withheld from
+     * $viewerId.
+     *
+     * @param list<object> $rows
+     * @return array<int, true>
+     */
+    public static function hiddenAmongRows(array $rows, int $viewerId): array
+    {
+        $authorOf = [];
+        foreach ($rows as $row) {
+            if ((string) ($row->act_module_id ?? '') === self::MODULE_ID) {
+                $authorOf[(int) ($row->act_id ?? 0)] = (int) ($row->act_user_id ?? 0);
+            }
+        }
+        $withheld = $authorOf === [] ? [] : self::withheldAuthors(array_values($authorOf), $viewerId);
+
+        return array_fill_keys(
+            array_keys(array_filter($authorOf, static fn (int $author): bool => isset($withheld[$author]))),
+            true
+        );
     }
 
     /**

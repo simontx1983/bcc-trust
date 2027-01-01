@@ -246,6 +246,13 @@ final class NotificationType
     public const CONTENT_REPORT_FILED               = 'bcc_content_report_filed';
 
     /**
+     * Somebody wrote on the member's profile. Recipient = the profile's
+     * owner, actor = the writer. Bell only. external_id and act_id are both
+     * the post's act id.
+     */
+    public const PROFILE_POST                       = 'bcc_profile_post';
+
+    /**
      * Types that are delivered in-app ONLY: NotificationRepository's
      * weekly email digest excludes them. Push is opt-in per dispatch
      * (pushDispatcher->enqueue), and none of these dispatch one.
@@ -271,6 +278,7 @@ final class NotificationType
         self::VALIDATOR_TEAM_ENDED,
         self::REVIEW_REPLY,
         self::CONTENT_REPORT_FILED,
+        self::PROFILE_POST,
     ];
 
     /**
@@ -325,6 +333,7 @@ final class NotificationType
         self::VALIDATOR_TEAM_ENDED,
         self::REVIEW_REPLY,
         self::CONTENT_REPORT_FILED,
+        self::PROFILE_POST,
     ];
 
     public static function isValid(string $type): bool

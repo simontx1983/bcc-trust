@@ -213,8 +213,10 @@ final class MentionAudienceTest extends TestCase
         self::assertFalse($last->isOptional(), 'no dispatcher without an audience gate');
 
         $plugin = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Plugin.php');
-        self::assertStringContainsString(
-            'fn (int $actId, int $viewerId): bool => $this->feedRankingService()->canView($actId, $viewerId)',
+        self::assertMatchesRegularExpression(
+            '/\$post = \S+PeepSoActivityRepository::getById\(\$actId, \[\S+PROFILE_POST_MODULE_ID\]\);\s+'
+            . 'return \$post !== null\s+\? Support\\\\ProfilePostAccess::wouldShowTo\(\$viewerId, \$post\)\s+'
+            . ': \$this->feedRankingService\(\)->canView\(\$actId, \$viewerId\);/',
             $plugin
         );
     }

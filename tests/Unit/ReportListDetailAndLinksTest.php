@@ -77,7 +77,7 @@ namespace BCC\Trust\Tests\Unit {
             );
             GateOrder::assertOrder(
                 $body,
-                ["'cannot_self_report'", "'detail_required'", "'already_reported'", "\$this->throttle('report_user'", 'UserReportRepository::createReport('],
+                ["'cannot_self_report'", "'detail_required'", 'ReportedPage::operatorShownTo(', "'already_reported'", "\$this->throttle('report_user'", 'UserReportRepository::createReport('],
                 'report_user'
             );
         }

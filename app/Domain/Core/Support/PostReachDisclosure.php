@@ -15,10 +15,10 @@
  *      statement about how few people read them, published under their
  *      name, on a surface they cannot opt out of. A floor is the standard
  *      answer to that, and it costs nothing: the number is cosmetic.
- *   2. **A small number is also the least reliable one.** Views are
- *      de-duplicated per reader per post per 30 minutes, so at single
- *      digits a count is mostly a statement about one or two people's
- *      refresh habits. The contract already says these figures are
+ *   2. **A small number is also the least reliable one.** Nothing about a
+ *      reader is kept, so somebody who comes back counts again, and at
+ *      single digits a count is mostly a statement about one or two
+ *      people's habits. The contract already says these figures are
  *      indicative rather than audited; the floor keeps the published ones
  *      on the side of that claim where it is defensible.
  *
@@ -59,10 +59,9 @@
  *
  * ## The author's per-source floor (F-324, owner decision 2026-12-08)
  *
- * In the author's own stats, each figure of a source row (views, daily
- * unique viewers, profile visits) is shown from
- * {@see self::MIN_OWNER_SOURCE_FIGURE}; below that the row says "<5" for
- * it. The totals are not floored. A small figure on a narrow source ("2
+ * In the author's own stats, a source row's views are shown from
+ * {@see self::MIN_OWNER_SOURCE_FIGURE}; below that the row says "<5". The
+ * total is not floored. A small figure on a narrow source ("2
  * from a group") says more about who read the post than about the post.
  *
  * ⚠ The opposite answer from the public floor's, on purpose. Here the
@@ -130,33 +129,25 @@ final class PostReachDisclosure
      * The author's per-source breakdown with the owner floor applied, in
      * display order.
      *
-     * Each figure under {@see self::MIN_OWNER_SOURCE_FIGURE} (0 and any
-     * value that cannot be true included) becomes `null` and is named in
-     * the row's `below_floor`, which is always present (`[]` when nothing
-     * is floored) and lists the figures in a fixed order.
+     * Views under {@see self::MIN_OWNER_SOURCE_FIGURE} (0 and any value
+     * that cannot be true included) become `null` and are named in the row's
+     * `below_floor`, which is always present (`[]` when nothing is floored).
      *
      * Order: rows whose views are shown, most views first; then rows whose
      * views are floored. Ties and the floored rows go by source name, never
      * by the hidden figure: sorting two "<5" rows by their real views
      * would tell the author which is larger.
      *
-     * @param array<string, array{views: int, daily_unique_viewers: int, profile_visits: int}> $bySource
-     * @return array<string, array{views: int|null, daily_unique_viewers: int|null, profile_visits: int|null, below_floor: list<string>}>
+     * @param array<string, array{views: int}> $bySource
+     * @return array<string, array{views: int|null, below_floor: list<string>}>
      */
     public static function ownerBySource(array $bySource): array
     {
-        $floor = static fn (int $value): ?int => $value >= self::MIN_OWNER_SOURCE_FIGURE ? $value : null;
-
         $rows = [];
         foreach ($bySource as $source => $figures) {
-            $shown = [
-                'views'                => $floor($figures['views']),
-                'daily_unique_viewers' => $floor($figures['daily_unique_viewers']),
-                'profile_visits'       => $floor($figures['profile_visits']),
-            ];
-            // The floored figures, in the row's own key order.
-            $shown['below_floor'] = array_keys(array_filter($shown, static fn (?int $v): bool => $v === null));
-            $rows[(string) $source] = $shown;
+            $rows[$source] = $figures['views'] >= self::MIN_OWNER_SOURCE_FIGURE
+                ? ['views' => $figures['views'], 'below_floor' => []]
+                : ['views' => null, 'below_floor' => ['views']];
         }
 
         uksort($rows, static function (string $a, string $b) use ($rows): int {

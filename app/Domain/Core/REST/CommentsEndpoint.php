@@ -269,6 +269,7 @@ final class CommentsEndpoint
         return match ($code) {
             'bcc_unauthorized'           => 401,
             'bcc_forbidden'              => 403,
+            'bcc_feature_disabled'       => 403,
             'bcc_not_found'              => 404,
             'bcc_invalid_request'        => 400,
             'bcc_invalid_mention_target' => 400,

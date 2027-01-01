@@ -16,8 +16,8 @@ use PHPUnit\Framework\TestCase;
  * fine in a double:
  *   1. the ODKU accumulate really adds rather than replacing, and only on a
  *      genuine key collision;
- *   2. the dedupe PK collision is what answers "already seen", in one
- *      round-trip, with no read-then-write race;
+ *   2. one statement for several posts adds to each of them, whether its
+ *      row is there or not;
  *   3. the sweep's age TTL and row cap actually delete the rows they claim;
  *   4. a failed read returns null rather than a confident 0 — the thing that
  *      would silently switch the overflow cap off (F-101).
@@ -74,128 +74,115 @@ final class PostReachRepositoryIntegrationTest extends TestCase
         return substr(hash('sha256', $seed, true), 0, 16);
     }
 
+    /** A row of the retired table, as the releases before wrote it. */
+    private function seedReaderCode(string $seed, string $seenAt): void
+    {
+        global $wpdb;
+        self::assertSame(1, $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->prefix}bcc_trust_post_view_dedupe (post_id, day, viewer_hash, seen_at) VALUES (%d, %s, %s, %s)",
+            self::POST,
+            self::DAY,
+            $this->hash($seed),
+            $seenAt
+        )), $wpdb->last_error);
+    }
+
     public function testViewsAccumulateRatherThanOverwrite(): void
     {
-        self::assertTrue(PostReachRepository::incrementView(self::POST, self::DAY, 'feed', true));
-        self::assertSame(
-            ['views' => 1, 'unique_viewers' => 1, 'profile_visits' => 0],
-            $this->row(self::POST, self::DAY, 'feed'),
-            'first view creates the row'
-        );
+        $unwritten = ['unique_viewers' => 0, 'profile_visits' => 0];
 
-        // Two more, neither a unique viewer.
-        PostReachRepository::incrementView(self::POST, self::DAY, 'feed', false);
-        PostReachRepository::incrementView(self::POST, self::DAY, 'feed', false);
+        self::assertTrue(PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']));
+        self::assertSame(['views' => 1] + $unwritten, $this->row(self::POST, self::DAY, 'feed'), 'first view creates the row');
 
-        self::assertSame(
-            ['views' => 3, 'unique_viewers' => 1, 'profile_visits' => 0],
-            $this->row(self::POST, self::DAY, 'feed'),
-            'ODKU must ADD — a replace would leave views at 1, and a bad '
-            . 'unique increment would leave it at 3'
-        );
+        PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']);
+        PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']);
+
+        self::assertSame(['views' => 3] + $unwritten, $this->row(self::POST, self::DAY, 'feed'), 'ODKU must ADD');
+    }
+
+    /** What an older release counted in the retired columns stays as it is. */
+    public function testTheRetiredColumnsAreLeftAlone(): void
+    {
+        global $wpdb;
+        $wpdb->insert($wpdb->prefix . 'bcc_trust_post_reach_daily', [
+            'post_id' => self::POST, 'day' => self::DAY, 'source' => 'feed', 'views' => 9, 'unique_viewers' => 4, 'profile_visits' => 2,
+        ]);
+
+        PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']);
+
+        self::assertSame(['views' => 10, 'unique_viewers' => 4, 'profile_visits' => 2], $this->row(self::POST, self::DAY, 'feed'));
+    }
+
+    /** Several posts, one of them counted before, each with its place: one statement. */
+    public function testSeveralPostsAreCountedInOneStatement(): void
+    {
+        global $wpdb;
+        PostReachRepository::incrementViews(self::DAY, [self::POST + 1 => 'feed']);
+        \BCC\Trust\Core\Database\TableRegistry::postReachDaily();
+
+        $wpdb->resetQueryCount();
+        self::assertTrue(PostReachRepository::incrementViews(self::DAY, [
+            self::POST + 2 => 'tag', self::POST + 1 => 'feed', self::POST => 'feed',
+        ]));
+        self::assertSame(1, $wpdb->queryCount);
+
+        self::assertSame(1, $this->row(self::POST, self::DAY, 'feed')['views']);
+        self::assertSame(2, $this->row(self::POST + 1, self::DAY, 'feed')['views']);
+        self::assertSame(1, $this->row(self::POST + 2, self::DAY, 'tag')['views']);
+        self::assertSame([], $this->row(self::POST + 2, self::DAY, 'feed'));
     }
 
     public function testEachSourceKeepsItsOwnRow(): void
     {
-        PostReachRepository::incrementView(self::POST, self::DAY, 'feed', true);
-        PostReachRepository::incrementView(self::POST, self::DAY, 'tag', true);
+        PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']);
+        PostReachRepository::incrementViews(self::DAY, [self::POST => 'tag']);
 
         self::assertSame(1, $this->row(self::POST, self::DAY, 'feed')['views']);
         self::assertSame(1, $this->row(self::POST, self::DAY, 'tag')['views']);
     }
 
-    public function testProfileVisitsNeverInflateViews(): void
-    {
-        PostReachRepository::incrementView(self::POST, self::DAY, 'feed', true);
-        PostReachRepository::incrementProfileVisit(self::POST, self::DAY, 'feed');
-
-        self::assertSame(
-            ['views' => 1, 'unique_viewers' => 1, 'profile_visits' => 1],
-            $this->row(self::POST, self::DAY, 'feed'),
-            'a profile visit is not a view'
-        );
-    }
-
     /**
      * ⭐ Review condition: the writer must whitelist `source`, and must NOT
-     * accept 'cold-start'.
+     * accept 'cold-start'. One bad entry refuses the whole write.
      */
     public function testUnknownAndColdStartSourcesAreRejected(): void
     {
         foreach (['cold-start', 'coldstart', 'email', '', 'FEED'] as $bad) {
             self::assertFalse(
-                PostReachRepository::incrementView(self::POST, self::DAY, $bad, true),
+                PostReachRepository::incrementViews(self::DAY, [self::POST + 1 => 'feed', self::POST => $bad]),
                 "source '{$bad}' must be rejected"
             );
             self::assertSame([], $this->row(self::POST, self::DAY, $bad), 'and must write nothing');
+            self::assertSame([], $this->row(self::POST + 1, self::DAY, 'feed'));
         }
 
         // Anti-vacuity: the whitelist is not rejecting everything.
         foreach (PostReachRepository::SOURCES as $good) {
-            self::assertTrue(
-                PostReachRepository::incrementView(self::POST, self::DAY, $good, false),
-                "source '{$good}' must be accepted"
-            );
+            self::assertTrue(PostReachRepository::incrementViews(self::DAY, [self::POST => $good]), "source '{$good}' must be accepted");
         }
     }
 
-    public function testFirstClaimWinsAndTheSecondIsRefusedForTheSameDay(): void
+    public function testNothingABadIdOrTooManyPostsAreNotWritten(): void
     {
-        $h = $this->hash('viewer-a');
+        global $wpdb;
+        $tooMany = array_fill(self::POST, PostReachRepository::MAX_BATCH_POSTS + 1, 'feed');
 
-        self::assertTrue(
-            PostReachRepository::claimDailyViewer(self::POST, self::DAY, $h),
-            'first sighting today counts as a unique viewer'
-        );
-        self::assertFalse(
-            PostReachRepository::claimDailyViewer(self::POST, self::DAY, $h),
-            'the same viewer must not count twice on the same day'
-        );
-    }
-
-    public function testTheSameViewerCountsAgainOnADifferentDay(): void
-    {
-        $h = $this->hash('viewer-a');
-
-        self::assertTrue(PostReachRepository::claimDailyViewer(self::POST, self::DAY, $h));
-        self::assertTrue(
-            PostReachRepository::claimDailyViewer(self::POST, '2026-11-13', $h),
-            'uniqueness is per DAY by design — a new day is a new claim'
-        );
-    }
-
-    public function testDifferentViewersBothClaimTheSameDay(): void
-    {
-        self::assertTrue(PostReachRepository::claimDailyViewer(self::POST, self::DAY, $this->hash('a')));
-        self::assertTrue(PostReachRepository::claimDailyViewer(self::POST, self::DAY, $this->hash('b')));
-        self::assertSame(2, PostReachRepository::countDedupeRows());
-    }
-
-    public function testAMisSizedHashIsRefusedRatherThanStored(): void
-    {
-        foreach (['', 'short', str_repeat('x', 17)] as $bad) {
-            self::assertNull(
-                PostReachRepository::claimDailyViewer(self::POST, self::DAY, $bad),
-                'a hash that is not exactly 16 bytes is a bug, not a viewer'
-            );
+        $wpdb->resetQueryCount();
+        foreach ([[], [0 => 'feed'], [self::POST => 'feed', -1 => 'feed'], $tooMany] as $sourceOf) {
+            self::assertFalse(PostReachRepository::incrementViews(self::DAY, $sourceOf));
         }
-        self::assertSame(0, PostReachRepository::countDedupeRows());
+        self::assertFalse(PostReachRepository::incrementViews('', [self::POST => 'feed']));
+        self::assertSame(0, $wpdb->queryCount);
+
+        array_pop($tooMany);
+        self::assertTrue(PostReachRepository::incrementViews(self::DAY, $tooMany), 'the most there may be');
     }
 
     public function testSweepDeletesRowsPastTheTtlAndKeepsFreshOnes(): void
     {
-        global $wpdb;
-        $table = $wpdb->prefix . 'bcc_trust_post_view_dedupe';
-
         // One fresh row, one three days old.
-        PostReachRepository::claimDailyViewer(self::POST, self::DAY, $this->hash('fresh'));
-        $wpdb->query($wpdb->prepare(
-            "INSERT INTO {$table} (post_id, day, viewer_hash, seen_at) VALUES (%d, %s, %s, %s)",
-            self::POST,
-            '2026-11-09',
-            $this->hash('stale'),
-            gmdate('Y-m-d H:i:s', time() - (3 * 86400))
-        ));
+        $this->seedReaderCode('fresh', gmdate('Y-m-d H:i:s'));
+        $this->seedReaderCode('stale', gmdate('Y-m-d H:i:s', time() - (3 * 86400)));
         self::assertSame(2, PostReachRepository::countDedupeRows());
 
         $result = PostReachRepository::sweepDedupe();
@@ -271,8 +258,7 @@ final class PostReachRepositoryIntegrationTest extends TestCase
 
     public function testDeleteForPostRemovesReachRowsForThatPostOnly(): void
     {
-        PostReachRepository::incrementView(self::POST, self::DAY, 'feed', true);
-        PostReachRepository::incrementView(self::POST + 1, self::DAY, 'feed', true);
+        PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed', self::POST + 1 => 'feed']);
 
         self::assertSame(1, PostReachRepository::deleteForPost(self::POST));
 
@@ -318,12 +304,29 @@ final class PostReachRepositoryIntegrationTest extends TestCase
 
         try {
             self::assertFalse(
-                PostReachRepository::incrementView(self::POST, self::DAY, 'feed', true),
+                PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']),
                 'no table => false, and no exception'
             );
-            self::assertNull(PostReachRepository::claimDailyViewer(self::POST, self::DAY, $this->hash('x')));
         } finally {
             bcc_trust_create_post_reach_daily_table();
+            \BCC\Trust\Core\Database\TableRegistry::flushExistenceCache();
+        }
+    }
+
+    /** The retired table may go in a later release without the counters noticing, and the other way round. */
+    public function testEachTableIsAskedForByItself(): void
+    {
+        global $wpdb;
+        $wpdb->query("DROP TABLE `{$wpdb->prefix}bcc_trust_post_view_dedupe`");
+        \BCC\Trust\Core\Database\TableRegistry::flushExistenceCache();
+
+        try {
+            self::assertTrue(PostReachRepository::incrementViews(self::DAY, [self::POST => 'feed']));
+            self::assertSame([self::POST => 1], PostReachRepository::viewsForPosts([self::POST]));
+            self::assertSame(1, PostReachRepository::deleteForPost(self::POST));
+            self::assertSame(['deleted_age' => 0, 'deleted_overflow' => 0, 'remaining' => null], PostReachRepository::sweepDedupe());
+        } finally {
+            bcc_trust_create_post_view_dedupe_table();
             \BCC\Trust\Core\Database\TableRegistry::flushExistenceCache();
         }
     }
