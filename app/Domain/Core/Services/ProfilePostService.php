@@ -77,6 +77,29 @@ final class ProfilePostService
     // ── reading ──────────────────────────────────────────────────────────
 
     /**
+     * Does this viewer's page of the profile have the section at all? While
+     * the switch is off, only where older posts are there to read.
+     *
+     * A read that fails says yes: the list then answers for itself, and a
+     * failed read doesn't pass for "no section".
+     */
+    public function showsOn(int $viewerId, int $ownerId): bool
+    {
+        if ($viewerId <= 0 || !ProfilePostSettings::wasEverSaved() || !ProfilePostAccess::mayOpen($viewerId, $ownerId)) {
+            return false;
+        }
+        if (ProfilePostSettings::isOn()) {
+            return true;
+        }
+
+        try {
+            return $this->posts->pageOn($ownerId, 1) !== [];
+        } catch (RepositoryReadFailure) {
+            return true;
+        }
+    }
+
+    /**
      * One page of the section, newest first. The caller has checked that the
      * viewer may open it (ProfilePostAccess::mayOpen()).
      *
@@ -85,7 +108,7 @@ final class ProfilePostService
      * first however old it is. Null when it isn't on this profile, is gone,
      * or isn't for this viewer: the three look the same.
      *
-     * @return array{items: list<ShownPost>, linked_post: ShownPost|null, pagination: array{next_cursor: string|null}, posting_enabled: bool, max_length: int, permissions: array{can_write: Permission}}|Refusal
+     * @return array{items: list<ShownPost>, linked_post: ShownPost|null, pagination: array{next_cursor: string|null}, posting_enabled: bool, owner_allows: bool|null, max_length: int, permissions: array{can_write: Permission}}|Refusal
      */
     public function page(int $viewerId, int $ownerId, int $limit, int $beforeId = 0, int $linkedId = 0): array
     {
@@ -146,6 +169,7 @@ final class ProfilePostService
             'linked_post'     => $linkedPost,
             'pagination'      => ['next_cursor' => $next],
             'posting_enabled' => ProfilePostSettings::isOn(),
+            'owner_allows'    => ProfilePostAccess::ownerAllows($viewerId, $ownerId),
             'max_length'      => (int) BCC_TRUST_PROFILE_POST_MAX_LENGTH,
             'permissions'     => ['can_write' => $canWrite],
         ];

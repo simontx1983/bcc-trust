@@ -72,6 +72,7 @@ final class AuditLogRetentionListTest extends TestCase
         'AdminHallsService.php $action'                                     => ['admin_hall_archived', 'admin_hall_unarchived'],
         'CommunityOwnerAppointmentService.php $action'                      => ['admin_community_owner_appointed', 'admin_community_owner_unconfirmed'],
         'CommunitySettingsService.php $action'                              => ['admin_community_edited', 'admin_community_edit_unconfirmed', 'admin_community_cover_removed', 'admin_community_cover_unconfirmed'],
+        "CommentService.php \$isAdmin ? 'admin_delete_comment' : 'profile_owner_delete_comment'" => ['admin_delete_comment', 'profile_owner_delete_comment'],
         'DisputeVoteService.php $action'                                    => ['dispute_review_deleted', 'dispute_vote_cast', 'dispute_vote_withdrawn'],
         'DelegatorGroupOwnerAligner.php self::AUDIT_APPOINTED'              => ['delegator_group_owner_appointed'],
         'DelegatorGroupOwnerAligner.php self::AUDIT_RELEASED'               => ['delegator_group_owner_released'],

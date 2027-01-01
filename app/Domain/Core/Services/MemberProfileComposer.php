@@ -398,6 +398,12 @@ final class MemberProfileComposer
         // directly. Not yet a complete privacy boundary.
         $base['sections'] = ProfileSectionVisibility::visibilityMap($userId, $viewerId);
 
+        // Whether this viewer's page has the section "Posts from others".
+        // The posts themselves come from GET /users/{handle}/profile-posts.
+        $base['shows_profile_posts'] = \BCC\Trust\Core\Plugin::instance()
+            ->profilePostService()
+            ->showsOn($viewerId, $userId);
+
         // F-518: may a search engine index this profile page? The SAME
         // predicate the app sitemap lists members by, so a page is
         // indexable exactly when the sitemap lists it. Viewer-independent

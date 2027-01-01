@@ -19,13 +19,41 @@ namespace {
         }
     }
 
+    if (!class_exists('WP_User', false)) {
+        final class WP_User
+        {
+            public int $ID = 0;
+            public string $display_name = '';
+            public string $user_login = '';
+            public string $user_nicename = '';
+            public string $user_email = '';
+            public string $user_registered = '2026-01-01 00:00:00';
+            /** @var list<string> */
+            public array $roles = ['subscriber'];
+        }
+    }
+
     if (!function_exists('get_userdata')) {
         function get_userdata(int $userId)
         {
-            return $userId > 0 ? (object) [
-                'ID' => $userId, 'display_name' => 'U' . $userId, 'user_login' => 'u' . $userId,
-                'user_nicename' => 'u' . $userId, 'user_registered' => '2026-01-01 00:00:00', 'roles' => ['subscriber'],
-            ] : false;
+            if ($userId <= 0) {
+                return false;
+            }
+            $user     = new \WP_User();
+            $user->ID = $userId;
+            $user->display_name = 'U' . $userId;
+            $user->user_login   = $user->user_nicename = 'u' . $userId;
+
+            return $user;
+        }
+    }
+
+    if (!function_exists('wp_trash_post')) {
+        function wp_trash_post(int $postId): object|false
+        {
+            global $wpdb;
+
+            return $wpdb->update($wpdb->posts, ['post_status' => 'trash'], ['ID' => $postId]) ? get_post($postId) : false;
         }
     }
 
@@ -46,6 +74,16 @@ namespace {
                 global $wpdb;
 
                 return (string) ($wpdb->get_var($wpdb->prepare("SELECT usr_profile_acc FROM {$wpdb->prefix}peepso_users WHERE usr_id = %d", $this->userId)) ?? '10');
+            }
+
+            public function get_avatar(string $size = ''): string
+            {
+                return '';
+            }
+
+            public function has_cover(): bool
+            {
+                return false;
             }
 
             public function get_user_role(): string

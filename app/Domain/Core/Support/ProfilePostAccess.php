@@ -205,6 +205,18 @@ final class ProfilePostAccess
         return $level > self::LEVEL_MEMBERS ? self::REFUSED_WRITER_PRIVATE : null;
     }
 
+    /**
+     * Does the owner take posts on their profile? Their own view only: for
+     * anybody else this is null, because next to "you can't write here" it
+     * would tell a block apart. Null also when it can't be read.
+     */
+    public static function ownerAllows(int $viewerId, int $ownerId): ?bool
+    {
+        return $viewerId === $ownerId && self::isCurrentViewer($viewerId)
+            ? self::ownerTakesPosts($ownerId, false)
+            : null;
+    }
+
     /** The owner's own choice, and a block in either direction. */
     private static function ownerRefusal(int $writerId, int $ownerId, bool $fresh): ?string
     {

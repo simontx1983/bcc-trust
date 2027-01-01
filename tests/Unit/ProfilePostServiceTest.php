@@ -12,6 +12,7 @@ use BCC\Trust\Core\Repositories\UserMiniRepository;
 use BCC\Trust\Core\Services\ProfilePostService;
 use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\ProfilePostAccess;
+use BCC\Trust\Core\Support\ProfilePostSettings;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -391,6 +392,60 @@ final class ProfilePostServiceTest extends TestCase
         $all = self::readAs(self::OWNER, 10, 0, $old);
         self::assertSame($old, $all['linked_post']['id']);
         self::assertNotContains($old, self::ids($all), 'not twice');
+
+        // The website sends the post's number along with every page.
+        $last = self::readAs(self::OWNER, 2, $new[1], $old);
+        self::assertSame([$new[0]], self::ids($last), 'not on the page it would be on either');
+        self::assertNull($last['pagination']['next_cursor']);
+    }
+
+    public function testTheProfileSaysWhetherItHasTheSection(): void
+    {
+        $shows = static function (int $viewer): bool {
+            \ProfilePostWorld::actAs($viewer);
+
+            return self::service()->showsOn($viewer, self::OWNER);
+        };
+
+        self::assertTrue($shows(self::READER));
+        self::assertTrue($shows(self::OWNER));
+        self::assertFalse($shows(0), 'signed out');
+
+        $GLOBALS['__bcc_profile_access']['levels'][self::OWNER] = 40;
+        self::assertFalse($shows(self::READER), 'a closed profile');
+        unset($GLOBALS['__bcc_profile_access']['levels'][self::OWNER]);
+
+        \ProfilePostWorld::$options[ProfilePostSettings::OPTION] = '0';
+        self::assertFalse($shows(self::READER), 'switched off, nothing there');
+
+        \ProfilePostWorld::$fails = ['posts'];
+        self::assertTrue($shows(self::READER), 'a failed read is not "no section"');
+        \ProfilePostWorld::$fails = [];
+
+        \ProfilePostWorld::seed(self::WRITER, self::OWNER);
+        self::assertTrue($shows(self::READER), 'switched off, older posts stay readable');
+    }
+
+    public function testNothingIsReadForTheSectionBeforeTheSwitchWasEverSaved(): void
+    {
+        \ProfilePostWorld::$options = [];
+        \ProfilePostWorld::$fails   = ['posts'];
+        \ProfilePostWorld::actAs(self::READER);
+
+        self::assertFalse(self::service()->showsOn(self::READER, self::OWNER));
+    }
+
+    public function testOnlyTheOwnerIsToldWhetherTheyTakePosts(): void
+    {
+        self::assertTrue(self::readAs(self::OWNER)['owner_allows']);
+        self::assertNull(self::readAs(self::READER)['owner_allows']);
+
+        \ProfilePostWorld::$ownerSetting[self::OWNER] = '40';
+        self::assertFalse(self::readAs(self::OWNER)['owner_allows']);
+        self::assertNull(self::readAs(self::READER)['owner_allows'], 'it would tell a block apart');
+
+        \ProfilePostWorld::$fails = ['setting'];
+        self::assertNull(self::readAs(self::OWNER)['owner_allows'], 'unread is not a no');
     }
 
     public function testALinkedPostIsNullWhenItIsNotForThisPage(): void
