@@ -118,6 +118,26 @@ final class SecretPageFeedProjectionTest extends TestCase
         self::assertSame(['feed_2'], self::ids($this->service()->getFeed(self::STRANGER, 'for_you')));
     }
 
+    /** §4.32.10: switched off, the cards leave every list; the other posts stay, and so do the stored rows. */
+    public function testWithTheSwitchOffEveryListLosesItsAnnouncementsAndNothingElse(): void
+    {
+        $this->firstPage([self::post(1), self::secretNotice(2), self::openNotice(3), self::post(4)]);
+        $lists = [
+            'for you'   => fn (): array => $this->service()->getFeed(self::OPERATOR, 'for_you'),
+            'following' => fn (): array => $this->service()->getFeed(self::OPERATOR, 'following'),
+            'tag'       => fn (): array => $this->service()->getTagFeed(self::OPERATOR, 'validators'),
+            'hot'       => fn (): array => $this->service()->getHotFeedForViewer(self::OPERATOR, 4),
+        ];
+
+        foreach (['0' => ['feed_1', 'feed_4'], '1' => ['feed_1', 'feed_2', 'feed_3', 'feed_4']] as $switch => $shown) {
+            $GLOBALS['__bcc_spf']['switch'] = (string) $switch;
+            $GLOBALS['__bcc_spf']['cache']  = [];
+            foreach ($lists as $name => $read) {
+                self::assertSame($shown, self::ids($read()), $name . ', switch ' . $switch);
+            }
+        }
+    }
+
     public function testTheTagFeedDropsItToo(): void
     {
         $this->firstPage([self::secretNotice(2), self::post(1)]);

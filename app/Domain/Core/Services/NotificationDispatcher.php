@@ -94,12 +94,15 @@ use BCC\Core\PeepSo\PeepSoNotificationWriter;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Repositories\CommentRepository;
+use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Services\BadgesService;
 use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionPolicy;
 use BCC\Trust\Core\Support\NotificationPrefs;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\RankCatalog;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -1252,6 +1255,72 @@ final class NotificationDispatcher
             $payload['is_reply'] = true;
         }
         $this->pushDispatcher->enqueue($recipientId, 'comment_received', $payload, $commenterId);
+    }
+
+    // ──────────────────────────────────────────────────────────────────
+    // bcc_announcement_comment_created — comment under an announcement
+    // ──────────────────────────────────────────────────────────────────
+
+    /** Owner-approved wording, 2026-12-29. %s = the commenter's handle, the announcement's title. */
+    public const ANNOUNCEMENT_COMMENT_MESSAGE = '@%s commented on your announcement "%s".';
+
+    /**
+     * Tell the page's operator that somebody commented under an announcement.
+     *
+     * To the operator of TODAY, not to whoever wrote it: after a hand-over
+     * the thread is the new operator's to look after. Nobody hears of it when
+     * the page has no operator or its claim is contested, and nobody of their
+     * own comment.
+     *
+     * One bell per announcement until it is read, however many comments come.
+     * It rides on COMMENT_RECEIVED, so on the member's switch for comments on
+     * their posts. `not_act_id` stays 0, which is how the reader tells it from
+     * a comment on a post. No push: its text speaks of a post.
+     */
+    public function onAnnouncementComment(int $commenterId, int $announcementId, int $pageId): void
+    {
+        if ($commenterId <= 0 || $announcementId <= 0 || $pageId <= 0) {
+            return;
+        }
+        try {
+            $owner = ClaimRepository::resolveVerifiedOperatorForPage($pageId);
+            $operatorId = $owner['state'] === ClaimRepository::OPERATOR_RESOLVED ? (int) ($owner['user_id'] ?? 0) : 0;
+            if ($operatorId <= 0 || $operatorId === $commenterId) {
+                return;
+            }
+            $post = get_post($announcementId);
+            if (!$post instanceof \WP_Post || self::unreadAnnouncementBell($operatorId, $announcementId)) {
+                return;
+            }
+
+            $this->dispatch(
+                $commenterId,
+                $operatorId,
+                self::bellText(
+                    self::ANNOUNCEMENT_COMMENT_MESSAGE,
+                    self::resolveHandle($commenterId),
+                    trim(\BCC\Trust\Core\Support\PlainTextFields::textFromStored((string) $post->post_title))
+                ),
+                NotificationType::COMMENT_RECEIVED,
+                $announcementId,
+                0
+            );
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] announcement comment bell failed', [
+                'announcement_id' => $announcementId,
+                'error'           => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /** A read that fails says no: one bell too many is better than none. */
+    private static function unreadAnnouncementBell(int $operatorId, int $announcementId): bool
+    {
+        try {
+            return (new NotificationRepository())->hasUnreadAbout($operatorId, NotificationType::COMMENT_RECEIVED, $announcementId);
+        } catch (RepositoryReadFailure) {
+            return false;
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────

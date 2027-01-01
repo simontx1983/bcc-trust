@@ -76,6 +76,20 @@ class RankStateService
     }
 
     /**
+     * memberState(), but a FAILED read throws instead of answering
+     * "New Member".
+     *
+     * @return array{member_state: string, rank: string|null, rank_label: string|null}
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function memberStateOrFail(int $userId): array
+    {
+        $row = $userId > 0 ? $this->rankState->getForUserOrFail($userId) : null;
+
+        return $this->shape($row !== null ? (string) $row->rank_slug : null);
+    }
+
+    /**
      * Batched form for list surfaces (prefetcher seam).
      *
      * @param list<int> $userIds
