@@ -28,6 +28,9 @@ namespace BCC\Trust\Core\Services\Feed;
 use BCC\Core\Feed\ReactionGrammarMap;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
+use BCC\Trust\Core\Announcements\AnnouncementPostType;
+use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\GifRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
@@ -35,6 +38,7 @@ use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
+use BCC\Trust\Core\Services\AnnouncementViewService;
 use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\AuthorBadgeResolver;
 use BCC\Trust\Core\Services\BlogService;
@@ -247,6 +251,10 @@ final class FeedHydrationPipeline
      * composer every permalink emitter shares (see the LOCKED
      * centralization rule in CardUrlMap).
      *
+     * An announcement's card links to the announcement's own page instead
+     * (§4.32.8), where its text and discussion are. Only when that page can't
+     * be named does it get a post link like the others.
+     *
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
      */
@@ -257,7 +265,13 @@ final class FeedHydrationPipeline
         }
 
         $actByItem = self::actIdsByItemIndex($items);
-        $actIds    = array_values($actByItem);
+        foreach (self::announcementLinks($items) as $idx => $link) {
+            $links                = is_array($items[$idx]['links'] ?? null) ? $items[$idx]['links'] : [];
+            $links['self']        = $link;
+            $items[$idx]['links'] = $links;
+            unset($actByItem[$idx]);
+        }
+        $actIds = array_values($actByItem);
         if ($actIds === []) {
             return $items;
         }
@@ -282,6 +296,57 @@ final class FeedHydrationPipeline
             $items[$idx]['links'] = $links;
         }
         return $items;
+    }
+
+    /**
+     * The own page of each announcement on a feed page, by item index. One
+     * read, for all their validator pages, and none without announcements.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return array<int, string>
+     */
+    private static function announcementLinks(array $items): array
+    {
+        $noticeByItem = [];
+        $pageByItem   = [];
+        foreach ($items as $idx => $item) {
+            $post = self::announcementPost($item);
+            if ($post !== null && (int) $post->post_parent > 0) {
+                $noticeByItem[$idx] = (int) $post->ID;
+                $pageByItem[$idx]   = (int) $post->post_parent;
+            }
+        }
+        if ($pageByItem === []) {
+            return [];
+        }
+        _prime_post_caches(array_values(array_unique($pageByItem)), false, false);
+
+        $links = [];
+        foreach ($pageByItem as $idx => $pageId) {
+            $page = get_post($pageId);
+            if ($page instanceof \WP_Post && $page->post_status === 'publish' && $page->post_name !== '') {
+                $links[$idx] = AnnouncementViewService::permalinkFor($page->post_name, $noticeByItem[$idx]);
+            }
+        }
+
+        return $links;
+    }
+
+    /**
+     * The announcement behind a feed item: null for every other kind. Read
+     * from the post cache hydrateBodies() filled.
+     *
+     * @param array<string, mixed> $item
+     */
+    private static function announcementPost(array $item): ?\WP_Post
+    {
+        $id = $item['external_id'] ?? null;
+        if (($item['post_kind'] ?? null) !== AnnouncementPageAccess::POST_KIND || !is_int($id) || $id <= 0) {
+            return null;
+        }
+        $post = get_post($id);
+
+        return $post instanceof \WP_Post && $post->post_type === AnnouncementPostType::POST_TYPE ? $post : null;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -341,7 +406,11 @@ final class FeedHydrationPipeline
 
         $pageIdsByItem = [];
         foreach ($postIdsByItem as $i => $postId) {
-            $pageId = (int) get_post_meta($postId, PeepSoActivityRepository::PAGE_TARGET_META, true);
+            // An announcement belongs to its page (post_parent); it has no mark.
+            $notice = self::announcementPost($items[$i]);
+            $pageId = $notice !== null
+                ? (int) $notice->post_parent
+                : (int) get_post_meta($postId, PeepSoActivityRepository::PAGE_TARGET_META, true);
             if ($pageId > 0 && ($items[$i]['author']['is_operator'] ?? false) === true) {
                 $pageIdsByItem[$i] = $pageId;
             }
@@ -835,6 +904,17 @@ final class FeedHydrationPipeline
                 $item['body'] = $gifBodies[$extId];
             } elseif ($kind === 'blog_excerpt' && isset($blogBodies[$extId])) {
                 $item['body'] = $blogBodies[$extId];
+            } elseif ($kind === AnnouncementPageAccess::POST_KIND) {
+                $notice = self::announcementPost($item);
+                if ($notice === null || !self::noticeIsPublic($notice)) {
+                    // Archived, or hidden by a moderator: that takes the card
+                    // away. Where it couldn't, the card doesn't show the text
+                    // either. Dropped at read time, like F-88 and F-89.
+                    continue;
+                }
+                // The wp_post is the source, so an edit shows on the card
+                // without moving it. Post and meta are in the cache already.
+                $item['body'] = AnnouncementViewService::feedBody($notice);
             }
             $hydrated[] = $item;
         }
@@ -851,6 +931,14 @@ final class FeedHydrationPipeline
         // It is the stored text, except that a mention of a member whose
         // account is gone reads "Deleted member".
         return $this->applyMentionOverlay($hydrated);
+    }
+
+    /** Published, not archived and not hidden by a moderator. */
+    private static function noticeIsPublic(\WP_Post $notice): bool
+    {
+        return $notice->post_status === 'publish'
+            && (string) get_post_meta($notice->ID, AnnouncementVisibility::META_ARCHIVED_AT, true) === ''
+            && (string) get_post_meta($notice->ID, AnnouncementVisibility::META_MODERATION_HIDDEN_AT, true) === '';
     }
 
     /**

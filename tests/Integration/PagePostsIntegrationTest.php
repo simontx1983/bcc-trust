@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Application\ScoreReadService;
 use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\FeedEndpoint;
@@ -15,6 +16,7 @@ use BCC\Trust\Core\REST\PostsEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\PostsService;
 use BCC\Trust\Core\Support\PageCardPrefetcher;
+use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -527,6 +529,160 @@ final class PagePostsIntegrationTest extends TestCase
 
         $pageFeed = $this->feed(self::PAGE_A)->get_data()['data']['items'];
         self::assertSame($expected, $pageFeed[0]['page_context']);
+    }
+
+    // ── announcements (§4.32.8) ─────────────────────────────────────────
+
+    /**
+     * One announcement beside an ordinary post, on every list, by link, and with the switch off and on
+     * again. The object cache is left as it is, so the shared signed-out page follows the switch too.
+     */
+    public function testAnAnnouncementsCardIsCompleteOnEverySurfaceAndFollowsTheSwitch(): void
+    {
+        $this->announcementsAre(true);
+        $actId  = $this->announcementFixture(self::PAGE_A);
+        $postId = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $notice = 'feed_' . $actId;
+        $post   = 'feed_' . $postId;
+
+        foreach ($this->announcementSurfaces($actId) as $name => $read) {
+            $cards = array_column($read(), null, 'id');
+            self::assertArrayHasKey($notice, $cards, $name);
+            $card = $cards[$notice];
+            self::assertSame('announcement', $card['post_kind'], $name);
+            self::assertSame(
+                ['title' => 'Fees <change>', 'summary' => 'From Monday', 'published_at' => '2027-01-14T00:00:00Z'],
+                $card['body'],
+                $name
+            );
+            self::assertSame('/v/page-a/a/' . $this->externalId($actId), $card['links']['self'], $name);
+            self::assertSame('Operator of Live Moniker A', $card['page_context']['label'] ?? null, $name);
+        }
+
+        $this->announcementsAre(false);
+        foreach ($this->announcementSurfaces($actId) as $name => $read) {
+            $ids = array_column($read(), 'id');
+            self::assertNotContains($notice, $ids, $name . ', switched off');
+            if ($name !== 'by its link') {
+                self::assertContains($post, $ids, $name . ' keeps the ordinary post');
+            }
+        }
+
+        $this->announcementsAre(true);
+        foreach ($this->announcementSurfaces($actId) as $name => $read) {
+            self::assertContains($notice, array_column($read(), 'id'), $name . ', switched on again');
+        }
+    }
+
+    public function testAnEditShowsOnTheCardWithoutMovingIt(): void
+    {
+        global $wpdb;
+        $this->announcementsAre(true);
+        $actId = $this->announcementFixture(self::PAGE_A);
+        $post  = $this->postedActId(self::OPERATOR, self::PAGE_A);
+        $wall  = fn (): array => Plugin::instance()->feedRankingService()->getActivityForAuthor(self::OPERATOR, 0)['items'];
+        $order = ['feed_' . $post, 'feed_' . $actId];
+        self::assertSame($order, array_column($wall(), 'id'));
+
+        $wpdb->update($wpdb->posts, ['post_title' => 'Fees stay'], ['ID' => $this->externalId($actId)]);
+
+        self::assertSame($order, array_column($wall(), 'id'));
+        self::assertSame('Fees stay', $wall()[1]['body']['title']);
+    }
+
+    /** The archive and a moderator take the card away; one that was left behind stays hidden all the same. */
+    public function testACardLeftBehindByAnArchiveOrAModeratorIsNotShown(): void
+    {
+        global $wpdb;
+        $this->announcementsAre(true);
+        $actId = $this->announcementFixture(self::PAGE_A);
+        $id    = $this->externalId($actId);
+
+        foreach ([AnnouncementVisibility::META_ARCHIVED_AT, AnnouncementVisibility::META_MODERATION_HIDDEN_AT] as $key) {
+            update_post_meta($id, $key, '2027-01-17 00:00:00');
+            $GLOBALS['__bcc_test_object_cache'] = []; // the shared signed-out page, built once per key
+            foreach ($this->announcementSurfaces($actId) as $name => $read) {
+                self::assertSame([], $read(), $name . ', ' . $key);
+            }
+            $wpdb->delete($wpdb->postmeta, ['post_id' => $id, 'meta_key' => $key]);
+        }
+        self::assertCount(1, $this->announcementSurfaces($actId)['the wall'](), 'control: back without the marks');
+    }
+
+    public function testAfterAHandOverTheCardStaysWithoutTheOperatorLine(): void
+    {
+        global $wpdb;
+        $this->announcementsAre(true);
+        $actId  = $this->announcementFixture(self::PAGE_A);
+        $claims = $wpdb->prefix . 'bcc_onchain_claims';
+        $wpdb->delete($claims, ['user_id' => self::OPERATOR]);
+        $this->insertOperatorClaim(self::STRANGER, $this->validatorA);
+
+        $card = $this->announcementSurfaces($actId)['the wall']()[0];
+
+        self::assertNull($card['page_context']);
+        self::assertSame('/v/page-a/a/' . $this->externalId($actId), $card['links']['self']);
+        self::assertSame('Fees <change>', $card['body']['title']);
+    }
+
+    private function announcementsAre(bool $on): void
+    {
+        $GLOBALS['__bcc_options']['bcc_announcements_enabled']      = $on;
+        $GLOBALS['__bcc_test_options']['bcc_announcements_enabled'] = $on;
+    }
+
+    /**
+     * Where an announcement's card can be read, each as a list of items.
+     *
+     * @return array<string, callable(): list<array<string, mixed>>>
+     */
+    private function announcementSurfaces(int $actId): array
+    {
+        $ranking = Plugin::instance()->feedRankingService();
+
+        return [
+            'the wall'    => static fn (): array => $ranking->getActivityForAuthor(self::OPERATOR, 0)['items'],
+            'the floor'   => static fn (): array => $ranking->getFeed(self::STRANGER, 'for_you')['items'],
+            'signed out'  => static fn (): array => $ranking->getHotFeed()['items'],
+            'by its link' => static function () use ($actId): array {
+                $response = (new FeedEndpoint())->feedItem(new \WP_REST_Request(['id' => $actId]));
+
+                return $response->get_status() === 200 ? [$response->get_data()['data']] : [];
+            },
+        ];
+    }
+
+    /** A published announcement of the operator's on `$pageId`, with its feed activity. Returns the act id. */
+    private function announcementFixture(int $pageId): int
+    {
+        global $wpdb;
+        self::assertNotFalse($wpdb->insert($wpdb->posts, [
+            'post_type'     => 'bcc_announcement',
+            'post_status'   => 'publish',
+            'post_author'   => self::OPERATOR,
+            'post_parent'   => $pageId,
+            'post_title'    => PlainTextFields::titleToStore('Fees <change>'),
+            'post_excerpt'  => 'From Monday',
+            'post_content'  => 'The long text',
+            'post_date_gmt' => '2027-01-14 00:00:00',
+        ]), 'announcement fixture: ' . $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_activities', [
+            'act_owner_id'    => self::OPERATOR,
+            'act_module_id'   => 205,
+            'act_external_id' => (int) $wpdb->insert_id,
+        ]), 'announcement activity fixture: ' . $wpdb->last_error);
+
+        return (int) $wpdb->insert_id;
+    }
+
+    private function externalId(int $actId): int
+    {
+        global $wpdb;
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT act_external_id FROM {$wpdb->prefix}peepso_activities WHERE act_id = %d",
+            $actId
+        ));
     }
 
     /** Same post, every surface, with the member's suspension on and then lifted. */
@@ -2277,6 +2433,7 @@ final class PagePostsIntegrationTest extends TestCase
             'post_content'  => 'LONGTEXT NULL',
             'post_excerpt'  => 'TEXT NULL',
             'post_date_gmt' => "DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00'",
+            'post_parent'   => 'BIGINT UNSIGNED NOT NULL DEFAULT 0',
         ];
         $existing = $wpdb->get_col($wpdb->prepare(
             'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',

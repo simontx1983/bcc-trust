@@ -12,7 +12,9 @@
  * operator's wall, `/feed/hot`, the permalink and its shortcode alias.
  *
  * This class answers one question for those readers: may this viewer see this
- * announcement activity? The page is the announcement's `post_parent`, read
+ * announcement activity? With the feature switched off
+ * ({@see AnnouncementFeature}, §4.32.10) nobody may: the stored rows stay, and
+ * are back when it is switched on. Otherwise the page is the announcement's `post_parent`, read
  * server-side ({@see AnnouncementRepository::pageIdsFor()}); the verdict is
  * {@see PageAccess}'s, so it cannot drift from the page itself.
  *
@@ -131,6 +133,10 @@ final class AnnouncementPageAccess
      */
     private static function visibleAnnouncementIds(array $announcementIds, int $viewerId): array
     {
+        if (!AnnouncementFeature::isEnabled()) {
+            return [];
+        }
+
         try {
             $pageOf = (new AnnouncementRepository())->pageIdsFor($announcementIds);
         } catch (RepositoryException) {

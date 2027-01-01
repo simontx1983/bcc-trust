@@ -80,6 +80,25 @@ final class AnnouncementPageAccessTest extends TestCase
         self::assertTrue(AnnouncementPageAccess::mayViewerSeeRow(self::notice(), self::STRANGER), 'an admin, signed in');
     }
 
+    /** §4.32.10: with announcements switched off nobody sees one, on an open page either, and no page is read. */
+    public function testWithTheSwitchOffNobodySeesOneAndSwitchedOnTheyAreBack(): void
+    {
+        $GLOBALS['__bcc_spl']['secret'] = [];
+        self::assertTrue(AnnouncementPageAccess::mayViewerSeeRow(self::notice(), self::STRANGER), 'switched on');
+        $GLOBALS['__bcc_spf']['parent_reads'] = [];
+
+        $GLOBALS['__bcc_spf']['switch']   = '0';
+        $GLOBALS['__bcc_spf']['is_admin'] = true;
+        $GLOBALS['__bcc_spf']['current']  = 99;
+        foreach ([self::STRANGER, self::MEMBER, self::OPERATOR, 99, 0] as $viewer) {
+            self::assertFalse(AnnouncementPageAccess::mayViewerSeeRow(self::notice(), $viewer), 'viewer ' . $viewer);
+        }
+        self::assertSame([], $GLOBALS['__bcc_spf']['parent_reads']);
+
+        $GLOBALS['__bcc_spf']['switch'] = '1';
+        self::assertTrue(AnnouncementPageAccess::mayViewerSeeRow(self::notice(), self::STRANGER), 'switched on again');
+    }
+
     /** Asked about another user, the exemption is THAT user's, not the request's. */
     public function testAnotherUsersExemptionIsTheirOwn(): void
     {
