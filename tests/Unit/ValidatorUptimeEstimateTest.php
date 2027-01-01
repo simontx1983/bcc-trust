@@ -116,7 +116,7 @@ final class ValidatorUptimeEstimateTest extends TestCase
         $m       = new \ReflectionMethod(NearFetcher::class, 'mapValidator');
 
         /** @var array<string, mixed> $row */
-        $row = $m->invoke($fetcher, ['account_id' => 'alpha.poolv1.near', 'stake' => '1000000000000000000000000', 'num_produced_blocks' => 9, 'num_expected_blocks' => 10], 0);
+        $row = $m->invoke($fetcher, ['account_id' => 'alpha.poolv1.near', 'stake' => '1000000000000000000000000', 'num_produced_blocks' => 9, 'num_expected_blocks' => 10], 0, 10);
 
         self::assertEqualsWithDelta(90.0, $row['uptime_30d'], 0.0001, 'a chain that measures uptime still sends it');
     }
