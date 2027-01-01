@@ -908,6 +908,7 @@ final class FeedItemReportVisibilityTest extends TestCase
             'page wall'            => ['9'],
             'polls'                => ['30'],
             'post backgrounds'     => ['111'],
+            'post on a profile'    => ['209'],
             'raw peepso-blog post' => ['6661'],
             'an unknown module'    => ['99999'],
         ];
