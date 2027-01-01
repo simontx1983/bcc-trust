@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Services\NotificationPlaces;
 use BCC\Trust\Core\Services\NotificationViewService;
 use BCC\Trust\Core\Support\NotificationType;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -30,10 +32,11 @@ final class NotificationJoinRequestLinkTest extends TestCase
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/notification-join-request-link-stubs.php';
+        require_once dirname(__DIR__) . '/Stubs/notification-claim-link-stubs.php';
+        require_once CoreSibling::require('src/Repositories/PeepSoGroupPrivacy.php');
         $GLOBALS['__njr_groups'] = [
             self::GROUP_ID => (object) ['post_name' => 'anvil-guild'],
         ];
-        \BCC\Core\Repositories\PeepSoGroupRepository::$lookups = [];
     }
 
     private static function resolve(string $type, int $groupId): string
@@ -41,7 +44,7 @@ final class NotificationJoinRequestLinkTest extends TestCase
         $m = new ReflectionMethod(NotificationViewService::class, 'resolveLink');
         $m->setAccessible(true);
         /** @var string $link */
-        $link = $m->invoke(null, $type, $groupId, 0, 'requester');
+        $link = $m->invoke(null, $type, $groupId, 0, 'requester', NotificationPlaces::forRows([(object) ['not_type' => $type, 'not_external_id' => $groupId]], 9));
 
         return $link;
     }
@@ -52,7 +55,6 @@ final class NotificationJoinRequestLinkTest extends TestCase
             '/communities/anvil-guild/members#requests',
             self::resolve(NotificationType::GROUP_JOIN_REQUESTED, self::GROUP_ID)
         );
-        self::assertSame([[self::GROUP_ID]], \BCC\Core\Repositories\PeepSoGroupRepository::$lookups);
     }
 
     public function testAGoneGroupFallsBackToTheBareDirectory(): void

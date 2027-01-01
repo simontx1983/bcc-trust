@@ -46,6 +46,10 @@
  *                       → `/communities/<slug>`, same fallback.
  *   - CONTENT_REPORT_FILED → `/admin/moderation` (the reports queue)
  *
+ * A page or community is linked, and named by its name of today, only when
+ * this reader can open it now ({@see NotificationPlaces}, asked once per
+ * list). Else the link is the fallback named above, or `/`.
+ *
  * Rows whose type is unrecognized (e.g. a future migration or a
  * corrupt row) are filtered out rather than surfaced as "Unknown" —
  * better to show 9 valid items than 10 with one mystery row.
@@ -56,17 +60,15 @@
 
 namespace BCC\Trust\Core\Services;
 
-use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\NotificationType;
-use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageTypeMap;
-use BCC\Trust\Onchain\Repositories\ClaimRepository;
-use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\ValueObjects\GroupType;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -222,11 +224,15 @@ final class NotificationViewService
             }
         }
 
+        // One answer for the whole list: which pages and communities of these
+        // bells the reader can open.
+        $places = NotificationPlaces::forRows($rows, $userId);
+
         // Batched for the same reason as the actors above. See
         // DelegatorGroupView::removalNotices() for why these aren't in the row.
         $removedFrom = [];
         foreach ($rows as $row) {
-            $groupId = isset($row->not_external_id) ? (int) $row->not_external_id : 0;
+            $groupId = $places->group(isset($row->not_external_id) ? (int) $row->not_external_id : 0);
             if ($groupId > 0 && ($row->not_type ?? '') === NotificationType::DELEGATOR_GROUP_REMOVED) {
                 $removedFrom[$groupId] = true;
             }
@@ -246,7 +252,7 @@ final class NotificationViewService
 
         $items = [];
         foreach ($rows as $row) {
-            $shape = self::shapeRow($row, $actorsById, $removalNotices, $goneActIds);
+            $shape = self::shapeRow($row, $actorsById, $removalNotices, $goneActIds, $places);
             if ($shape !== null) {
                 $items[] = $shape;
             }
@@ -280,7 +286,7 @@ final class NotificationViewService
      * @param array<int, true> $goneActIds act ids whose post is known to be gone (F-245)
      * @return array<string, mixed>|null
      */
-    private static function shapeRow(object $row, array $actorsById = [], array $removalNotices = [], array $goneActIds = []): ?array
+    private static function shapeRow(object $row, array $actorsById = [], array $removalNotices = [], array $goneActIds = [], ?NotificationPlaces $places = null): ?array
     {
         $type = isset($row->not_type) && is_string($row->not_type) ? $row->not_type : '';
         if (!NotificationType::isValid($type)) {
@@ -307,10 +313,14 @@ final class NotificationViewService
         $actor   = $asPage
             ? self::resolveActor(0, '', $recipientId)
             : ($actorsById[$fromUserId] ?? self::resolveActor($fromUserId, '', $recipientId));
-        $link    = self::resolveLink($type, $externalId, $actId, $actor['handle'], $recipientId);
+        $places ??= NotificationPlaces::none();
+        $link    = self::resolveLink($type, $externalId, $actId, $actor['handle'], $places);
         $message = $asPage
-            ? self::pageVoiceReplyMessage($externalId)
+            ? self::pageVoiceReplyMessage($places->page($externalId))
             : self::withCurrentActorHandle($message, $actor['handle']);
+        if ($type === NotificationType::VALIDATOR_TEAM_INVITED) {
+            $message = self::withCurrentInviterName($message, $actor['display_name']);
+        }
 
         if ($type === NotificationType::DELEGATOR_GROUP_REMOVED && isset($removalNotices[$externalId])) {
             $message = $removalNotices[$externalId]['message'];
@@ -398,6 +408,26 @@ final class NotificationViewService
             : $rendered;
     }
 
+    /**
+     * Name the inviter of a team invitation as this reader may see them today:
+     * the stored text holds the name from then. "BCC staff" stays, and so
+     * does a text this doesn't recognise. An inviter without an account is
+     * "A member", as when the bell is written.
+     */
+    private static function withCurrentInviterName(string $message, string $displayName): string
+    {
+        $at = strrpos($message, self::TEAM_INVITE_WORDS);
+        if ($at === false || substr($message, 0, $at) === 'BCC staff') {
+            return $message;
+        }
+        $name = mb_substr(PlainTextFields::decode($displayName), 0, 80, 'UTF-8');
+
+        return mb_substr(($name !== '' ? $name : 'A member') . substr($message, $at), 0, self::MESSAGE_MAX_LENGTH, 'UTF-8');
+    }
+
+    /** What follows the inviter's name in the stored text (NotificationDispatcher::onValidatorTeamInvited()). */
+    private const TEAM_INVITE_WORDS = ' invited you to join the team of ';
+
     /** The current public @handle the bell shows for $userId ('' when the account no longer resolves). */
     public static function actorHandle(int $userId): string
     {
@@ -442,21 +472,28 @@ final class NotificationViewService
         ];
     }
 
-    /** @param int $readerId Who reads the bell; 0 is nobody, who sees only what is open to everyone. */
-    private static function resolveLink(string $type, int $externalId, int $actId, string $actorHandle, int $readerId = 0): string
+    /**
+     * A page or community is linked only through $places, so only when this
+     * reader can open it.
+     */
+    private static function resolveLink(string $type, int $externalId, int $actId, string $actorHandle, ?NotificationPlaces $places = null): string
     {
+        $places ??= NotificationPlaces::none();
+
         return match ($type) {
             // F-245: reaction, mention and comment rows open the post's own
             // permalink (/post/<act_id>, served by GET /feed/{id}). They used
             // to link `/?focus=<act_id>`, which no frontend route reads, so
             // every one of them dead-ended on the Floor.
             NotificationType::REACTION    => $actId > 0 ? '/post/' . $actId : '/',
-            NotificationType::REVIEW      => self::reviewLink($externalId),
+            NotificationType::REVIEW      => MemberSelfPageService::isSelfPage($externalId)
+                ? self::reviewLink($externalId)
+                : self::resolvePageLink($places->page($externalId)),
             // F-345: a member self-page has no wp_post; the replier IS that
             // member, so the bell opens their profile.
             NotificationType::REVIEW_REPLY => \BCC\Trust\Core\Services\MemberSelfPageService::isSelfPage($externalId) && $actorHandle !== ''
                 ? '/u/' . $actorHandle
-                : self::resolvePageLink($externalId),
+                : self::resolvePageLink($places->page($externalId)),
             NotificationType::CARD_WATCHED => $actorHandle !== '' ? '/u/' . $actorHandle : '/',
             // Rank standing changes + §15 findings all deep-link to the
             // member's own progression surface (/me/progression — the
@@ -489,11 +526,12 @@ final class NotificationViewService
             // detail page (where they'll see the new post in the feed
             // section). Falls back to /halls (the directory) if the
             // group is no longer resolvable.
-            NotificationType::HALL_POST   => self::resolveHallLink($externalId),
+            NotificationType::HALL_POST   => self::resolveHallLink($places->hall($externalId)),
             // COMMENT_RECEIVED: bell row's act_id is the parent post's
             // activity row; mirrors REACTION + MENTION shape. The FE
-            // has no comment-anchor consumer in V1.
-            NotificationType::COMMENT_RECEIVED => $actId > 0 ? '/post/' . $actId : '/',
+            // has no comment-anchor consumer in V1. Without an act_id it is a
+            // comment under an announcement (external_id), on its own page.
+            NotificationType::COMMENT_RECEIVED => $actId > 0 ? '/post/' . $actId : self::resolveAnnouncementLink($externalId, $places->announcementPage($externalId)),
             // V2 Trust Attestation Layer — all four events link to the
             // attestor's profile (the source of the change). Revoke
             // uses the same shape since the (former) attestor is the
@@ -514,17 +552,16 @@ final class NotificationViewService
             // invitations" block, where it is decided (the frontend's
             // `id="requests"` anchor; without it, the tab's top, which is
             // that block).
-            NotificationType::GROUP_JOIN_REQUESTED => self::resolveCommunityLink($externalId, '/members#requests'),
+            NotificationType::GROUP_JOIN_REQUESTED => self::resolveCommunityLink($places->group($externalId), '/members#requests'),
             NotificationType::GROUP_JOIN_APPROVED,
             NotificationType::GROUP_INVITED,
-            NotificationType::COMMUNITY_OWNER_APPOINTED => self::resolveCommunityLink($externalId),
-            // The group's page, or the list when this reader can't open it.
-            NotificationType::HOLDER_COMMUNITY_LIVE => self::resolveCommunityLink(self::mayOpenCommunity($externalId, $readerId) ? $externalId : 0),
+            NotificationType::COMMUNITY_OWNER_APPOINTED,
+            NotificationType::HOLDER_COMMUNITY_LIVE => self::resolveCommunityLink($places->group($externalId)),
             // The page the contract names for this event. The row's number can
             // be a member or a page and doesn't say which.
             NotificationType::DIVERGENCE_STATE_WARNING => '/me/reliability',
             // The page the badge was on: claiming again starts there.
-            NotificationType::CLAIM_BADGE_REMOVED => self::resolveClaimLink($externalId, $readerId),
+            NotificationType::CLAIM_BADGE_REMOVED => self::resolvePageLink($places->claimedPage($externalId)),
             // F-307: a taken-down notice 404s for everyone but its owner's
             // manage view, so neither notice deep-links to it.
             NotificationType::ANNOUNCEMENT_HIDDEN   => '/',
@@ -536,7 +573,7 @@ final class NotificationViewService
             NotificationType::VALIDATOR_OWNER_LINK_CANCELLED => '/admin/validators/' . $externalId,
             NotificationType::VALIDATOR_OWNERSHIP_GRANTED,
             NotificationType::VALIDATOR_OWNERSHIP_REMOVED,
-            NotificationType::VALIDATOR_TEAM_ENDED => self::resolvePageLink($externalId),
+            NotificationType::VALIDATOR_TEAM_ENDED => self::resolvePageLink($places->page($externalId)),
             // An invitation to a validator team is answered from the member's
             // own validator pages; external_id is the page but the list, not
             // the page, is where the invitation shows.
@@ -548,41 +585,41 @@ final class NotificationViewService
     }
 
     /**
-     * Resolve the deep-link for a HALL_POST bell row. `external_id` is
-     * the Hall's group_id; we look up the slug via the shared
-     * PeepSoGroupRepository (which automatically filters by the hall-kind
-     * meta — null means "not a Hall anymore" or "deleted").
-     * Falls back to the Halls list on any resolution failure so the
-     * bell row never produces a 404 URL.
-     */
-    /**
-     * A plain (user/system) community's page, plus `$suffix` (a sub-route
-     * and/or anchor, e.g. '/members#requests'), or the bare directory when
-     * the group no longer resolves. The suffix never rides on the fallback:
-     * '/communities/members' is not a route.
+     * A community's page, plus `$suffix` (a sub-route and/or anchor, e.g.
+     * '/members#requests'), or the bare directory without one (0). The suffix
+     * never rides on the fallback: '/communities/members' is not a route.
      */
     private static function resolveCommunityLink(int $groupId, string $suffix = ''): string
     {
-        $group = $groupId > 0 ? (PeepSoGroupRepository::findManyByIds([$groupId])[$groupId] ?? null) : null;
-        $slug  = $group !== null && isset($group->post_name) ? (string) $group->post_name : '';
-        return $slug !== ''
-            ? \BCC\Trust\Core\Support\CardUrlMap::groupUrl('user', $slug) . $suffix
-            : '/communities';
+        $slug = self::groupSlug($groupId);
+
+        return $slug !== '' ? CardUrlMap::groupUrl(GroupType::User->value, $slug) . $suffix : '/communities';
     }
 
+    /** An announcement's own page, or the front page when its reader can't open it ($openPageId 0). */
+    private static function resolveAnnouncementLink(int $announcementId, int $openPageId): string
+    {
+        $page = $openPageId > 0 ? get_post($openPageId) : null;
+
+        return $page instanceof \WP_Post && $page->post_name !== ''
+            ? AnnouncementViewService::permalinkFor($page->post_name, $announcementId)
+            : '/';
+    }
+
+    /** A Hall's page, or the Halls list without one (0). */
     private static function resolveHallLink(int $groupId): string
     {
-        if ($groupId <= 0) {
-            return \BCC\Trust\Core\Support\CardUrlMap::HALLS_LIST_URL;
-        }
-        $group = PeepSoGroupRepository::findHallById($groupId);
-        if ($group === null) {
-            return \BCC\Trust\Core\Support\CardUrlMap::HALLS_LIST_URL;
-        }
-        $slug = isset($group->post_name) ? (string) $group->post_name : '';
-        return $slug !== ''
-            ? \BCC\Trust\Core\Support\CardUrlMap::groupUrl(\BCC\Trust\Core\ValueObjects\GroupType::Hall->value, $slug)
-            : \BCC\Trust\Core\Support\CardUrlMap::HALLS_LIST_URL;
+        $slug = self::groupSlug($groupId);
+
+        return $slug !== '' ? CardUrlMap::groupUrl(GroupType::Hall->value, $slug) : CardUrlMap::HALLS_LIST_URL;
+    }
+
+    /** From the post NotificationPlaces has already read. */
+    private static function groupSlug(int $groupId): string
+    {
+        $group = $groupId > 0 ? get_post($groupId) : null;
+
+        return $group instanceof \WP_Post ? (string) $group->post_name : '';
     }
 
     /**
@@ -603,48 +640,6 @@ final class NotificationViewService
         $handle = self::actorHandle($userId);
 
         return $handle !== '' ? CardUrlMap::frontendUrl('member', $handle) . '/reviews' : '/';
-    }
-
-    /**
-     * The page of the validator or collection a claim was for. The claim is
-     * read whatever its status: this bell is about one that ended. A page
-     * that is no longer published, or that this reader may not see, gets no
-     * link.
-     */
-    private static function resolveClaimLink(int $claimId, int $readerId): string
-    {
-        try {
-            $claim = ClaimRepository::claimEntityStrict($claimId);
-            $pages = $claim !== null ? ClaimRepository::boundPagesFor($claim['entity_type'], $claim['entity_id']) : [];
-        } catch (RepositoryReadFailure) {
-            // The repository logged it. A bell keeps its text without a link.
-            return '/';
-        }
-
-        foreach (PageAccess::visibleAmong($pages, $readerId) as $pageId) {
-            if (get_post_status($pageId) === 'publish') {
-                return self::resolvePageLink($pageId);
-            }
-        }
-
-        return '/';
-    }
-
-    /**
-     * Would the group's page open for this reader? The rule of
-     * GroupsService::getGroup(): a group that is gone or not published opens
-     * for nobody, a secret one (or one whose privacy can't be read) for its
-     * members and for somebody invited to it.
-     */
-    private static function mayOpenCommunity(int $groupId, int $readerId): bool
-    {
-        $plugin = Plugin::instance();
-        if ($plugin->groupsService()->resolveGroupAccess($readerId, $groupId) !== null) {
-            return true;
-        }
-
-        return $plugin->groupContextResolver()->forGroup($groupId) !== null
-            && PeepSoGroupRepository::getMembershipStatus($readerId, $groupId) === PeepSoGroupRepository::PENDING_INVITE;
     }
 
     private static function resolvePageLink(int $pageId): string

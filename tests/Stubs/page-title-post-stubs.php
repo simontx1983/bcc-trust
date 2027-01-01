@@ -36,6 +36,20 @@ namespace {
         }
     }
 
+    if (!function_exists('get_post_status')) {
+        function get_post_status(int $postId): string|false
+        {
+            return isset($GLOBALS['__bcc_page_titles'][$postId]) ? 'publish' : false;
+        }
+    }
+
+    if (!function_exists('_prime_post_caches')) {
+        /** @param list<int> $ids */
+        function _prime_post_caches(array $ids, bool $terms = true, bool $meta = true): void
+        {
+        }
+    }
+
     if (!function_exists('get_post_meta')) {
         /** @return mixed */
         function get_post_meta(int $postId, string $key = '', bool $single = false)

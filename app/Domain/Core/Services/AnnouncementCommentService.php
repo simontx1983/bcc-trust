@@ -59,9 +59,8 @@ final class AnnouncementCommentService
     public const ERR_RATE_LIMITED = 'bcc_rate_limited';
 
     /**
-     * Per-commenter burst seatbelt (F-133). Announcement comments notify the
-     * page's audience, so an unthrottled writer was a spam and notification
-     * fan-out vector. The SAME budget as direct messages
+     * Per-commenter burst seatbelt (F-133), against spam in the thread. A
+     * comment rings one bell at most, the operator's. The SAME budget as direct messages
      * (MessagesService::RATE_LIMIT_*): 30 per 5 minutes, via bcc-core Throttle.
      */
     public const RATE_LIMIT_PER_WINDOW     = 30;
@@ -222,7 +221,7 @@ final class AnnouncementCommentService
                 return self::fail(self::ERR_UNAVAILABLE, Caps::STANDING_UNREADABLE_HINT, 503, $reason);
             }
 
-            return self::fail(self::ERR_FORBIDDEN, 'Not permitted.', 403, $reason);
+            return self::fail(self::ERR_FORBIDDEN, $decision['unlock_hint'] ?? 'Not permitted.', 403, $reason);
         }
 
         $clean = Policy::normalizeBody($body);
@@ -256,6 +255,10 @@ final class AnnouncementCommentService
         if ($stored === null) {
             return self::fail(self::ERR_UNAVAILABLE, 'The comment could not be confirmed.', 503);
         }
+
+        // Its own event, not `bcc_comment_created`: that one speaks of a feed
+        // post, and an announcement's comments are no rank evidence.
+        do_action('bcc_announcement_comment_created', $viewerId, $announcementId, (int) $row->page_id, $commentId);
 
         return [
             'ok'   => true,

@@ -504,6 +504,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Services\\NewEntityReputationVelocityCap' => __DIR__ . '/../..' . '/app/Domain/Core/Services/NewEntityReputationVelocityCap.php',
         'BCC\\Trust\\Core\\Services\\NoMoreMessagesService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/NoMoreMessagesService.php',
         'BCC\\Trust\\Core\\Services\\NotificationDispatcher' => __DIR__ . '/../..' . '/app/Domain/Core/Services/NotificationDispatcher.php',
+        'BCC\\Trust\\Core\\Services\\NotificationPlaces' => __DIR__ . '/../..' . '/app/Domain/Core/Services/NotificationPlaces.php',
         'BCC\\Trust\\Core\\Services\\NotificationViewService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/NotificationViewService.php',
         'BCC\\Trust\\Core\\Services\\OAuthIdentity' => __DIR__ . '/../..' . '/app/Domain/Core/Services/OAuthIdentity.php',
         'BCC\\Trust\\Core\\Services\\OAuthLinkCallback' => __DIR__ . '/../..' . '/app/Domain/Core/Services/OAuthLinkCallback.php',
