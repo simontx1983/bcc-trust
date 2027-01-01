@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Core\Repositories\AuditLogRepository;
+use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\ClaimHoldRepository;
-use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Support\ClaimKey;
 
@@ -89,27 +90,23 @@ final class ClaimHolds
     }
 
     /**
-     * Record that a member with the held key connected was refused, for staff.
-     * No address is written. Never throws: the refusal stands either way.
+     * Record that a member with the held key connected was refused, for staff:
+     * in the security log, whose rows have an end date, not in the page's own
+     * history, which keeps every row. No wallet address and no IP address is
+     * written. Never throws: the refusal stands either way.
      *
      * @param ClaimHold $hold
      */
     public static function noteTry(array $hold, int $userId, int $pageId, int $validatorId): void
     {
         try {
-            $today = Log::claimHoldTries($pageId, gmdate('Y-m-d H:i:s', time() - 86400), self::TRIES_PER_DAY);
+            $today = (new AuditLogRepository())->claimHoldTries($pageId, gmdate('Y-m-d H:i:s', time() - 86400), self::TRIES_PER_DAY);
             if (count($today) >= self::TRIES_PER_DAY || in_array(['user_id' => $userId, 'hold_id' => $hold['id']], $today, true)) {
                 return;
             }
-            $written = RelationshipLogWriter::appendStandalone([
-                'action'          => Log::CLAIM_HOLD_TRY,
-                'page_id'         => $pageId,
-                'subject_user_id' => $userId,
-                'actor_kind'      => 'member',
-                'actor_user_id'   => $userId,
-                'payload'         => ['hold_id' => $hold['id'], 'validator_id' => $validatorId],
-            ]);
-            if ($written) {
+            $meta    = ['hold_id' => $hold['id'], 'validator_id' => $validatorId];
+            $written = AuditLogger::logChecked('claim_hold_try', $pageId, $meta, 'page', $userId, false);
+            if ($written !== null) {
                 ClaimHoldRepository::noteTry($hold['id'], $userId, gmdate('Y-m-d H:i:s'));
             }
         } catch (\Throwable $e) {

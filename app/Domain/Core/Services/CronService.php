@@ -90,6 +90,10 @@ class CronService
         // abandoned flow must not leave an encrypted token in user meta).
         (new OAuthLinkState())->purgeExpired();
 
+        // Three more end dates, each off until it is switched on by itself.
+        // It catches and logs its own failures.
+        RetentionLimits::create()->runDaily();
+
         // Fraud scores come down day by day once the reason is gone. Last,
         // because it is the longest step: the ones above don't wait for it.
         (new FraudScoreDecay(Plugin::instance()->userInfoRepository()))->runDaily();

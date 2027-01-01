@@ -94,7 +94,7 @@ class UserStatusController {
                 ? $clientSignals['screen']
                 : null;
 
-            $fingerprintId = $fingerprinter->storeFingerprint(
+            $fingerprinter->storeFingerprint(
                 $userId,
                 $hash,
                 $automationData,
@@ -126,22 +126,7 @@ class UserStatusController {
                 $alert = true;
             }
 
-            // Persist the raw client payload only when the fingerprint was
-            // actually stored — storeFingerprint returns false when consent
-            // is absent, so this keeps the raw-data store behind the same
-            // consent gate rather than hoarding client data regardless.
-            if ($fingerprintId !== false && !empty($data['data'])) {
-                // Size guard: reject payloads > 10KB to prevent user_meta bloat.
-                // An attacker sending multi-MB fingerprint data could exhaust storage.
-                $encodedSize = strlen(wp_json_encode($data['data']) ?: '');
-                if ($encodedSize <= 10240) {
-                    update_user_meta($userId, 'bcc_last_fingerprint_data', [
-                        'data'       => $data['data'],
-                        'time'       => time(),
-                        'automation' => $automationData
-                    ]);
-                }
-            }
+            // The raw details the browser sent are judged above and not stored.
 
             // Security: never expose internal fraud detection signals to the client.
             // Attackers can use feedback (automation_detected, account_count, etc.)

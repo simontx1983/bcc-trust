@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Core\Crypto\Bech32;
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\REST\PagesEndpoint;
 use BCC\Trust\Core\Services\AdminClaimHoldReadService as Reads;
 use BCC\Trust\Core\Services\AdminValidatorReadService;
@@ -144,6 +145,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         $wpdb->query("DELETE FROM `{$wpdb->posts}` WHERE ID BETWEEN 976101 AND 976110");
         $wpdb->query("DELETE FROM `{$wpdb->postmeta}` WHERE post_id BETWEEN 976101 AND 976110");
         $wpdb->query('DELETE FROM `' . Log::table() . '`');
+        $wpdb->query('DELETE FROM `' . TableRegistry::activity() . "` WHERE action = 'claim_hold_try'");
         delete_option(RelationshipLogAnchor::OPTION);
         delete_option(PageOwnershipAligner::PENDING);
     }
@@ -258,6 +260,19 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         return $rows;
     }
 
+    /** @return list<array{page: int, user: int, ip: string|null, payload: array<string, mixed>}> the refused claims in the security log */
+    private static function tries(): array
+    {
+        global $wpdb;
+
+        return array_map(static fn (object $row): array => [
+            'page'    => (int) $row->target_id,
+            'user'    => (int) $row->user_id,
+            'ip'      => $row->ip_address,
+            'payload' => (array) json_decode((string) $row->meta, true),
+        ], $wpdb->get_results('SELECT target_id, user_id, ip_address, meta FROM `' . TableRegistry::activity() . "` WHERE action = 'claim_hold_try' ORDER BY id"));
+    }
+
     // ── what a hold stops ───────────────────────────────────────────────
 
     /** The point of a hold per key: set on one page, it stops the claim on every page the key could prove, later ones too. */
@@ -289,9 +304,10 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
 
         $sentence = ValidatorClaimSupport::onHold()['hint'];
         self::assertSame(['bcc_forbidden', $sentence, 'not_claimable', 'operator_unprovable'], [$error['code'], $error['message'], $error['data']['reason'], $error['data']['unclaimable_reason_code']]);
-        $tries = self::log(Log::CLAIM_HOLD_TRY);
-        self::assertSame([['action' => 'claim_hold_try', 'page' => self::HUB, 'subject' => self::MEMBER, 'actor' => self::MEMBER, 'payload' => ['hold_id' => $holdId, 'validator_id' => $this->validators[self::HUB]]]], $tries, 'once a day per member, page and hold');
-        self::assertStringNotContainsString($address, (string) json_encode(Log::rowsAfter(0, 50)));
+        $tries = self::tries();
+        self::assertSame([['page' => self::HUB, 'user' => self::MEMBER, 'ip' => null, 'payload' => ['hold_id' => $holdId, 'validator_id' => $this->validators[self::HUB]]]], $tries, 'once a day per member, page and hold, without an IP address');
+        self::assertStringNotContainsString($address, (string) json_encode($tries));
+        self::assertSame([], self::log(Log::CLAIM_HOLD_TRY), 'the page history keeps every row, so it gets none');
         self::assertSame(self::MEMBER, Holds::readActive()[0]['last_try_by']);
     }
 
@@ -302,7 +318,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         $this->hold(self::HUB);
 
         self::assertSame(403, $this->claim(self::HUB, self::OTHER)->get_status());
-        self::assertSame([], self::log(Log::CLAIM_HOLD_TRY));
+        self::assertSame([], self::tries());
     }
 
     /** The claim's own locked run asks again: a hold set after the first look still stops it. */
@@ -315,7 +331,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
 
         self::assertSame([false, 'not_claimable', 'operator_unprovable'], [$result['success'], $result['error'], $result['reason_code']]);
         self::assertNull($this->owner(self::HUB));
-        self::assertCount(1, self::log(Log::CLAIM_HOLD_TRY));
+        self::assertCount(1, self::tries());
     }
 
     /** It reads the holds now, not the list a card read earlier in the same request. */
@@ -348,7 +364,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
             ClaimHolds::noteTry($hold, 976200 + $i, self::HUB, $this->validators[self::HUB]);
         }
 
-        self::assertCount(10, self::log(Log::CLAIM_HOLD_TRY));
+        self::assertCount(10, self::tries());
     }
 
     /** An owner staff linked by hand stays the owner while the key is on hold. */
@@ -719,7 +735,7 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         $try();
         $try();
 
-        self::assertSame([$second, $third], array_map(static fn (array $row): int => $row['payload']['hold_id'], self::log(Log::CLAIM_HOLD_TRY)), 'once for each hold');
+        self::assertSame([$second, $third], array_map(static fn (array $row): int => $row['payload']['hold_id'], self::tries()), 'once for each hold');
         self::assertSame([$third, self::MEMBER], [Holds::readActive()[0]['id'], Holds::readActive()[0]['last_try_by']]);
     }
 
