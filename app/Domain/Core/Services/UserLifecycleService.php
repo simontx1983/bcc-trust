@@ -30,7 +30,7 @@ class UserLifecycleService
 {
     /** Watch details per statement when an account is deleted. */
     private const WATCH_DETAILS_BATCH = 1000;
-    /** How long {@see onUserDeletedWatchDetails()} and {@see onUserDeletedPageWatches()} may each work while somebody waits for the answer. */
+    /** How long {@see onUserDeletedWatchDetails()} and {@see removePageWatchesOf()} may each work while somebody waits for the answer. */
     private const WATCH_DETAILS_SECONDS = 3.0;
 
     private UserSyncService $syncService;
