@@ -136,9 +136,10 @@ final class StoppedNetworkDelegatorsIntegrationTest extends TestCase
     private function chain(string $slug): object
     {
         global $wpdb;
-        $row = $wpdb->get_row($wpdb->prepare("SELECT id, rest_url FROM `{$wpdb->prefix}bcc_chains` WHERE slug = %s", $slug));
+        $row = $wpdb->get_row($wpdb->prepare("SELECT id, rest_url, bech32_prefix FROM `{$wpdb->prefix}bcc_chains` WHERE slug = %s", $slug));
         self::assertIsObject($row, $slug . ' is seeded');
         self::assertNotSame('', (string) $row->rest_url, $slug . ' has an address');
+        self::assertNotSame('', (string) $row->bech32_prefix, $slug . ' has an address form');
 
         return $row;
     }
@@ -154,7 +155,8 @@ final class StoppedNetworkDelegatorsIntegrationTest extends TestCase
         ]);
         $id = (int) $wpdb->insert_id;
         self::assertGreaterThan(0, $id);
-        ValidatorGroupRepository::writeGateConfig($id, (int) $this->chain($slug)->id, 1, $slug . 'valoper1fixture', '1');
+        $chain = $this->chain($slug);
+        ValidatorGroupRepository::writeGateConfig($id, (int) $chain->id, 1, $chain->bech32_prefix . 'valoper1fixture', '1');
 
         return $id;
     }
@@ -171,11 +173,12 @@ final class StoppedNetworkDelegatorsIntegrationTest extends TestCase
     private function wallet(int $userId, string $slug): void
     {
         global $wpdb;
+        $chain = $this->chain($slug);
         self::assertNotFalse($wpdb->insert($wpdb->prefix . 'bcc_wallet_links', [
             'user_id'        => $userId,
             'post_id'        => 0,
-            'wallet_address' => $slug . '1wallet' . $userId,
-            'chain_id'       => (int) $this->chain($slug)->id,
+            'wallet_address' => $chain->bech32_prefix . '1wallet' . $userId,
+            'chain_id'       => (int) $chain->id,
             'wallet_type'    => 'user',
             'verified_at'    => gmdate('Y-m-d H:i:s'),
         ]), $wpdb->last_error);
