@@ -107,16 +107,17 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         ])['id'];
     }
 
-    private function desk(): RemovalRequestDesk
+    private function desk(?string $uploads = 'uploads'): RemovalRequestDesk
     {
         $files = new BlockedFileRepository();
         $web   = $this->base . '/web';
+        $areas = ['users' => $web . '/users', 'groups' => $web . '/groups', 'uploads' => $uploads === null ? null : $web . '/' . $uploads];
 
         return new RemovalRequestDesk(
             new RemovalRequestRepository(),
             new RemovalRequestLogRepository(),
             $files,
-            new PictureBlockService($files, ClosedFolder::at($this->base . '/closed', $web), ['users' => $web . '/users', 'groups' => $web . '/groups', 'uploads' => $web . '/uploads'])
+            new PictureBlockService($files, ClosedFolder::at($this->base . '/closed', $web), $areas)
         );
     }
 
@@ -361,6 +362,21 @@ final class RemovalRequestDeskIntegrationTest extends TestCase
         self::assertSame(PictureBlockService::RESTORED, $undone['result']['status']);
         self::assertSame([null, 'Person 3'], [$undone['request']['closed_at'], $undone['request']['taken_by']]);
         self::assertContains('3 opened_again', self::steps());
+    }
+
+    public function testItIsOpenAgainBeforeAnythingMoves(): void
+    {
+        $id    = self::request();
+        $block = $this->desk()->act($id, self::FIRST, 'block', [])['request']['blocks'][0]['block'];
+        $this->desk()->act($id, self::FIRST, 'close', ['outcome' => 'removed']);
+
+        try {
+            // A folder that is no text stops the server in the middle.
+            $this->desk(null)->act($id, self::SECOND, 'undo', ['block' => $block]);
+            self::fail('precondition: it stops');
+        } catch (\TypeError) {
+            self::assertNull(self::column('closed_at'));
+        }
     }
 
     public function testBringingBackLeavesAnOpenQuestionToTheOtherPerson(): void

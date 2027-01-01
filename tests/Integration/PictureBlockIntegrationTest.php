@@ -590,11 +590,11 @@ final class PictureBlockIntegrationTest extends TestCase
 
     // ── the server by itself ─────────────────────────────────────────
 
-    private function request(string $place, bool $passed = true, int $status = 200): void
+    private function request(string $place, bool $passed = true, int $status = 200, string $contact = ''): void
     {
         $GLOBALS['__rr']['reply'] = ['code' => $status, 'body' => json_encode(['success' => $passed, 'action' => 'removal-request', 'hostname' => 'app.bcc.test', 'error-codes' => []])];
         $requests = new RemovalRequestRepository();
-        $answer   = (new RemovalRequestService($requests, new RemovalRequestMailer($requests), $this->blocker()))->submit(['kind' => 'intimate_picture', 'place' => $place, 'captcha_token' => 'token']);
+        $answer   = (new RemovalRequestService($requests, new RemovalRequestMailer($requests), $this->blocker()))->submit(['kind' => 'intimate_picture', 'place' => $place, 'contact' => $contact, 'captcha_token' => 'token']);
         self::assertSame(['number'], array_keys($answer), 'the answer never says what happened to the picture');
     }
 
@@ -650,6 +650,28 @@ final class PictureBlockIntegrationTest extends TestCase
         self::assertArrayHasKey("users/8/photos/{$last}.jpg", $this->web());
 
         self::assertSame(PictureBlockService::BLOCKED, $this->blocker()->block(self::ROOT . "peepso/users/8/photos/{$last}.jpg", 0, self::STAFF)['status']);
+    }
+
+    public function testTheServerAsksForItsCeilingBeforeItReadsAFile(): void
+    {
+        $file = $this->base . '/web/users/7/photos/' . self::ANOTHER . '.jpg';
+        $GLOBALS['__rr']['before']['picture_block:server'] = static fn () => unlink($file);
+
+        // The file goes at that moment: whoever reads it afterwards fails.
+        self::assertSame(PictureBlockService::FAILED, $this->blocker()->block(self::address(self::ANOTHER), 0, 0)['status']);
+    }
+
+    public function testTheMailIsQueuedBeforeThePictureGoes(): void
+    {
+        $seen = null;
+        $GLOBALS['__rr']['before'][RemovalRequestMailer::HOOK] = function () use (&$seen): void {
+            $seen = count($this->web());
+        };
+
+        $this->request(self::address(), contact: 'person@example.test');
+
+        self::assertSame(5, $seen, 'every picture was still there');
+        self::assertCount(1, $this->web());
     }
 
     public function testNoErrorOfTheBlockReachesTheSender(): void

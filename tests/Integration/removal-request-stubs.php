@@ -14,6 +14,7 @@ namespace BCC\Core\Security {
     {
         public static function allow(string $action, int $limit = 10, int $window = 60, ?string $key = null, bool $countDenied = true): bool
         {
+            ($GLOBALS['__rr']['before'][(string) $key] ?? static fn () => null)();
             $used = $GLOBALS['__rr']['used'][(string) $key] ?? 0;
             if ($used >= $limit) {
                 return false;
@@ -86,6 +87,7 @@ namespace {
 
     function as_enqueue_async_action(string $hook, array $args = [], string $group = ''): int
     {
+        ($GLOBALS['__rr']['before'][$hook] ?? static fn () => null)();
         $GLOBALS['__rr']['jobs'][] = [$hook, $args];
 
         return 1;
