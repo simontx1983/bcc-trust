@@ -100,7 +100,12 @@ final class IndexRunDeadChainTest extends TestCase
         self::fiveChains($type);
         self::runJob();
 
-        self::assertSame(array_fill(0, 5, self::LISTED), \IndexRunRecorder::callsOf('validators.bulkUpsert'));
+        // Solana's own rule decides what is stored; the stand-in for it holds one entry back.
+        $expected             = array_fill(1, 5, self::LISTED);
+        $expected[self::DEAD] = self::LISTED - ($type === 'solana' ? 1 : 0);
+        $stored               = array_combine(self::chainsOf('validators.markIndexed'), \IndexRunRecorder::callsOf('validators.bulkUpsert'));
+        ksort($stored);
+        self::assertSame($expected, $stored);
         self::assertSame([1, 2, 3, 4, 5], self::sorted(self::chainsOf('validators.markIndexed')));
         self::assertSame([1, 2, 3, 4, 5], self::sorted(self::chainsOf('validators.retireUnlisted')));
         self::assertCount(1, \IndexRunRecorder::callsOf('markDeadValidators'));

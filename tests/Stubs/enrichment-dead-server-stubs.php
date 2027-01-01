@@ -60,6 +60,8 @@ namespace {
                         'id' => $id, 'chain_id' => (string) $chain, 'wallet_link_id' => null, 'enrichment_attempts' => '0',
                         'operator_address' => \BCC\Core\Crypto\Bech32::encode('cosmosvaloper', str_pad((string) $id, 20, 'v')),
                         'commission_read_at' => null,
+                        // Read on Solana only, where a row without it is never asked about.
+                        'vote_account' => 'v' . $id,
                     ];
                 }
             }
@@ -165,6 +167,16 @@ namespace {
     function wp_remote_retrieve_body(mixed $r): string { return is_array($r) ? $r['body'] : ''; }
     function wp_remote_retrieve_header(mixed $r, string $h): string { return ''; }
     function wp_cache_incr(string $k, int $by = 1, string $g = ''): bool { return false; }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists(SolanaVoteRepository::class, false)) {
+        final class SolanaVoteRepository
+        {
+            /** @return array<int, true> no row is held */
+            public static function blockedIds(): array { return []; }
+        }
+    }
 }
 
 namespace BCC\Core\Http {

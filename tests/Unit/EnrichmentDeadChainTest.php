@@ -129,6 +129,7 @@ final class EnrichmentDeadChainTest extends TestCase
         \DeadServerRun::$listed[self::DEAD] = self::ROWS;
         foreach (\DeadServerRun::$due[self::DEAD] as $i => $row) {
             $row->operator_address = 'v' . self::DEAD . '-' . ($i + 1);
+            $row->vote_account     = $row->operator_address . 'v';
         }
         \DeadServerRun::$slow[self::DEAD] = 25.0;
         self::runJob();
