@@ -23,6 +23,8 @@ namespace BCC\Trust\Tests\Support;
  */
 final class UserMetaWpdb
 {
+    use WpdbFailedStatement;
+
     public string $prefix   = 'wp_';
     public string $usermeta = 'wp_usermeta';
     public string $last_error = '';

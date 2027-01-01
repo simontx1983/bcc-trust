@@ -427,9 +427,8 @@ if (!function_exists('bcc_trust_pending_migrations')) {
             // columns on the two surviving parent tables are still there.
             //
             // ⚠ A FRESH, VERIFIED BACKUP IS REQUIRED IMMEDIATELY BEFORE THIS
-            // RUNS. See docs/scanner-schema-drop-runbook.md. The recorded
-            // rehearsal proves the restore path; it is not a backup of the
-            // rows this destroys.
+            // RUNS (scripts/scanner-schema-backup.php). How to restore it:
+            // docs/scanner-schema-drop-runbook.md.
             [
                 'id'          => 'drop_scanner_schema_v1',
                 'done_option' => 'bcc_trust_scanner_schema_dropped',

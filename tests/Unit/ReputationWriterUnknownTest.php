@@ -28,7 +28,9 @@ use BCC\Trust\Core\Services\AttestationScoreSynthesis;
 use BCC\Trust\Core\Services\ContributionRecoveryEvaluator;
 use BCC\Trust\Core\Services\ContributionScoreService;
 use BCC\Trust\Core\Services\TierUpgradeListener;
+use BCC\Trust\Core\Services\Vote\VoteWeightCalculator;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Rank\Support\RankScoringConfig;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -53,7 +55,7 @@ final class ReputationWriterUnknownTest extends TestCase
 
     public function testAnUnreadableAttestorTierSetWritesNoBonus(): void
     {
-        \ReputationWriterWorld::$results['attestor_user_id, weight_at_time'] = [self::attestationRow(5)];
+        \ReputationWriterWorld::$results['a.attestor_user_id, a.weight_at_time'] = [self::attestationRow(5)];
         $scores = self::scoreRepo();
 
         // Any Throwable is captured, so a path that went on past the tier read
@@ -72,7 +74,7 @@ final class ReputationWriterUnknownTest extends TestCase
 
     public function testAReadableAttestorTierSetStillSynthesizes(): void
     {
-        \ReputationWriterWorld::$results['attestor_user_id, weight_at_time'] = [self::attestationRow(5)];
+        \ReputationWriterWorld::$results['a.attestor_user_id, a.weight_at_time'] = [self::attestationRow(5)];
 
         $bonus = self::synthesis(self::reputation(tiers: []), self::scoreRepo())
             ->synthesize('user_profile', 7, new \DateTimeImmutable('2026-11-02 00:00:00', new \DateTimeZone('UTC')));
@@ -89,8 +91,8 @@ final class ReputationWriterUnknownTest extends TestCase
     {
         foreach (['error', 'silent'] as $how) {
             \ReputationWriterWorld::reset();
-            \ReputationWriterWorld::$results['attestor_user_id, weight_at_time']  = [self::attestationRow(5)];
-            \ReputationWriterWorld::$failures['attestor_user_id, weight_at_time'] = $how;
+            \ReputationWriterWorld::$results['a.attestor_user_id, a.weight_at_time']  = [self::attestationRow(5)];
+            \ReputationWriterWorld::$failures['a.attestor_user_id, a.weight_at_time'] = $how;
             $scores = self::scoreRepo();
 
             $thrown = null;
@@ -269,6 +271,7 @@ final class ReputationWriterUnknownTest extends TestCase
             'weight_at_time'   => 1.0,
             'created_at'       => '2026-11-01 00:00:00',
             'reaffirmed_at'    => null,
+            'giver_joined_at'  => '2025-01-01 00:00:00',
         ];
     }
 
@@ -302,6 +305,7 @@ final class ReputationWriterUnknownTest extends TestCase
         $o->getProperty('attestationRepo')->setValue($s, (new ReflectionClass(AttestationRepository::class))->newInstanceWithoutConstructor());
         $o->getProperty('reputationRepo')->setValue($s, $rep);
         $o->getProperty('scoreRepo')->setValue($s, $scores);
+        $o->getProperty('weights')->setValue($s, new VoteWeightCalculator(RankScoringConfig::fromDefaultFile()));
 
         return $s;
     }

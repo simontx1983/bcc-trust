@@ -9,8 +9,10 @@ use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Services\PageReadModelSync;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -104,7 +106,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
 
         require_once dirname(__DIR__) . '/Support/WatcherTables.php';
         WatcherTables::ensure();
-        // The shared wp_posts lacks the author, whom a page's watchers follow.
+        // The shared wp_posts lacks the author, whose setting can hide the number.
         if (!in_array('post_author', (array) $wpdb->get_col($wpdb->prepare(
             'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
             $wpdb->posts
@@ -166,7 +168,11 @@ final class PageReadModelSyncIntegrationTest extends TestCase
 
         $GLOBALS['__bcc_test_object_cache'] = [];
         $GLOBALS['__bcc_test_transients']   = [];
-        $GLOBALS['__bcc_rm_test_post_authors'] = [self::PAGE_UNSCORED => self::OWNER_UNSCORED];
+        $GLOBALS['__bcc_rm_test_post_authors'] = [
+            self::PAGE_AGGREGATE     => self::OWNER_AGGREGATE,
+            self::PAGE_CATEGORY_ONLY => self::OWNER_CATEGORY,
+            self::PAGE_UNSCORED      => self::OWNER_UNSCORED,
+        ];
         // The key the number used to come from. Nothing writes it, and nothing reads it any more.
         $GLOBALS['__bcc_rm_test_user_meta']    = [
             self::OWNER_AGGREGATE => ['peepso_followers_count' => '33'],
@@ -179,6 +185,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
     protected function tearDown(): void
     {
         $GLOBALS['wpdb']->clearFaultInjection();
+        $this->removeClaimMarkRows();
 
         parent::tearDown();
     }
@@ -265,11 +272,13 @@ final class PageReadModelSyncIntegrationTest extends TestCase
 
     // ── the number of watchers ─────────────────────────────────────────────
 
-    public function testAPageWithoutAnOwnerCountsItsOwnWatchers(): void
+    public function testAPageCountsItsOwnWatchersWithOrWithoutAnOwner(): void
     {
         $this->repo()->syncPage(self::PAGE_CATEGORY_ONLY);
 
         self::assertSame('2', $this->readModelRow(self::PAGE_CATEGORY_ONLY)['follower_count'] ?? null);
+        $this->repo()->syncPage(self::PAGE_UNSCORED);
+        self::assertSame('1', $this->readModelRow(self::PAGE_UNSCORED)['follower_count'] ?? null);
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -297,7 +306,7 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         $wpdb = $GLOBALS['wpdb'];
         $wpdb->query('UPDATE `' . TableRegistry::pageReadModel() . "` SET trust_score = '1.00'");
         \BCC\Core\Log\Logger::reset();
-        $wpdb->failQueriesMatching = '/peepso_user_followers/';
+        $wpdb->failQueriesMatching = '/COUNT\(\*\) FROM `?wp_bcc_page_follows/';
 
         self::assertSame(3, $this->repo()->syncAll(), 'the pages still sync');
 
@@ -308,19 +317,16 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         self::assertCount(1, $this->logLines('error'), 'one line for the run, not one per page');
     }
 
-    public function testAWatchMovesTheNumberOfEveryPageOfTheOwner(): void
+    public function testFollowingTheOwnerIsNotWatchingTheirPage(): void
     {
         $wpdb = $GLOBALS['wpdb'];
-        $wpdb->query($wpdb->prepare("UPDATE `{$wpdb->posts}` SET post_author = %d WHERE ID = %d", self::OWNER_AGGREGATE, self::PAGE_UNSCORED));
-        $this->repo()->syncAll();
-        $this->watch(self::OWNER_AGGREGATE, 804);
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_user_followers', [
+            'uf_passive_user_id' => self::OWNER_AGGREGATE, 'uf_active_user_id' => 804, 'uf_follow' => 1,
+        ]), $wpdb->last_error);
 
-        PageReadModelSync::onWatchersChanged(self::OWNER_AGGREGATE);
-        self::assertSame([1, 0, 1], array_map($this->dirtyRowCount(...), [self::PAGE_AGGREGATE, self::PAGE_CATEGORY_ONLY, self::PAGE_UNSCORED]));
-        PageReadModelSync::processDirtyPages();
+        $this->repo()->syncPage(self::PAGE_AGGREGATE);
 
-        self::assertSame('4', $this->readModelRow(self::PAGE_AGGREGATE)['follower_count'] ?? null);
-        self::assertSame('4', $this->readModelRow(self::PAGE_UNSCORED)['follower_count'] ?? null);
+        self::assertSame('3', $this->readModelRow(self::PAGE_AGGREGATE)['follower_count'] ?? null);
     }
 
     public function testOnlyTheWatcherSettingMarksTheOwnersPages(): void
@@ -333,12 +339,10 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         self::assertSame(0, $this->dirtyRowCount(self::PAGE_UNSCORED));
     }
 
-    private function watch(int $owner, int $by, int $follow = 1): void
+    private function watch(int $pageId, int $by): void
     {
         $wpdb = $GLOBALS['wpdb'];
-        self::assertNotFalse($wpdb->insert($wpdb->prefix . 'peepso_user_followers', [
-            'uf_passive_user_id' => $owner, 'uf_active_user_id' => $by, 'uf_follow' => $follow,
-        ]), $wpdb->last_error);
+        self::assertNotFalse($wpdb->insert(TableRegistry::pageFollows(), ['user_id' => $by, 'page_id' => $pageId, 'card_kind' => 'validator']), $wpdb->last_error);
     }
 
     // ── 4–5, 9: a failed score read writes nothing ─────────────────────────
@@ -469,6 +473,55 @@ final class PageReadModelSyncIntegrationTest extends TestCase
             $this->logLines('error')[0]['context'] ?? null,
             'a page list that could not be read must be reported as a failure, not as a clean run over zero pages'
         );
+    }
+
+    /** @return array<string, array{string}> the two ways a read fails: with an error, and before it ran */
+    public static function listFailures(): array
+    {
+        return ['the query fails' => ['failQueriesMatching'], 'the query never ran' => ['failSilentlyMatching']];
+    }
+
+    #[DataProvider('listFailures')]
+    public function testAnUnreadablePageListIsToldToTheCallerAndLoggedOnce(string $fault): void
+    {
+        // What a read that never ran leaves behind: another query's rows.
+        $GLOBALS['wpdb']->get_col("SELECT ID FROM `{$GLOBALS['wpdb']->posts}` WHERE ID = " . self::PAGE_AGGREGATE);
+        wp_cache_set('rm_has_data', 1, 'bcc_page_rm', 3600);
+        $GLOBALS['wpdb']->$fault = "/SELECT ID FROM wp_posts\\s+WHERE post_type = 'peepso-page'/";
+
+        self::assertSame(['synced' => 0, 'list_read' => false], $this->repo()->runFullSync());
+
+        self::assertNull($this->readModelRow(self::PAGE_AGGREGATE), 'rows of another query are not a page list');
+        self::assertSame(1, wp_cache_get('rm_has_data', 'bcc_page_rm'), 'an unread list says nothing about the read model');
+        self::assertSame([], $this->logLines('info'));
+        self::assertSame(
+            [['pages_synced' => 0, 'pages_failed' => 0, 'failure_reasons' => ['page_list_read_failed' => 1]]],
+            array_column($this->logLines('error'), 'context'),
+            'one line'
+        );
+    }
+
+    #[DataProvider('listFailures')]
+    public function testAListThatFailsHalfwayKeepsWhatSyncedAndIsNoFullRun(string $fault): void
+    {
+        $GLOBALS['wpdb']->$fault = "/SELECT ID FROM wp_posts\\s+WHERE post_type = 'peepso-page'.*OFFSET 2/s";
+
+        self::assertSame(['synced' => 2, 'list_read' => false], $this->repo()->runFullSync(2));
+
+        self::assertSame('61.25', $this->readModelRow(self::PAGE_AGGREGATE)['trust_score'] ?? null);
+        self::assertNull($this->readModelRow(self::PAGE_UNSCORED), 'the page behind the failed list waits for the next run');
+        self::assertSame(1, wp_cache_get('rm_has_data', 'bcc_page_rm'), 'pages did sync');
+        self::assertCount(1, $this->logLines('error'));
+    }
+
+    public function testAReadableListIsAFullRunAlsoWhenItIsEmpty(): void
+    {
+        self::assertSame(['synced' => 3, 'list_read' => true], $this->repo()->runFullSync(2), 'every batch');
+
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query("DELETE FROM `{$wpdb->posts}` WHERE post_type = 'peepso-page'");
+        self::assertSame(['synced' => 0, 'list_read' => true], $this->repo()->runFullSync());
+        self::assertSame([], $this->logLines('error'), 'an empty site is no failure');
     }
 
     // ── 8: the dirty queue ─────────────────────────────────────────────────
@@ -673,6 +726,239 @@ final class PageReadModelSyncIntegrationTest extends TestCase
 
     // ── fixtures ───────────────────────────────────────────────────────────
 
+    // ── the claim mark ─────────────────────────────────────────────────────
+
+    public function testAClaimedPageTiedByItsValidatorIdCarriesTheMarkUntilTheClaimEnds(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $claim = $this->ownerClaim('validator', $validator);
+
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $GLOBALS['wpdb']->update(ClaimRepository::table(), ['status' => 'revoked'], ['id' => $claim]);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** Control: pages tied by a wallet link, for both kinds of claim. */
+    public function testAPageTiedByAWalletLinkCarriesTheMark(): void
+    {
+        $this->ownerClaim('validator', $this->validator($this->walletLink(self::PAGE_AGGREGATE)));
+        $this->ownerClaim('collection', $this->collection($this->walletLink(self::PAGE_CATEGORY_ONLY)), 'creator', self::OWNER_CATEGORY);
+
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+        self::assertSame('1', $this->markAfterSync(self::PAGE_CATEGORY_ONLY));
+        self::assertSame('0', $this->markAfterSync(self::PAGE_UNSCORED));
+    }
+
+    /** Only a standing owner claim marks a page. */
+    public function testNoOtherClaimMarksAPage(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator, 'operator', 601, 'pending');
+        $this->ownerClaim('validator', $validator, 'holder', 602);
+        $this->ownerClaim('page', self::PAGE_AGGREGATE, 'administrator', 603, 'active');
+
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** Two members hold it: contested, so no mark, whoever the page belongs to. Looking is not reporting. */
+    public function testAContestedPageCarriesNoMark(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $rival = $this->ownerClaim('validator', $validator, 'operator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+        self::assertSame([], $this->logLines('warning'));
+        self::assertSame([], $this->logLines('error'));
+
+        $GLOBALS['wpdb']->update(ClaimRepository::table(), ['status' => 'revoked'], ['id' => $rival]);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** The owner of a second validator on the same page is a rival too. */
+    public function testAPageWithTwoValidatorsAndTwoOwnersCarriesNoMark(): void
+    {
+        foreach ([self::OWNER_AGGREGATE, 602] as $user) {
+            $validator = $this->validator();
+            $this->tie(self::PAGE_AGGREGATE, $validator);
+            $this->ownerClaim('validator', $validator, 'operator', $user);
+        }
+
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** The mark belongs to the page's owner: it comes with the owner step, not before. */
+    public function testAClaimOfSomebodyWhoDoesNotOwnThePageGivesNoMark(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator, 'operator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $GLOBALS['wpdb']->update(TableRegistry::scores(), ['page_owner_id' => 602], ['page_id' => self::PAGE_AGGREGATE]);
+        $GLOBALS['__bcc_rm_test_post_authors'][self::PAGE_AGGREGATE] = 602;
+        $row = $this->markAfterSync(self::PAGE_AGGREGATE);
+        self::assertSame(['1', '602'], [$row, $this->readModelRow(self::PAGE_AGGREGATE)['owner_id'] ?? null]);
+    }
+
+    /** The score row can name a former owner: the page's author must be the claimant too. */
+    #[\PHPUnit\Framework\Attributes\TestWith([777])]
+    #[\PHPUnit\Framework\Attributes\TestWith([0])]
+    public function testAPageOfAnotherAuthorCarriesNoMark(int $author): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $GLOBALS['__bcc_rm_test_post_authors'][self::PAGE_AGGREGATE] = $author;
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+        self::assertSame((string) self::OWNER_AGGREGATE, $this->readModelRow(self::PAGE_AGGREGATE)['owner_id'] ?? null);
+    }
+
+    /** Somebody else's owner row on the page itself is a rival on a validator page as well. */
+    public function testAnotherMembersOwnerRowOnAValidatorPageGivesNoMark(): void
+    {
+        $validator = $this->validator();
+        $this->tie(self::PAGE_AGGREGATE, $validator);
+        $this->ownerClaim('validator', $validator);
+        $this->ownerClaim('page', self::PAGE_AGGREGATE);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+
+        $this->ownerClaim('page', self::PAGE_AGGREGATE, 'operator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_AGGREGATE));
+    }
+
+    /** The same two rules on a page that stands for a collection. */
+    public function testACollectionPageFollowsTheSameTwoRules(): void
+    {
+        $collection = $this->collection($this->walletLink(self::PAGE_CATEGORY_ONLY));
+        $claim      = $this->ownerClaim('collection', $collection, 'creator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_CATEGORY_ONLY), 'not the owner');
+
+        $GLOBALS['wpdb']->update(ClaimRepository::table(), ['user_id' => self::OWNER_CATEGORY], ['id' => $claim]);
+        self::assertSame('1', $this->markAfterSync(self::PAGE_CATEGORY_ONLY));
+
+        $this->ownerClaim('page', self::PAGE_CATEGORY_ONLY, 'creator', 602);
+        self::assertSame('0', $this->markAfterSync(self::PAGE_CATEGORY_ONLY), 'somebody else owns it too');
+    }
+
+    /**
+     * "Could not be read" is not "nobody owns it": the stored row stays, and
+     * the page stays queued.
+     */
+    #[\PHPUnit\Framework\Attributes\TestWith(['w\.post_id IN \('])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['pm\.post_id IN \('])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['UNION ALL'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(["entity_type = 'page' AND entity_id = 9101 AND status = 'verified'"])]
+    public function testAnUnreadableClaimLeavesTheRowAndTheQueueEntry(string $statement): void
+    {
+        // Claimed through a collection, so all four reads are asked.
+        $this->ownerClaim('collection', $this->collection($this->walletLink(self::PAGE_AGGREGATE)), 'creator');
+        self::assertSame('1', $this->markAfterSync(self::PAGE_AGGREGATE));
+        $GLOBALS['wpdb']->query('DELETE FROM `' . TableRegistry::pageReadModel() . '`');
+        $before = $this->plantSentinelRow(self::PAGE_AGGREGATE);
+        PageReadModelSync::markDirty(self::PAGE_AGGREGATE);
+        $GLOBALS['wpdb']->failQueriesMatching = '/' . $statement . '/';
+
+        self::assertNotNull($this->captureFailure(fn () => $this->repo()->syncPage(self::PAGE_AGGREGATE)));
+        PageReadModelSync::processDirtyPages();
+
+        $GLOBALS['wpdb']->clearFaultInjection();
+        self::assertSame($before, $this->fullReadModelRow(self::PAGE_AGGREGATE));
+        self::assertSame(1, $this->dirtyRowCount(self::PAGE_AGGREGATE));
+    }
+
+    /** Most pages have no owner: they ask no claim. */
+    public function testAPageWithoutAnOwnerAsksNoClaim(): void
+    {
+        $GLOBALS['__bcc_rm_test_post_authors'] = [];
+        // The resolver remembers owners for the whole process: forget before and after.
+        $remembered = new \ReflectionProperty(\BCC\Trust\Core\Services\PageOwnerResolver::class, 'ownerCache');
+        $remembered->setValue(null, []);
+        $GLOBALS['wpdb']->failQueriesMatching = '/bcc_onchain_claims/';
+
+        try {
+            self::assertSame('0', $this->markAfterSync(self::PAGE_UNSCORED));
+            self::assertSame(0, $GLOBALS['wpdb']->injectedFailures);
+        } finally {
+            $remembered->setValue(null, []);
+        }
+    }
+
+    private function markAfterSync(int $pageId): ?string
+    {
+        $this->repo()->syncPage($pageId);
+
+        return $this->readModelRow($pageId)['has_verified_claim'] ?? null;
+    }
+
+    private function validator(?int $walletLinkId = null): int
+    {
+        return $this->row('bcc_onchain_validators', [
+            'wallet_link_id' => $walletLinkId, 'operator_address' => 'claimmark-' . uniqid(), 'chain_id' => 8,
+            'moniker' => 'Claimmark', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+    }
+
+    private function collection(int $walletLinkId): int
+    {
+        return $this->row('bcc_onchain_collections', [
+            'wallet_link_id' => $walletLinkId, 'contract_address' => 'claimmark-' . uniqid(), 'chain_id' => 8,
+            'collection_name' => 'Claimmark', 'expires_at' => gmdate('Y-m-d H:i:s', time() + 86400),
+        ]);
+    }
+
+    private function walletLink(int $pageId): int
+    {
+        return $this->row('bcc_wallet_links', [
+            'user_id' => self::OWNER_AGGREGATE, 'post_id' => $pageId, 'wallet_address' => 'claimmark-' . $pageId, 'chain_id' => 8,
+            'wallet_type' => 'validator', 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+    }
+
+    private function tie(int $pageId, int $validatorId): void
+    {
+        $this->row('postmeta', ['post_id' => $pageId, 'meta_key' => '_bcc_onchain_validator_id', 'meta_value' => (string) $validatorId]);
+    }
+
+    private function ownerClaim(string $type, int $entity, string $role = 'operator', int $userId = self::OWNER_AGGREGATE, string $status = 'verified'): int
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        if ($wpdb->get_var("SELECT ID FROM `{$wpdb->users}` WHERE ID = {$userId}") === null) {
+            $this->row('users', ['ID' => $userId, 'user_login' => 'claimmark' . $userId]);
+        }
+
+        return $this->row('bcc_onchain_claims', [
+            'user_id' => $userId, 'entity_type' => $type, 'entity_id' => $entity, 'wallet_address' => 'claimmark', 'chain_id' => 8,
+            'claim_role' => $role, 'status' => $status, 'verified_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function row(string $table, array $row): int
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->insert($wpdb->prefix . $table, $row), "fixture {$table}: {$wpdb->last_error}");
+
+        return (int) $wpdb->insert_id;
+    }
+
+    private function removeClaimMarkRows(): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims` WHERE wallet_address = 'claimmark'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_wallet_links` WHERE wallet_address LIKE 'claimmark-%'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_validators` WHERE moniker = 'Claimmark'");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_collections` WHERE collection_name = 'Claimmark'");
+        $wpdb->query("DELETE FROM `{$wpdb->users}` WHERE user_login LIKE 'claimmark%'");
+    }
+
     private function seedFixtures(): void
     {
         $wpdb = $GLOBALS['wpdb'];
@@ -680,14 +966,11 @@ final class PageReadModelSyncIntegrationTest extends TestCase
         foreach ([self::PAGE_AGGREGATE => self::OWNER_AGGREGATE, self::PAGE_CATEGORY_ONLY => 0, self::PAGE_UNSCORED => self::OWNER_UNSCORED] as $pageId => $author) {
             $wpdb->insert($wpdb->posts, ['ID' => $pageId, 'post_type' => 'peepso-page', 'post_status' => 'publish', 'post_author' => $author]);
         }
-        // Three watch the first owner and one stopped; one watches the third; two watch the page without an owner.
-        foreach ([801, 802, 803] as $by) {
-            $this->watch(self::OWNER_AGGREGATE, $by);
-        }
-        $this->watch(self::OWNER_AGGREGATE, 805, 0);
-        $this->watch(self::OWNER_UNSCORED, 801);
-        foreach ([801, 802] as $by) {
-            self::assertNotFalse($wpdb->insert(TableRegistry::pageFollows(), ['user_id' => $by, 'page_id' => self::PAGE_CATEGORY_ONLY, 'card_kind' => 'validator']), $wpdb->last_error);
+        // Three watch the first page, two the page without an owner, one the third.
+        foreach ([[self::PAGE_AGGREGATE, [801, 802, 803]], [self::PAGE_CATEGORY_ONLY, [801, 802]], [self::PAGE_UNSCORED, [801]]] as [$pageId, $watchers]) {
+            foreach ($watchers as $by) {
+                $this->watch($pageId, $by);
+            }
         }
         $wpdb->insert($wpdb->postmeta, ['post_id' => self::PAGE_AGGREGATE, 'meta_key' => '_bcc_page_type', 'meta_value' => 'validator']);
 

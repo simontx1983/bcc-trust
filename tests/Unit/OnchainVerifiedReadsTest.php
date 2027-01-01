@@ -56,6 +56,7 @@ final class OnchainVerifiedReadsTest extends TestCase
     private const LOSS_READ   = 'SELECT MAX(indexed_at)';
     private const SPAM_READ   = 'SELECT rule';
     private const WALLET_READ = 'w.wallet_address';
+    private const ANY_LINK_READ = 'SELECT 1 FROM';
 
     private \BccOnchainReadFakeWpdb $wpdb;
 
@@ -227,6 +228,53 @@ final class OnchainVerifiedReadsTest extends TestCase
             $this->wpdb->sentMatching(self::SPAM_READ),
             'the request-scoped cache stopped working'
         );
+    }
+
+    // ── WalletRepository::hasAnyLinksForChain (get_var, fail-closed) ────
+
+    /** "Nobody has a wallet here" lets the NFT indexer skip ahead. */
+    public function testAnyWalletOnAChainRefusesABailingRead(): void
+    {
+        $this->leaveStaleRowsBehind();
+        $this->wpdb->bailOn = self::ANY_LINK_READ;
+
+        $this->expectException(RepositoryReadFailure::class);
+        try {
+            WalletRepository::hasAnyLinksForChain(4);
+        } finally {
+            $this->assertTheBailPremiseHeld();
+        }
+    }
+
+    /** A read that did not run is not remembered; the next one asks again. */
+    public function testAnUnansweredWalletReadIsNotRemembered(): void
+    {
+        $this->wpdb->bailOn = self::ANY_LINK_READ;
+        try {
+            WalletRepository::hasAnyLinksForChain(4);
+            self::fail('the read did not run, so there is no answer');
+        } catch (RepositoryReadFailure $e) {
+            self::assertSame('hasAnyLinksForChain', $e->repositoryMethod());
+        }
+
+        $this->wpdb->bailOn = null;
+        $this->wpdb->answers[self::ANY_LINK_READ] = [(object) ['1' => '1']];
+
+        self::assertTrue(WalletRepository::hasAnyLinksForChain(4));
+    }
+
+    /** Both real answers still arrive, and each is asked for once. */
+    public function testAnyWalletOnAChainKeepsBothAnswers(): void
+    {
+        self::assertFalse(WalletRepository::hasAnyLinksForChain(4));
+        self::assertFalse(WalletRepository::hasAnyLinksForChain(4));
+
+        $this->wpdb->answers[self::ANY_LINK_READ] = [(object) ['1' => '1']];
+        self::assertTrue(WalletRepository::hasAnyLinksForChain(5));
+        self::assertTrue(WalletRepository::hasAnyLinksForChain(5));
+
+        self::assertCount(2, $this->wpdb->sentMatching(self::ANY_LINK_READ));
+        self::assertSame([], $GLOBALS['__bcc_onchain_log'], 'an empty answer logged a read failure');
     }
 
     // ── WalletRepository::getForUser (both arms) ────────────────────────

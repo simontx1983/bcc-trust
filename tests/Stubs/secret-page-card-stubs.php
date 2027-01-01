@@ -54,6 +54,7 @@ namespace {
     final class BccSecretPageCardFakeWpdb
     {
         public string $prefix   = 'wp_';
+        public string $usermeta = 'wp_usermeta';
         public string $posts    = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $last_error = '';

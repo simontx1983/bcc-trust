@@ -106,9 +106,10 @@ namespace {
     }
 
     if (!function_exists('user_can')) {
+        /** Nobody, unless a test names site administrators. */
         function user_can($user, string $capability): bool
         {
-            return false;
+            return $capability === 'manage_options' && in_array($user, $GLOBALS['__bcc_site_admins'] ?? [], true);
         }
     }
 
@@ -204,6 +205,15 @@ namespace {
         function get_post_thumbnail_id($post = null): int
         {
             return 0;
+        }
+    }
+
+    if (!function_exists('delete_post_thumbnail')) {
+        function delete_post_thumbnail($post): bool
+        {
+            $GLOBALS['__bcc_thumbnail_removed'][] = (int) $post;
+
+            return true;
         }
     }
 

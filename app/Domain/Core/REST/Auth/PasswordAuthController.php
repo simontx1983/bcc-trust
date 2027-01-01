@@ -167,7 +167,7 @@ final class PasswordAuthController
         }
 
         $email       = sanitize_email((string) $request->get_param('email'));
-        $password    = (string) $request->get_param('password');
+        $password    = AuthSupport::typedPassword($request->get_param('password'));
         $handle      = strtolower(trim((string) $request->get_param('handle')));
         $displayName = AuthSupport::sanitizePublicDisplayName((string) $request->get_param('display_name'));
 
@@ -264,6 +264,9 @@ final class PasswordAuthController
                     self::TAKEN_EMAIL,
                     409
                 );
+            }
+            if ($code === \BCC\Trust\Core\Services\AccountRecoveryService::ADDRESS_BUSY) {
+                return ApiResponse::error('bcc_unavailable', 'Sign-up is unavailable. Please try again.', 503);
             }
             // Never the typed email (security review, 2026-11-18): the code
             // and WordPress's own message are enough to triage an insert
@@ -459,7 +462,7 @@ final class PasswordAuthController
         $charged = [['login', 60, null]];
 
         $identifier = trim((string) $request->get_param('identifier'));
-        $password   = (string) $request->get_param('password');
+        $password   = AuthSupport::typedPassword($request->get_param('password'));
 
         if ($identifier === '' || $password === '') {
             return ApiResponse::error('bcc_invalid_request', 'Email/handle and password are required.', 422);
@@ -862,7 +865,7 @@ final class PasswordAuthController
 
         $key      = (string) $request->get_param('key');
         $login    = (string) $request->get_param('login');
-        $password = (string) $request->get_param('password');
+        $password = AuthSupport::typedPassword($request->get_param('password'));
 
         if ($key === '' || $login === '' || $password === '') {
             return ApiResponse::error('bcc_invalid_request', 'key, login, and password are required.', 422);

@@ -35,17 +35,16 @@ use PHPUnit\Framework\TestCase;
 #[PreserveGlobalState(false)]
 final class ListTabsReadFailureRenderTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
+    protected function setUp(): void
     {
+        // Not in setUpBeforeClass(): PHPUnit runs that in the parent process too,
+        // and the stand-in Plugin then stays there for every later test.
         require_once __DIR__ . '/../Stubs/list-tabs-render-stubs.php';
         $tabs = __DIR__ . '/../../includes/admin/tabs/';
         require_once $tabs . 'tab-pages.php';
         require_once $tabs . 'tab-users.php';
         require_once $tabs . 'tab-activity.php';
-    }
 
-    protected function setUp(): void
-    {
         ListRenderWorld::reset();
     }
 
@@ -228,5 +227,15 @@ final class ListTabsReadFailureRenderTest extends TestCase
         ] as $fn) {
             self::assertStringNotContainsString('could not be read', $this->render($fn), $fn);
         }
+    }
+
+    public function testTheActivityTabPrintsTheDetailsEscaped(): void
+    {
+        ListRenderWorld::$activity['activity'][0]->details = '{"via":"rest","reason":"<b>x</b>"}';
+
+        $html = html_entity_decode($raw = $this->render('bcc_trust_render_activity_tab'), ENT_QUOTES);
+
+        self::assertStringContainsString('{"via":"rest","reason":"<b>x</b>"}', $html);
+        self::assertStringNotContainsString('<b>x</b>', $raw);
     }
 }

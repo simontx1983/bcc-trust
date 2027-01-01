@@ -62,9 +62,20 @@ namespace {
         function do_action(string $hook, ...$args): void
         {
             $GLOBALS['__bcc_actions'][] = [$hook, ...$args];
+            $GLOBALS['__bcc_running'][] = $hook;
             foreach ($GLOBALS['__bcc_hooks'][$hook] ?? [] as [$callback, $acceptedArgs]) {
                 $callback(...array_slice($args, 0, $acceptedArgs));
             }
+            array_pop($GLOBALS['__bcc_running']); // not in a finally: WordPress has none either
+        }
+    }
+
+    if (!function_exists('current_action')) {
+        function current_action(): string|false
+        {
+            $running = $GLOBALS['__bcc_running'] ?? [];
+
+            return end($running);
         }
     }
 

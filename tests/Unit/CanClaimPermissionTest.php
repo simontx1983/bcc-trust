@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Tests\Unit;
 
 use BCC\Trust\Core\Services\CardViewService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -119,11 +120,11 @@ final class CanClaimPermissionTest extends TestCase
     }
 
     /** @return array<string, mixed>|null */
-    private static function claimTarget(object $row, bool $isClaimed = false, string $kind = 'validator'): ?array
+    private static function claimTarget(object $row, bool $isClaimed = false, string $kind = 'validator', bool $ownerMayProve = false): ?array
     {
         $m = new \ReflectionMethod(CardViewService::class, 'resolveClaimTarget');
         /** @var array<string, mixed>|null $r */
-        $r = $m->invoke(null, $kind, 9001, $isClaimed, [$row]);
+        $r = $m->invoke(null, $kind, 9001, $isClaimed, [$row], $ownerMayProve);
         return $r;
     }
 
@@ -167,11 +168,59 @@ final class CanClaimPermissionTest extends TestCase
         self::assertNull(self::claimTarget($row, kind: 'project'));
     }
 
+    /** The owner who may still prove the page gets its target, when the validator can be proven at all. */
+    public function testAnOwnerWhoMayStillProveThePageGetsTheTarget(): void
+    {
+        $row = self::validatorRow('cosmos', 'cosmoshub', 'Cosmos Hub', 'cosmosvaloper1abc');
+
+        $target = self::claimTarget($row, isClaimed: true, ownerMayProve: true);
+        self::assertSame(self::claimTarget($row), $target, 'the block an unclaimed page has');
+        self::assertSame(['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], self::canClaim(7, $target));
+
+        self::assertNull(self::claimTarget(self::validatorRow('cosmos', 'thorchain', 'THORChain', 'thor1node'), isClaimed: true, ownerMayProve: true), 'nothing to prove it with');
+        self::assertNull(self::claimTarget($row, isClaimed: true, kind: 'project', ownerMayProve: true));
+    }
+
+    /** @return array<string, array{bool, int, array{state: string, user_id: int|null}|null, list<string>}> */
+    public static function owners(): array
+    {
+        $seven = ['state' => 'RESOLVED', 'user_id' => 7];
+
+        return [
+            'linked by staff'            => [true, 7, $seven, ['staff']],
+            'by the node key'            => [true, 7, $seven, ['solana_identity']],
+            'both of these'              => [true, 7, $seven, ['staff', 'solana_identity']],
+            'by a wallet'                => [false, 7, $seven, ['wallet']],
+            'a wallet beside a link'     => [false, 7, $seven, ['staff', 'wallet']],
+            'by an unknown method'       => [false, 7, $seven, ['mystery']],
+            'no method read'             => [false, 7, $seven, []],
+            'another member'             => [false, 8, $seven, ['staff']],
+            'a visitor'                  => [false, 0, $seven, ['staff']],
+            'a visitor, no owner id'     => [false, 0, ['state' => 'RESOLVED', 'user_id' => 0], ['staff']],
+            'a page with several owners' => [false, 7, ['state' => 'AMBIGUOUS', 'user_id' => 7], ['staff']],
+            'no owner read'              => [false, 7, null, ['staff']],
+        ];
+    }
+
+    /**
+     * Only the page's one owner, and only while the claim would take a stronger proof.
+     *
+     * @param array{state: string, user_id: int|null}|null $operator
+     * @param list<string> $methods
+     */
+    #[DataProvider('owners')]
+    public function testWhoMayStillProveThePage(bool $may, int $viewerId, ?array $operator, array $methods): void
+    {
+        self::assertSame($may, (new \ReflectionMethod(CardViewService::class, 'ownerMayStillProve'))->invoke(null, $viewerId, $operator, $methods));
+    }
+
     public function testThePageCardEmitsItFromTheSameClaimTarget(): void
     {
         $src = (string) preg_replace('/\s+/', ' ', (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Services/CardViewService.php'));
 
-        self::assertStringContainsString('$claimTarget = self::resolveClaimTarget($kind, $pageId, $isClaimed, $validatorRows);', $src);
+        self::assertStringContainsString('$claimTarget = self::resolveClaimTarget( $kind, $pageId, $isClaimed, $validatorRows, self::ownerMayStillProve($viewerId, $pageOperator, $ownerMethods) );', $src);
+        self::assertStringContainsString('$pageOperator = $prefetched[\'page_operators\'][$pageId] ?? null;', $src, 'a list card');
+        self::assertStringContainsString('$pageOperator = $resolved[\'operators\'][$pageId] ?? null;', $src, 'a single card');
         self::assertStringContainsString("'claim_target' => \$claimTarget,", $src);
         self::assertStringContainsString("'can_claim' => self::resolveCanClaim(\$viewerId, \$claimTarget),", $src);
     }

@@ -217,21 +217,10 @@ class ChainsPage
             $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
 
             // Per-validator enrichment is handled by the hourly EnrichmentScheduler
-            // cron, not inline during admin refresh. Running 500 sequential API calls
-            // in a single AJAX request guarantees a PHP timeout.
-            // Schedule an immediate enrichment run if one isn't already pending.
-            $enrichHook = 'bcc_refresh_validators';
-            $scheduled  = false;
-            if (!wp_next_scheduled($enrichHook)) {
-                \BCC\Core\Cron\AsyncDispatcher::scheduleSingle(
-                    time() + 10,
-                    $enrichHook,
-                    [],
-                    'bcc-onchain'
-                );
-                $scheduled = true;
-            }
-
+            // cron (`bcc_refresh_validators`, which ChainRefreshService keeps
+            // scheduled), not inline during admin refresh. Running 500 sequential
+            // API calls in a single AJAX request guarantees a PHP timeout. Each run
+            // reads only validators that are due, and a refresh makes none due.
             $stats['enriched'] = 0;
 
             AdminActionSupport::audit(
@@ -247,15 +236,13 @@ class ChainsPage
 
             wp_send_json_success([
                 'message' => sprintf(
-                    '%s: %d indexed (%d new, %d updated). %s',
+                    '%s: %d indexed (%d new, %d updated). Enrichment runs hourly and reads each validator when it is due.',
                     $chain->name,
                     $stats['total'],
                     $stats['new'],
-                    $stats['updated'],
-                    $scheduled ? 'Enrichment scheduled.' : 'Enrichment already scheduled.'
+                    $stats['updated']
                 ),
-                'stats'     => $stats,
-                'scheduled' => (bool) $scheduled,
+                'stats' => $stats,
             ]);
         } catch (\Throwable $e) {
             // Raw Throwable text used to be painted straight into the page —

@@ -270,8 +270,10 @@ require_once BCC_TRUST_PATH . 'includes/database/unschedule-discovery-maintenanc
 // PR 7.3 — adds bcc_discovery_runs.chunks_used to installs that already have
 // ⚠⚠⚠ S9b — the destructive scanner-schema drop. Three tables and eight
 // columns holding real rows. Runs through the migration runner below, NOT
-// dbDelta, and requires a fresh verified backup immediately before the
-// deploy that lands it — see docs/scanner-schema-drop-runbook.md.
+// dbDelta, and requires a fresh verified backup immediately before it
+// is switched on with `bcc_trust_allow_drop_scanner_schema`
+// (scripts/scanner-schema-backup.php). How to restore it:
+// docs/scanner-schema-drop-runbook.md.
 //
 // `add-discovery-run-chunks-used.php` was required here and is deleted in
 // the same change: it added a column to a table this migration drops.
@@ -783,9 +785,14 @@ add_action('bcc_trust_daily_contribution_recovery', function () {
 // sweep or by any event: its page's operator chooses to create it through
 // POST /pages/{id}/delegator-group and sets the minimum delegation there.
 add_action('bcc_gated_group_provision', function () {
+    $run    = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     $result = \BCC\Trust\Onchain\OnchainPlugin::instance()
         ->gatedGroupProvisioningService()
         ->processRequested();
+
+    if (!$result['available']) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_gated_group_provision', $run); // logged there
+    }
 
     // ⚠ `contended` is in this condition deliberately. Without it a sweep
     // that was locked out of EVERY queued row logs nothing at all — the one
@@ -838,26 +845,11 @@ add_filter(
     [\BCC\Trust\Onchain\Services\NftIndexerHealthSnapshot::class, 'contribute']
 );
 
-// Phase 4 (ops-visibility): uniform per-cron SUCCESS heartbeat. For every
-// expected recurring hook, record `<hook>_last_success` once its handler(s)
-// finish — registered at PHP_INT_MAX so a throwing handler halts do_action
-// BEFORE this runs, leaving the heartbeat stale (the signal a stalled cron
-// must produce). Read back by CronHealthSnapshot into /system/health.
-// Registered on `init` so every plugin's bcc_expected_cron_hooks contribution
-// is present, and before wp-cron executes due callbacks (wp_loaded+).
-add_action('init', static function (): void {
-    $hooks = (array) apply_filters('bcc_expected_cron_hooks', []);
-    foreach (array_keys($hooks) as $hook) {
-        $hookName = (string) $hook;
-        add_action($hookName, static function () use ($hookName): void {
-            update_option(
-                $hookName . \BCC\Trust\Core\Services\CronHealthSnapshot::HEARTBEAT_SUFFIX,
-                time(),
-                false
-            );
-        }, PHP_INT_MAX);
-    }
-}, 5);
+// Phase 4 (ops-visibility): uniform per-cron SUCCESS heartbeat, one last
+// callback on every expected recurring hook. On `init`, so every plugin's
+// bcc_expected_cron_hooks contribution is present, and before wp-cron
+// executes due callbacks (wp_loaded+).
+add_action('init', [\BCC\Trust\Core\Services\CronHealthSnapshot::class, 'registerHeartbeats'], 5);
 
 // Phase 4 (ops-visibility): project per-cron last-success freshness into the
 // bcc-core /system/health surface (same canonical seam as the indexer above).
@@ -997,9 +989,9 @@ add_filter('bcc_degradation_p1_subsystems', [\BCC\Trust\Core\Repositories\Reputa
 
 // V2 Phase 1b: dedupe-sweep cron handler. Bounded operationally —
 // see HeliusSeenSignaturesRepository for the cap + alarm rules.
+// The sweep stores the table's size itself, and only when it could be counted.
 add_action('bcc_helius_dedupe_sweep', static function (): void {
-    $stats = \BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository::sweep();
-    update_option('bcc_helius_dedupe_size', (int) $stats['remaining'], false);
+    \BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository::sweep();
 });
 
 // V2 Phase 1b: Helius subscription reconcile. resyncFromWalletLinks
@@ -1243,11 +1235,18 @@ add_action('bcc_trust_divergence_state_sweep', static function (): void {
 // DegradationMetric, never aborts the sweep). Keyset-paged and run under an
 // advisory lock (F-93) — see AttestationScoreSynthesis::runDecaySweep().
 add_action('bcc_trust_daily_attestation_decay', static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
         $summary = \BCC\Trust\Core\Plugin::instance()->attestationScoreSynthesis()->runDecaySweep();
+        if ($summary['status'] === 'locked') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::withhold($run);
+        } elseif ($summary['status'] === 'read_failed') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_trust_daily_attestation_decay', $run);
+        }
 
         \BCC\Core\Log\Logger::info('[bcc-trust] Attestation decay sweep complete', $summary);
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_trust_daily_attestation_decay', $run);
         \BCC\Core\Log\Logger::warning('[bcc-trust] Attestation decay sweep callback failed', [
             'error' => $e->getMessage(),
         ]);
@@ -1359,18 +1358,25 @@ add_action('bcc_validator_relationship_changed', static function (string $action
     }
 }, 20, 3);
 add_action(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
-        \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
+        $result = \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
+        if ($result['status'] === 'incomplete') { // logged there; a broken chain is a check that worked
+            \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, $run);
+        }
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, $run);
         \BCC\Core\Log\Logger::error('[bcc-trust] relationship log health check failed', ['error' => $e->getMessage()]);
     }
 });
 
 // Validator staff step-ups: purge rows that expired more than a day ago.
 add_action('bcc_validator_step_up_purge', static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
         \BCC\Trust\Onchain\Services\ValidatorStepUpService::purgeExpired();
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_validator_step_up_purge', $run);
         \BCC\Core\Log\Logger::error('[bcc-trust] step-up purge failed', ['error' => $e->getMessage()]);
     }
 });
@@ -1664,21 +1670,19 @@ add_action('init', function () {
 
     // Symmetric revoke: when a wallet is disconnected AND the user has no
     // verified wallets left, revoke the quest (mirrors GitHub/X unlink).
-    // bcc_wallet_disconnected fires AFTER the row is deleted, so the validator
-    // observes the post-removal state. A user with other linked wallets keeps
-    // the quest. Guarded: if the Onchain classes aren't loaded the validator
-    // throws — skip the revoke rather than fatal on a disconnect.
+    // bcc_wallet_disconnected fires AFTER the row is deleted, so the wallet list
+    // is read in its post-removal state. A user with other linked wallets
+    // keeps the quest, and so does one whose wallets can't be read now: the
+    // clean-up job (WalletRemovalCleanup) checks again.
     add_action('bcc_wallet_disconnected', function ($userId) {
         $userId = (int) $userId;
         if ($userId <= 0) {
             return;
         }
         try {
-            if (!\BCC\Trust\Core\Services\Quest\QuestValidator::validate($userId, 'connect_wallet')) {
-                do_action('bcc_trust_quest_signal_revoke', $userId, 'connect_wallet');
-            }
+            \BCC\Trust\Onchain\Services\WalletRemovalCleanup::settleQuest($userId);
         } catch (\Throwable $e) {
-            // Onchain domain unavailable — leave the quest state untouched.
+            // Could not tell: leave the quest state untouched.
         }
     }, 10, 1);
 }, 20);
@@ -1802,6 +1806,9 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // password or email around every BCC step-up; see RestRouteAllowlist.
 \BCC\Trust\Core\Security\RestRouteAllowlist::register();
 
+// One press of "send" stores one text, also when the request arrives twice; see SendOnce.
+\BCC\Trust\Core\Support\SendOnce::register();
+
 // Validator announcements, unit A1 (api-contract-v1.md §4.32): the private
 // `bcc_announcement` post type plus the four guards that stop WordPress's
 // own comment surfaces serving announcement comments.
@@ -1894,6 +1901,11 @@ add_action('plugins_loaded', function (): void {
     add_action('bcc_onchain_refresh_page',  [\BCC\Trust\Onchain\Services\SignalRefreshService::class, 'refreshPage']);
     add_action('bcc_onchain_retry_bonus',   [\BCC\Trust\Onchain\Services\BonusRetryService::class,    'processAll']);
 
+    // Look for what removed wallets left behind (counts only). BEFORE the
+    // refresh: that one can use up the request's time, this one stops itself
+    // after a few seconds.
+    add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\WalletLeftoverCheck::class, 'run'], 5);
+
     // Prune quarantined bonus entries (>14 days or >100 rows) on daily refresh.
     add_action('bcc_onchain_daily_refresh', [\BCC\Trust\Onchain\Services\BonusRetryService::class, 'pruneQuarantine'], 20);
 
@@ -1961,6 +1973,14 @@ add_action('plugins_loaded', function (): void {
             }
         }
     }, 10, 3);
+
+    // Stored by the removal itself; finishes whatever the listeners left.
+    add_action(
+        \BCC\Trust\Onchain\Services\WalletRemovalCleanup::HOOK,
+        [\BCC\Trust\Onchain\Services\WalletRemovalCleanup::class, 'run'],
+        10,
+        4
+    );
 
     // Bounded backoff for the Helius subscribe/unsubscribe async jobs.
     // Overridable via wp-config for ops tuning.

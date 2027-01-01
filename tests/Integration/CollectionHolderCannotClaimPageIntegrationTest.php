@@ -78,6 +78,17 @@ final class CollectionHolderCannotClaimPageIntegrationTest extends TestCase
         $GLOBALS['__bcc_posts'][self::PAGE] = $post;
     }
 
+    /** The last case's rows would be there for the next class: only the bootstrap builds the database again. */
+    protected function tearDown(): void
+    {
+        global $wpdb;
+        $users = self::USER_ID . ', ' . self::OTHER_USER_ID;
+        $links = "`{$wpdb->prefix}bcc_wallet_links`";
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_claims` WHERE user_id IN ({$users})");
+        $wpdb->query("DELETE FROM `{$wpdb->prefix}bcc_onchain_collections` WHERE wallet_link_id IN (SELECT id FROM {$links} WHERE user_id IN ({$users}))");
+        $wpdb->query("DELETE FROM {$links} WHERE user_id IN ({$users})");
+    }
+
     // ── the takeover, refused ───────────────────────────────────────────
 
     public function testAHolderIsRefusedAndNothingIsRecordedMirroredOrFired(): void

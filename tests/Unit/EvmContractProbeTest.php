@@ -113,9 +113,10 @@ final class EvmContractProbeTest extends TestCase
         );
     }
 
-    // ── Decided negatives ───────────────────────────────────────────────
+    // ── A contract that doesn't say it is one ───────────────────────────
 
-    public function testOnlyCanonicalFalseOnBothInterfacesProducesADecidedNegative(): void
+    /** Real collections older than the question answer no as well, so it is never a verdict. */
+    public function testCanonicalFalseOnBothInterfacesIsNotAVerdict(): void
     {
         $fetcher = new FakeEvmFetcherForValidation();
         $fetcher->interfaceAnswers = [
@@ -125,8 +126,34 @@ final class EvmContractProbeTest extends TestCase
 
         $v = (new EvmContractProbe($fetcher))->validate(self::CONTRACT, $this->budget());
 
-        self::assertSame(ContractValidationVerdict::INVALID, $v->state());
-        self::assertTrue($v->isDecided());
+        self::assertSame(ContractValidationVerdict::UNAVAILABLE, $v->state());
+        self::assertSame([ContractValidationVerdict::EV_INTERFACE_NOT_DECLARED], $v->evidence());
+        self::assertSame(2, $fetcher->ethCalls);
+    }
+
+    public function testARefusedQuestionIsAskedOnceAndIsNotAVerdict(): void
+    {
+        $fetcher = new FakeEvmFetcherForValidation();
+        $fetcher->ethCallKind = 'reverted';
+
+        $v = (new EvmContractProbe($fetcher))->validate(self::CONTRACT, $this->budget());
+
+        self::assertSame(ContractValidationVerdict::UNAVAILABLE, $v->state());
+        self::assertSame([ContractValidationVerdict::EV_INTERFACE_NOT_DECLARED], $v->evidence());
+        self::assertSame(1, $fetcher->ethCalls);
+    }
+
+    public function testANoAndThenARefusalReadLikeTwoNos(): void
+    {
+        $fetcher = new FakeEvmFetcherForValidation();
+        $fetcher->interfaceAnswers = [self::IFACE_721 => self::FALSE_WORD];
+        $fetcher->interfaceKinds   = [self::IFACE_1155 => 'reverted'];
+
+        $v = (new EvmContractProbe($fetcher))->validate(self::CONTRACT, $this->budget());
+
+        self::assertSame(ContractValidationVerdict::UNAVAILABLE, $v->state());
+        self::assertSame([ContractValidationVerdict::EV_INTERFACE_NOT_DECLARED], $v->evidence());
+        self::assertSame(2, $fetcher->ethCalls);
     }
 
     /**
@@ -213,8 +240,6 @@ final class EvmContractProbeTest extends TestCase
 
     public function testAnRpcErrorIsUnavailableNotInvalid(): void
     {
-        // A reverting `supportsInterface` surfaces as a JSON-RPC error. A
-        // contract that reverts has told us nothing.
         $fetcher = new FakeEvmFetcherForValidation();
         $fetcher->ethCallKind = 'rpc_error';
 
@@ -360,6 +385,9 @@ class FakeEvmFetcherForValidation extends \BCC\Trust\Onchain\Fetchers\EvmFetcher
     /** Non-'none' makes every eth_call fail with that kind. */
     public string $ethCallKind = 'none';
 
+    /** @var array<string, string> interfaceId => the kind only this question fails with */
+    public array $interfaceKinds = [];
+
     /** When set, EVERY interface call returns this raw hex verbatim. */
     public ?string $rawResult = null;
 
@@ -377,8 +405,10 @@ class FakeEvmFetcherForValidation extends \BCC\Trust\Onchain\Fetchers\EvmFetcher
     {
         $this->ethCalls++;
 
-        if ($this->ethCallKind !== 'none') {
-            return ['ok' => false, 'result' => null, 'kind' => $this->ethCallKind];
+        $iface = '0x' . substr($data, 10, 8);
+        $kind  = $this->interfaceKinds[$iface] ?? $this->ethCallKind;
+        if ($kind !== 'none') {
+            return ['ok' => false, 'result' => null, 'kind' => $kind];
         }
 
         if ($this->rawResult !== null) {
@@ -386,8 +416,6 @@ class FakeEvmFetcherForValidation extends \BCC\Trust\Onchain\Fetchers\EvmFetcher
             // PROBE's handling of malformed data is what gets tested.
             return ['ok' => true, 'result' => $this->rawResult, 'kind' => 'none'];
         }
-
-        $iface = '0x' . substr($data, 10, 8);
 
         return ['ok' => true, 'result' => $this->interfaceAnswers[$iface] ?? self::FALSE_WORD_FAKE, 'kind' => 'none'];
     }

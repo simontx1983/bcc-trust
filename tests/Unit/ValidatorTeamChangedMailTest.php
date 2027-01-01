@@ -17,20 +17,20 @@ final class ValidatorTeamChangedMailTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $GLOBALS['team_mail'] = ['owner' => 1, 'read_failed' => false, 'sent' => [], 'metrics' => [], 'mail_ok' => true, 'hidden' => [], 'login_names' => []];
+        $GLOBALS['team_mail'] = ['owner' => 1, 'read_failed' => false, 'sent' => [], 'metrics' => [], 'mail_ok' => true, 'hidden' => [], 'login_names' => [], 'emails' => [], 'unreadable' => []];
         eval('class WP_User { public int $ID = 0; public string $user_login = ""; public string $display_name = "Owner"; public string $user_email = "owner@example.test"; }');
-        eval('function get_userdata(int $id) { $u = new WP_User(); $u->ID = $id; $u->user_login = "private-login-" . $id; $u->display_name = in_array($id, $GLOBALS["team_mail"]["login_names"], true) ? $u->user_login : "Member " . $id; return $u; }');
+        eval('function get_userdata(int $id) { if (in_array($id, $GLOBALS["team_mail"]["unreadable"], true)) { return false; } $u = new WP_User(); $u->user_email = $GLOBALS["team_mail"]["emails"][$id] ?? $u->user_email; $u->ID = $id; $u->user_login = "private-login-" . $id; $u->display_name = in_array($id, $GLOBALS["team_mail"]["login_names"], true) ? $u->user_login : "Member " . $id; return $u; }');
         eval('function get_user_meta(int $id, string $key, bool $single = false): string { return "person-" . $id; }');
         eval('function get_the_title(int $id): string { return "Example &amp; Co Validator"; }');
         eval('function get_bloginfo(string $key = ""): string { return "BCC"; }');
         eval('function get_option(string $key, $default = false) { return $key === "admin_email" ? "noreply@example.test" : $default; }');
         eval('function is_email(string $email): bool { return str_contains($email, "@"); }');
         eval('function wp_mail(string $to, string $subject, string $body, $headers = []): bool { $GLOBALS["team_mail"]["sent"][] = [$to, $subject, $body, $headers]; return $GLOBALS["team_mail"]["mail_ok"]; }');
-        eval('namespace BCC\Trust\Onchain\Repositories; final class ClaimRepository { public const OPERATOR_RESOLVED = "resolved"; public static function resolveVerifiedOperatorForPageStrict(int $page): array { if ($GLOBALS["team_mail"]["read_failed"]) { throw new \RuntimeException("read unavailable"); } return ["state" => self::OPERATOR_RESOLVED, "user_id" => $GLOBALS["team_mail"]["owner"]]; } }');
+        eval('namespace BCC\Trust\Onchain\Repositories; final class ClaimRepository { public const OPERATOR_RESOLVED = "resolved"; public static function resolveVerifiedOperatorForPageStrict(int $page): array { if ($GLOBALS["team_mail"]["read_failed"]) { throw new \RuntimeException("read unavailable"); } return ["state" => self::OPERATOR_RESOLVED, "user_id" => $GLOBALS["team_mail"]["owner"]]; } public static function accountExistsStrict(int $id): bool { return true; } }');
         eval('namespace BCC\Trust\Core\Support; final class FrontendRedirect { public static function firstOrigin(): ?string { return "https://app.example.test"; } }');
         eval('namespace BCC\Trust\Core\Support; final class PrivacySettings { public static function prime(array $ids): void {} public static function flag(int $id, string $key): bool { return in_array($id, $GLOBALS["team_mail"]["hidden"], true); } }');
         eval('namespace BCC\Core\Observability; final class DegradationMetrics { public static function record(string $s, string $e): void { $GLOBALS["team_mail"]["metrics"][] = [$s, $e]; } }');
-        eval('namespace BCC\Core\Log; final class Logger { public static function error(string $m, array $c = []): void {} }');
+        eval('namespace BCC\Core\Log; final class Logger { public static function error(string $m, array $c = []): void {} public static function info(string $m, array $c = []): void {} }');
         eval('namespace BCC\Trust\Core\Security; final class IpResolver { public static function getClientIp(): string { throw new \RuntimeException("Another member IP must never be read for this email"); } }');
     }
 
@@ -101,5 +101,23 @@ final class ValidatorTeamChangedMailTest extends TestCase
         $GLOBALS['team_mail']['read_failed'] = true;
         AccountSecurityMailer::validatorTeamChanged('removed', 10, 4, 2, 'member', 40, 'representative', 100);
         self::assertSame([], $GLOBALS['team_mail']['sent']);
+    }
+
+    public function testAnOwnerWithAStandInAddressGetsNoMailAndThatIsNoFault(): void
+    {
+        $GLOBALS['team_mail']['emails'] = [1 => 'wallet-1@noreply.bcc.local'];
+        AccountSecurityMailer::validatorTeamChanged('invited', 10, 4, 2, 'member', 40, 'representative', 100);
+
+        self::assertSame([], $GLOBALS['team_mail']['sent']);
+        self::assertSame([], $GLOBALS['team_mail']['metrics']);
+    }
+
+    public function testAnOwnerWhoCannotBeReadIsAFailedNotice(): void
+    {
+        $GLOBALS['team_mail']['unreadable'] = [1];
+        AccountSecurityMailer::validatorTeamChanged('invited', 10, 4, 2, 'member', 40, 'representative', 100);
+
+        self::assertSame([], $GLOBALS['team_mail']['sent']);
+        self::assertSame([['account_security_mail', 'validator_team_changed_send_failed']], $GLOBALS['team_mail']['metrics']);
     }
 }

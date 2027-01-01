@@ -33,6 +33,7 @@ use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Core\Support\FrontendRedirect;
 use BCC\Trust\Core\Support\JwtToken;
+use BCC\Trust\Core\Support\ReservedWords;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use WP_REST_Response;
 
@@ -55,14 +56,20 @@ final class AuthSupport
      *     "name";
      *   - internal-login-shaped values ('u_' prefix, §B3): the login is
      *     internal by design and must never render publicly.
+     * And when it holds a word that says "staff" (ReservedWords), unless
+     * $mayUseReservedWords: a new account never is staff, and the profile
+     * PATCH decides that itself, with an answer of its own.
      *
      * Pure static (unit-tested). Callers sanitize/trim before or after;
      * this only decides accept-vs-fallback.
      */
-    public static function sanitizePublicDisplayName(string $name): string
+    public static function sanitizePublicDisplayName(string $name, bool $mayUseReservedWords = false): string
     {
         $name = trim($name);
         if ($name === '' || str_contains($name, '@') || str_starts_with($name, 'u_')) {
+            return '';
+        }
+        if (!$mayUseReservedWords && ReservedWords::inName($name)) {
             return '';
         }
         return $name;
@@ -475,6 +482,16 @@ final class AuthSupport
 
     /** Minimum password length at signup. WP itself accepts shorter, we don't. */
     public const SIGNUP_MIN_PASSWORD_LENGTH = 8;
+
+    /**
+     * A typed password as WordPress stores it. wp_hash_password() leaves out
+     * the spaces at both ends, wp_check_password() doesn't: so every length
+     * is counted, and every password compared, without them.
+     */
+    public static function typedPassword(mixed $typed): string
+    {
+        return is_string($typed) ? trim($typed) : '';
+    }
 
     /**
      * JWT lifetime — 7 days for V1.
@@ -927,9 +944,9 @@ final class AuthSupport
     }
 
     /**
-     * H1: the address a verification of $userId would prove NOW: the wallet
-     * sign-up's pending address while user_email is still the wallet
-     * placeholder (applyPendingSignupEmail then moves it into user_email),
+     * H1: the address a verification of $userId would prove NOW: the
+     * sign-up's pending address while user_email is still the stand-in one
+     * (applyPendingSignupEmail then moves it into user_email),
      * and user_email in every other case, including a pending address left
      * behind after user_email changed. '' when there is no such user.
      *
@@ -1378,6 +1395,20 @@ final class AuthSupport
 
         return 'wallet-' . substr(hash_hmac('sha256', strtolower($walletAddress), $salt), 0, 16)
             . '@' . \BCC\Trust\Core\Services\AccountRecoveryService::PLACEHOLDER_EMAIL_DOMAIN;
+    }
+
+    /**
+     * A stand-in address for an account whose typed address still waits for
+     * its owner, and which has no wallet to derive one from (a sign-up with a
+     * provider that confirmed no address). Random, so it says nothing about
+     * the provider account. It needs no fixed value: a second sign-up with the
+     * same provider account is refused by that account (OAuthIdentity), not by
+     * the address.
+     */
+    public static function newPlaceholderEmail(): string
+    {
+        return 'signup-' . bin2hex(random_bytes(16))
+            . '@' . AccountRecoveryService::PLACEHOLDER_EMAIL_DOMAIN;
     }
 
     // ── 2FA OTP / challenge-token helpers ─────────────────────────────

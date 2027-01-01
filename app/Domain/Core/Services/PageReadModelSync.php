@@ -136,29 +136,20 @@ final class PageReadModelSync
     }
 
     /**
-     * Somebody started or stopped watching this member. Watching a page is
-     * watching its owner, so the number of every page they own moved.
-     */
-    public static function onWatchersChanged(int $ownerId): void
-    {
-        $pages = $ownerId > 0 ? (new WatchingRepository())->findPageCandidatesByUserIds([$ownerId]) : [];
-        foreach ($pages[$ownerId] ?? [] as $page) {
-            self::markDirty((int) $page->page_id);
-        }
-    }
-
-    /**
-     * The owner hid or showed their number of watchers.
+     * The owner hid or showed their number of watchers, which their pages
+     * follow.
      *
      * @param list<string> $changed
      */
     public static function onPrivacyChanged(int $userId, array $changed): void
     {
-        if (in_array(CountPrivacy::FLAG_FOLLOWERS, $changed, true)) {
-            self::onWatchersChanged($userId);
+        if ($userId <= 0 || !in_array(CountPrivacy::FLAG_FOLLOWERS, $changed, true)) {
+            return;
+        }
+        foreach ((new WatchingRepository())->findPageCandidatesByUserIds([$userId])[$userId] ?? [] as $page) {
+            self::markDirty((int) $page->page_id);
         }
     }
-
 
     /**
      * Score recalculated (cron, moderation) — sync immediately.
@@ -211,11 +202,15 @@ final class PageReadModelSync
      */
     public static function onDailySync(): void
     {
+        $run = (string) current_action(); // before the work: see withhold()
         if (!\BCC\Core\DB\AdvisoryLock::acquire('bcc_cron_read_model_sync', 0)) {
+            CronHealthSnapshot::withhold($run);
             return;
         }
         try {
-            Plugin::instance()->pageReadModelRepository()->syncAll();
+            if (!Plugin::instance()->pageReadModelRepository()->runFullSync()['list_read']) {
+                CronHealthSnapshot::recordFailure('bcc_trust_daily_maintenance', $run); // logged there
+            }
         } finally {
             \BCC\Core\DB\AdvisoryLock::release('bcc_cron_read_model_sync');
         }
@@ -269,6 +264,7 @@ final class PageReadModelSync
         $lockKey = 'bcc_rm_deferred_sync';
         if (!\BCC\Core\DB\AdvisoryLock::acquire($lockKey, 0)) {
             // Another worker is already processing this tick. Skip.
+            CronHealthSnapshot::withhold((string) current_action());
             return;
         }
 

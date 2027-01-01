@@ -81,11 +81,15 @@ namespace {
     if (!class_exists('BccSecretPageListWpdb', false)) {
         final class BccSecretPageListWpdb
         {
+            use \BCC\Trust\Tests\Support\WpdbFailedStatement;
+
             public string $prefix     = 'wp_';
             public string $usermeta = 'wp_usermeta';
             public string $posts      = 'wp_posts';
             public string $postmeta   = 'wp_postmeta';
             public string $last_error = '';
+            public int $insert_id = 0;
+            public int $rows_affected = 0;
             /** @var mixed */
             public $last_result = [];
 

@@ -20,6 +20,9 @@ use PHPUnit\Framework\TestCase;
  * It also reports nothing when a file stays. The PeepSoUser double below
  * works on real files in a temp folder, and the cache class is the real one.
  *
+ * DELETE /me/profile/cover answers in the same way. PeepSo forgets a cover's
+ * hash even when the file stays, so a failed removal has to bring it back.
+ *
  * A success goes on to build the profile view-model, which needs far more of
  * WordPress than this harness has, so `null` here means "got past the
  * removal without an error answer".
@@ -57,6 +60,11 @@ final class RemovedAvatarForgetsItsAddressTest extends TestCase
                 {
                     $GLOBALS['__av']['cache_deleted'][] = $hook . '|' . implode(',', $args);
                 }
+                function update_user_meta(int $userId, string $key, $value): bool
+                {
+                    $GLOBALS['__bcc_susp_fixture']['user_meta'][$userId][$key] = $value;
+                    return true;
+                }
                 final class PeepSoUser
                 {
                     public static function get_instance(int $id): self { return new self(); }
@@ -66,7 +74,22 @@ final class RemovedAvatarForgetsItsAddressTest extends TestCase
                         if ($GLOBALS['__av']['mode'] === 'throws') {
                             throw new \RuntimeException('simulated');
                         }
-                        foreach (glob($this->get_image_dir() . '*avatar*.jpg') ?: [] as $file) {
+                        $this->unlink('*avatar*.jpg');
+                    }
+                    public function delete_cover_photo(): bool
+                    {
+                        $meta = &$GLOBALS['__bcc_susp_fixture']['user_meta'][7];
+                        $hash = $meta['peepso_cover_hash'] ?? '';
+                        $this->unlink($hash . '-cover*.jpg');
+                        unset($meta['peepso_cover_hash']);
+                        if ($GLOBALS['__av']['mode'] === 'throws') {
+                            throw new \RuntimeException('simulated');
+                        }
+                        return true;
+                    }
+                    private function unlink(string $files): void
+                    {
+                        foreach (glob($this->get_image_dir() . $files) ?: [] as $file) {
                             if ($GLOBALS['__av']['mode'] !== basename($file)) {
                                 unlink($file);
                             }
@@ -107,10 +130,25 @@ final class RemovedAvatarForgetsItsAddressTest extends TestCase
         $GLOBALS['__bcc_susp_fixture']['user_meta'][self::USER]['peepso_avatar_hash'] = $hash;
     }
 
-    private static function remove(): ?\WP_REST_Response
+    private function cover(string $hash): void
+    {
+        $prefix = $hash === '' ? '' : $hash . '-';
+        foreach (['cover.jpg', 'cover-750.jpg'] as $name) {
+            file_put_contents($this->dir . $prefix . $name, 'x');
+        }
+        $GLOBALS['__bcc_susp_fixture']['user_meta'][self::USER]['peepso_cover_hash'] = $hash;
+    }
+
+    private static function coverHash(): ?string
+    {
+        return $GLOBALS['__bcc_susp_fixture']['user_meta'][self::USER]['peepso_cover_hash'] ?? null;
+    }
+
+    /** @param 'deleteAvatar'|'deleteCover' $route */
+    private static function remove(string $route = 'deleteAvatar'): ?\WP_REST_Response
     {
         try {
-            $res = (new MyProfileEndpoint())->deleteAvatar(new \WP_REST_Request());
+            $res = (new MyProfileEndpoint())->$route(new \WP_REST_Request());
         } catch (\Throwable $e) {
             return null; // reached the view-model
         }
@@ -165,6 +203,75 @@ final class RemovedAvatarForgetsItsAddressTest extends TestCase
         $GLOBALS['__av']['mode'] = 'throws';
 
         self::assertRefused(self::remove());
+    }
+
+    public function testARemovedCoverIsGone(): void
+    {
+        $this->picture('abc123');
+        $this->cover('def456');
+
+        self::assertNull(self::remove('deleteCover'), 'no error answer');
+        self::assertSame([], glob($this->dir . '*cover*'));
+        self::assertCount(3, (array) glob($this->dir . '*avatar*'), 'the profile picture stays');
+        self::assertNull(self::coverHash());
+        self::assertContains('bcc_core:user_media|cover:' . self::USER, $GLOBALS['__av']['cache_deleted']);
+        self::assertSame([], $GLOBALS['__av']['errors']);
+    }
+
+    public function testAMemberWithoutACoverIsNotAnError(): void
+    {
+        self::assertNull(self::remove('deleteCover'));
+        self::assertNull(self::coverHash());
+        self::assertSame([], $GLOBALS['__av']['errors']);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function coverFilesThatStay(): iterable
+    {
+        yield 'the full size' => ['def456-cover.jpg'];
+        yield 'the small one' => ['def456-cover-750.jpg'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('coverFilesThatStay')]
+    public function testACoverFileThatStaysIsAnErrorAndTheNextTryRemovesIt(string $stays): void
+    {
+        $this->cover('def456');
+        $GLOBALS['__av']['mode'] = $stays;
+
+        self::assertCoverRefused(self::remove('deleteCover'));
+        self::assertSame('def456', self::coverHash());
+
+        $GLOBALS['__av']['mode'] = 'ok';
+        self::assertNull(self::remove('deleteCover'));
+        self::assertSame([], glob($this->dir . '*'));
+        self::assertNull(self::coverHash());
+    }
+
+    public function testACoverWithoutAHashThatStaysIsAnError(): void
+    {
+        $this->cover('');
+
+        self::assertCoverRefused(self::remove('deleteCover'));
+        self::assertNull(self::coverHash());
+    }
+
+    public function testAnExceptionWhileRemovingACoverIsAnError(): void
+    {
+        $this->cover('def456');
+        $GLOBALS['__av']['mode'] = 'throws';
+
+        self::assertCoverRefused(self::remove('deleteCover'));
+        self::assertNull(self::coverHash(), 'no file is left to find');
+    }
+
+    private static function assertCoverRefused(?\WP_REST_Response $res): void
+    {
+        self::assertNotNull($res, 'a removal that did not happen is not a success');
+        self::assertSame(500, $res->get_status());
+        self::assertSame('bcc_internal_error', $res->get_data()['error']['code'] ?? null);
+        self::assertStringContainsString('cover photo', $res->get_data()['error']['message'] ?? '');
+        self::assertCount(1, $GLOBALS['__av']['errors'], 'logged once, as an error');
+        self::assertContains('bcc_core:user_media|cover:' . self::USER, $GLOBALS['__av']['cache_deleted']);
     }
 
     private static function assertRefused(?\WP_REST_Response $res): void

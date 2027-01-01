@@ -52,6 +52,9 @@ use BCC\Core\Media\ImageNormaliser;
 use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\BearerAuth;
+use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\Support\ReservedWords;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -252,10 +255,22 @@ final class MyProfileEndpoint
             // unacceptable value is a hard 422 (the user is explicitly
             // choosing a name; silently substituting the handle would
             // be a lie), with the reason spelled out.
-            if (\BCC\Trust\Core\REST\Auth\AuthSupport::sanitizePublicDisplayName($display) === '') {
+            if (\BCC\Trust\Core\REST\Auth\AuthSupport::sanitizePublicDisplayName($display, true) === '') {
                 return ApiResponse::error(
                     'bcc_invalid_request',
                     'Display names cannot contain "@" or start with the reserved "u_" prefix.',
+                    422
+                );
+            }
+            // Staff may use these words, and a name saved before this rule
+            // may be sent again unchanged.
+            if (ReservedWords::inName($display)
+                && !BearerAuth::userIsAdmin($userId)
+                && !self::isStoredName($userId, $display)
+            ) {
+                return ApiResponse::error(
+                    'bcc_display_name_reserved',
+                    'Display names can\'t use the words "admin" or "support".',
                     422
                 );
             }
@@ -272,6 +287,14 @@ final class MyProfileEndpoint
         }
 
         return self::userResponse($userId);
+    }
+
+    /** True when $display is the name $userId already has, as the API hands it out. */
+    private static function isStoredName(int $userId, string $display): bool
+    {
+        $user = get_userdata($userId);
+
+        return $user !== false && PlainTextFields::decode((string) $user->display_name) === PlainTextFields::decode($display);
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -372,7 +395,7 @@ final class MyProfileEndpoint
         $failure = null;
         try {
             $peepso->delete_avatar();
-            if (self::hasAvatarFile($peepso, $userId)) {
+            if (self::hasPictureFile($peepso, self::pictureHash($userId, 'avatar'), ['avatar.jpg', 'avatar-full.jpg', 'avatar-orig.jpg'])) {
                 $failure = 'a picture file is still there';
             }
         } catch (\Throwable $e) {
@@ -480,16 +503,38 @@ final class MyProfileEndpoint
             return $peepso;
         }
 
+        // Read first: PeepSo forgets the hash even when a file stays.
+        $hash    = self::pictureHash($userId, 'cover');
+        $failure = null;
         try {
             $peepso->delete_cover_photo();
         } catch (\Throwable $e) {
-            \BCC\Core\Log\Logger::warning('[MyProfileEndpoint] cover delete failed', [
-                'user_id' => $userId,
-                'error'   => $e->getMessage(),
-            ]);
-            // Non-fatal — idempotent.
+            $failure = $e->getMessage();
+        }
+        if (self::hasPictureFile($peepso, $hash, ['cover.jpg', 'cover-750.jpg'])) {
+            $failure ??= 'a picture file is still there';
+            if ($hash !== '') {
+                // Without it the next try would not find the file.
+                update_user_meta($userId, 'peepso_cover_hash', $hash);
+            }
         }
 
+        // Also after a failure: part of the files may be gone.
+        PeepSoMediaCache::bust($userId);
+
+        if ($failure !== null) {
+            \BCC\Core\Log\Logger::error('[MyProfileEndpoint] cover delete failed', [
+                'user_id' => $userId,
+                'error'   => $failure,
+            ]);
+            return ApiResponse::error(
+                'bcc_internal_error',
+                'Could not remove cover photo. Please try again.',
+                500
+            );
+        }
+
+        // A member without a cover lands here too: nothing to remove is a success.
         return self::userResponse($userId);
     }
 
@@ -615,22 +660,31 @@ final class MyProfileEndpoint
     }
 
     /**
-     * Whether one of the three files PeepSo keeps for a member's picture is
-     * on disk. PeepSoUser::delete_avatar() reports nothing, so this is how
-     * deleteAvatar() learns that a file could not be deleted.
+     * Whether one of the files PeepSo keeps for a member's picture is on
+     * disk. PeepSo doesn't report a file it could not delete, so this is how
+     * deleteAvatar() and deleteCover() learn of it.
+     *
+     * @param list<string> $names
      */
-    private static function hasAvatarFile(\PeepSoUser $peepso, int $userId): bool
+    private static function hasPictureFile(\PeepSoUser $peepso, string $hash, array $names): bool
     {
-        $hash   = get_user_meta($userId, 'peepso_avatar_hash', true);
-        $prefix = $peepso->get_image_dir() . (is_string($hash) && $hash !== '' ? $hash . '-' : '');
+        $prefix = $peepso->get_image_dir() . ($hash !== '' ? $hash . '-' : '');
 
-        foreach (['avatar.jpg', 'avatar-full.jpg', 'avatar-orig.jpg'] as $name) {
+        foreach ($names as $name) {
             if (file_exists($prefix . $name)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /** @param 'avatar'|'cover' $picture */
+    private static function pictureHash(int $userId, string $picture): string
+    {
+        $hash = get_user_meta($userId, "peepso_{$picture}_hash", true);
+
+        return is_string($hash) ? $hash : '';
     }
 
     /**

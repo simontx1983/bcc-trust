@@ -21,11 +21,12 @@
  * `photo_count` and `cover_url` cover the photos this viewer may see: a
  * photo follows the audience of the post it came from
  * ({@see PeepSoAlbumAccess::sourcePostIdsFor()}). The owner's own list
- * counts every photo. When that audience cannot be read the answer is
- * 503 `bcc_unavailable`, never a low count or a missing cover.
+ * counts every photo. When the albums or that audience cannot be read the
+ * answer is 503 `bcc_unavailable`, never "no albums", a low count or a
+ * missing cover.
  *
  * Per §1: no raw $wpdb here. All DB reads route through
- * {@see PeepSoAlbumRepository::getAlbumsByOwner()}.
+ * {@see PeepSoAlbumRepository::getAlbumsByOwnerOrUnknown()}.
  *
  * @package BCC\Trust\Core\REST
  * @since   §3.1 Photos extension (2026-05-14)
@@ -55,6 +56,7 @@ if (!defined('ABSPATH')) {
 final class UserAlbumsEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
+    private const UNAVAILABLE     = 'Albums are temporarily unavailable. Please try again.';
 
     public static function register(): void
     {
@@ -99,7 +101,11 @@ final class UserAlbumsEndpoint
         $isSelf   = ($viewerId > 0 && $viewerId === $targetId);
         $isFriend = PeepSoFriendGate::areFriends($viewerId, $targetId);
 
-        $rows = PeepSoAlbumRepository::getAlbumsByOwner($targetId);
+        $rows = PeepSoAlbumRepository::getAlbumsByOwnerOrUnknown($targetId);
+        if ($rows === null) {
+            Logger::warning('[UserAlbumsEndpoint] albums unreadable; answering 503', ['owner_id' => $targetId]);
+            return FeedUnavailable::response(self::UNAVAILABLE);
+        }
         if ($rows === []) {
             return $this->respond([]);
         }
@@ -141,7 +147,7 @@ final class UserAlbumsEndpoint
                 // An unreadable audience is logged where it is read.
                 Logger::warning('[UserAlbumsEndpoint] photo counts or covers unreadable; answering 503', ['owner_id' => $targetId]);
             }
-            return FeedUnavailable::response('Albums are temporarily unavailable. Please try again.');
+            return FeedUnavailable::response(self::UNAVAILABLE);
         }
 
         foreach ($albums as $row) {

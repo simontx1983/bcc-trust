@@ -23,10 +23,10 @@ namespace BCC\Core\Permissions {
                 return true;
             }
 
-            /** null = unknown, as the real one answers when it cannot read. */
+            /** From $GLOBALS['__bcc_susp']; else null = unknown, as the real one answers when it cannot read. */
             public static function suspensionState(?int $userId = null, bool $allowAdminBypass = true): ?bool
             {
-                return null;
+                return $GLOBALS['__bcc_susp'][(int) $userId] ?? null;
             }
         }
     }
@@ -231,6 +231,12 @@ namespace {
             public function get_error_data(): mixed { return $this->data; }
         }
     }
+    if (!function_exists('wp_get_environment_type')) {
+        function wp_get_environment_type(): string
+        {
+            return 'production';
+        }
+    }
     // F-294 timing parity: count the password hashes a request pays.
     if (!function_exists('wp_hash_password')) {
         function wp_hash_password(string $password): string
@@ -282,7 +288,7 @@ namespace {
                 'display'    => (string) ($data['display_name'] ?? ''),
                 'registered' => time(),
             ];
-            $GLOBALS['__bcc_ph']['passwords'][$id] = (string) $data['user_pass'];
+            $GLOBALS['__bcc_ph']['passwords'][$id] = trim((string) $data['user_pass']); // as wp_hash_password() stores it
             foreach ((array) ($data['meta_input'] ?? []) as $k => $v) {
                 $GLOBALS['__bcc_ph']['meta'][$id][$k] = (string) $v;
             }
@@ -315,7 +321,7 @@ namespace {
     if (!function_exists('reset_password')) {
         function reset_password(\WP_User $user, string $password): void
         {
-            $GLOBALS['__bcc_ph']['passwords'][$user->ID] = $password;
+            $GLOBALS['__bcc_ph']['passwords'][$user->ID] = trim($password); // as wp_hash_password() stores it
             unset($GLOBALS['__bcc_ph']['reset_keys'][$user->ID]);
         }
     }

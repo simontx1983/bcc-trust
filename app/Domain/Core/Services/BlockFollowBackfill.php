@@ -16,7 +16,8 @@
  *   apply() — sever each planned pair. Idempotent: a pair with no follow
  *             left is a no-op, so a re-run is safe.
  *
- * Page follows are not touched (F-29: only member-to-member follows).
+ * It looks for member-to-member follows only. A block made today also ends
+ * the watches of the other one's pages, and a pair severed here gets the same.
  * Entry point: `wp bcc-trust block-follows backfill` only.
  *
  * @package BCC\Trust\Core\Services
