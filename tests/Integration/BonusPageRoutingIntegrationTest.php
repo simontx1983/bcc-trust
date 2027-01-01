@@ -535,6 +535,40 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         self::assertEqualsWithDelta(self::SIGNALS, $this->bonus(self::OLDER), 0.0001);
     }
 
+    // ── the best wallet per network ─────────────────────────────────────
+
+    /**
+     * The live recompute and the retry read the same rows and must agree,
+     * also after the best wallet is gone.
+     */
+    public function testBothPathsCountTheBestWalletPerNetworkAndFallToTheNextBest(): void
+    {
+        $best   = ['chain' => 'solana', 'score_contribution' => '2.50'];
+        $others = [
+            ['chain' => 'solana', 'score_contribution' => '1.50'],
+            ['chain' => 'solana', 'score_contribution' => '1.50'],
+            ['chain' => 'ethereum', 'score_contribution' => '0.75'],
+        ];
+
+        foreach ([[[$best, ...$others], 3.25], [$others, 2.25]] as [$rows, $expected]) {
+            foreach (['live', 'retry'] as $path) {
+                $this->purge();
+                $GLOBALS['__bcc_test_object_cache'] = [];
+                $this->row(self::OLDER, self::OWNER, 50.0);
+                wp_cache_set('signals_user_' . self::OWNER, $rows, 'bcc_onchain_signals');
+
+                if ($path === 'live') {
+                    BonusService::recomputeAndApply(self::OLDER, self::OWNER);
+                } else {
+                    BonusRetryService::queue(self::OLDER, 0.0);
+                    BonusRetryService::processAll();
+                }
+
+                self::assertEqualsWithDelta($expected, $this->bonus(self::OLDER), 0.0001, $path);
+            }
+        }
+    }
+
     // ── owner-0: the whole release ──────────────────────────────────────
 
     public function testAReleasedPageLeavesItsOwnerAndTheirBonusMovesToAPageTheyStillOwn(): void
