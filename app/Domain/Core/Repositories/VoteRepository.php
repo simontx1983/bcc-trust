@@ -19,6 +19,8 @@ use Exception;
 use BCC\Trust\Core\Exceptions\RepositoryException;
 use BCC\Trust\Core\Support\SiteClock;
 use BCC\Trust\Core\Security\TransactionManager;
+use BCC\Trust\Disputes\Domain\DisputeStatus;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -107,29 +109,6 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
  *   reputation_tier: string|null,
  *   trust_rank: float|numeric-string|null
  * }
- * @phpstan-type VoteByVoterRow object{
- *   id: int|numeric-string,
- *   voter_user_id: int|numeric-string,
- *   page_id: int|numeric-string,
- *   category_id: int|numeric-string,
- *   vote_type: int|numeric-string,
- *   weight: float|numeric-string,
- *   vested_weight: float|numeric-string,
- *   fraud_score_at_vote: int|numeric-string|null,
- *   vesting_stage: int|numeric-string,
- *   vesting_started_at: string|null,
- *   fully_vested_at: string|null,
- *   weight_corrected_at: string|null,
- *   reason: string|null,
- *   explanation: string|null,
- *   status: int|numeric-string,
- *   ip_address: string|null,
- *   created_at: string,
- *   updated_at: string,
- *   page_title: string|null,
- *   page_score: float|numeric-string|null,
- *   page_tier: string|null
- * }
  * @phpstan-type VoteDistributionByTierRow object{
  *   reputation_tier: string|null,
  *   vote_count: int|numeric-string,
@@ -163,7 +142,7 @@ class VoteRepository {
     public const STATUS_REMOVED            = 0;
     /** Live vote — the only status any score/feed reader counts. */
     public const STATUS_ACTIVE             = 1;
-    /** Removed by accepted dispute adjudication — re-vote blocked. */
+    /** Removed by an accepted dispute: a new downvote is blocked, an upvote isn't. */
     public const STATUS_DISPUTE_REMOVED    = 2;
     /**
      * Removed by moderation (admin clear, ring invalidation, account
@@ -291,6 +270,34 @@ class VoteRepository {
     }
 
     /**
+     * A member's own rows on one page, WHATEVER their status, read from the
+     * table and never from the cache. Normally one row; older pages can have
+     * one per category.
+     *
+     * @return list<array{id: int, status: int, created_at: string}>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function findRowsOfMemberOnPage(int $voterId, int $pageId): array
+    {
+        global $wpdb;
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT id, status, created_at FROM {$this->table}
+              WHERE voter_user_id = %d AND page_id = %d
+              ORDER BY id ASC
+              LIMIT 50",
+            $voterId,
+            $pageId
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): array => [
+            'id'         => (int) ($row->id ?? 0),
+            'status'     => (int) ($row->status ?? -1),
+            'created_at' => (string) ($row->created_at ?? ''),
+        ], $rows);
+    }
+
+    /**
      * Lock the vote row FOR UPDATE and report whether it is still active.
      *
      * IMPORTANT: uses SELECT … FOR UPDATE and therefore MUST be called from
@@ -310,9 +317,12 @@ class VoteRepository {
      * deadlock) instead of answering "the vote is no longer active". false
      * means only that no active vote row has that id.
      *
+     * @param bool $downvote it has to be a downvote as well: a new dispute is
+     *                       only ever about one, and its writer can change the
+     *                       review until the row is locked here
      * @throws RepositoryReadFailure when the read did not run
      */
-    public function lockActiveForDispute(int $voteId): bool
+    public function lockActiveForDispute(int $voteId, bool $downvote = false): bool
     {
         // Runtime guard: SELECT … FOR UPDATE below requires an active transaction.
         if (!\BCC\Trust\Core\Security\TransactionGuard::inside(__METHOD__)) {
@@ -328,7 +338,7 @@ class VoteRepository {
 
         global $wpdb;
         $locked = self::runReadRow((string) $wpdb->prepare(
-            "SELECT id FROM {$this->table} WHERE id = %d AND status = 1 LIMIT 1 FOR UPDATE",
+            "SELECT id FROM {$this->table} WHERE id = %d AND status = 1" . ($downvote ? ' AND vote_type < 0' : '') . ' LIMIT 1 FOR UPDATE',
             $voteId
         ), __FUNCTION__, true);
 
@@ -448,18 +458,14 @@ class VoteRepository {
     /**
      * Set the long-form `explanation` body on a single vote row.
      *
-     * Per §D2 reviews this is the persistence path for the review's
-     * paragraph-of-text — VoteService's castPageVote / VoteWriter
-     * write the gated trust signal (vote_type + weight + reason)
-     * inside a security-critical transaction, then PostsService
-     * follows up with this method to attach the long-form body.
-     *
-     * Two-step write rationale: keeping castPageVote untouched
-     * preserves its fraud / fan-in / sybil / idempotency invariants.
-     * If this update fails, the vote still stands as a degraded
-     * signal (a bare upvote/downvote) — recoverable from the UI.
+     * VoteWriter::write() calls it inside the vote's own transaction,
+     * while the vote row is locked: a dispute opened at
+     * that moment is about the finished review, and the text of a review
+     * never changes after its dispute was opened.
      *
      * Returns the number of rows affected (0 = vote_id not found).
+     *
+     * @throws RepositoryException when the write failed
      */
     public function setExplanation(int $voteId, string $explanation): int
     {
@@ -475,12 +481,15 @@ class VoteRepository {
             ['%s'],
             ['%d']
         );
+        if ($rows === false) {
+            throw new RepositoryException('VoteRepository::setExplanation failed: ' . $wpdb->last_error);
+        }
 
         // Bust the per-vote cache so subsequent getById reflects the
         // new body without waiting for the 60s TTL.
-        wp_cache_delete("vote_{$voteId}", self::CACHE_GROUP);
+        $this->bustVoteCache($voteId);
 
-        return is_int($rows) ? $rows : 0;
+        return $rows;
     }
 
     // lockForUpdate() removed — dead code. lockAllForUpdate() is the live method.
@@ -597,9 +606,10 @@ class VoteRepository {
      * breaking atomicity with the score update.
      *
      * @param array<string, mixed> $data
+     * @param bool $membersOnly the disputes say that only members, never staff, found the removed downvote unfair
      * @return array{vote_id:int,was_inserted:bool,vote_type_changed:bool,weight_changed:bool,previous_vote_type:int|null,previous_weight:float,previous_applied_weight:float}
      */
-    public function upsertRaw( array $data ): array {
+    public function upsertRaw( array $data, bool $membersOnly = false ): array {
         // Runtime assertion: this method's FOR UPDATE lock is only
         // meaningful inside an outer transaction. In autocommit mode the
         // row lock releases immediately, re-opening the double-insert
@@ -624,7 +634,7 @@ class VoteRepository {
         $now      = current_time( 'mysql' );
         $voteData = $this->normaliseVoteData( $data );
 
-        return $this->executeUpsert( $voteData, $now );
+        return $this->executeUpsert( $voteData, $now, $membersOnly );
     }
 
     /**
@@ -1091,33 +1101,6 @@ class VoteRepository {
     }
 
     /**
-     * Get votes by voter.
-     *
-     * @return object[]
-     * @phpstan-return list<VoteByVoterRow>
-     */
-    public function getByVoter( int $voterId, int $limit = 20 ): array {
-        global $wpdb;
-
-        return $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT v.id, v.voter_user_id, v.page_id, v.category_id, v.vote_type, v.weight, v.vested_weight, v.fraud_score_at_vote, v.vesting_stage, v.vesting_started_at, v.fully_vested_at, v.weight_corrected_at, v.reason, v.explanation, v.status, v.ip_address, v.created_at, v.updated_at, p.post_title as page_title,
-                        s.total_score as page_score,
-                        s.reputation_tier as page_tier
-                 FROM {$this->table} v
-                 LEFT JOIN {$wpdb->posts} p ON v.page_id = p.ID
-                 LEFT JOIN " . \BCC\Trust\Core\Database\TableRegistry::scores() . " s ON v.page_id = s.page_id
-                 WHERE v.voter_user_id = %d
-                   AND v.status        = 1
-                 ORDER BY v.created_at DESC
-                 LIMIT %d",
-                $voterId,
-                $limit
-            )
-        );
-    }
-
-    /**
      * Paginated review list for the §V1.5 /users/:handle/reviews tab.
      *
      * Joins post_name + post_type so the service can compose `subject_handle`
@@ -1536,6 +1519,116 @@ class VoteRepository {
     }
 
     /**
+     * A downvote that counts now: active, and not hidden by staff. AND it
+     * into a WHERE clause; `$alias` is the votes table's alias there.
+     */
+    public function countingDownvote(string $alias): string
+    {
+        return "{$alias}.status = 1 AND {$alias}.vote_type < 0 AND " . $this->hiddenReviewExclusion($alias);
+    }
+
+    /**
+     * How many downvotes disputableForPage() has for this page.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public function countDisputableForPage(int $pageId): int
+    {
+        global $wpdb;
+
+        return (int) self::runReadVar((string) $wpdb->prepare(
+            "SELECT COUNT(*) FROM {$this->table} v
+              WHERE v.page_id = %d AND " . $this->countingDownvote('v'),
+            $pageId
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * The downvotes the owner of a page may choose from to open a dispute,
+     * newest first. `weight` is what the downvote really counts for.
+     *
+     * @return list<array{id: int, voter_user_id: int, weight: float, reason: string, created_at: string|null}>
+     * @throws RepositoryReadFailure
+     */
+    public function disputableForPage(int $pageId, int $limit, int $offset): array
+    {
+        global $wpdb;
+
+        /** @var list<object{id: numeric-string, voter_user_id: numeric-string, vested_weight: numeric-string, reason: string|null, created_at: string|null}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT v.id, v.voter_user_id, v.vested_weight, v.reason, v.created_at FROM {$this->table} v
+              WHERE v.page_id = %d AND " . $this->countingDownvote('v') . '
+              ORDER BY v.created_at DESC, v.id DESC
+              LIMIT %d OFFSET %d',
+            $pageId,
+            $limit,
+            $offset
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): array => [
+            'id'            => (int) $row->id,
+            'voter_user_id' => (int) $row->voter_user_id,
+            'weight'        => (float) $row->vested_weight,
+            'reason'        => (string) $row->reason,
+            'created_at'    => $row->created_at,
+        ], $rows);
+    }
+
+    /**
+     * Has staff hidden this review now? Ask only about a vote that exists.
+     *
+     * @throws RepositoryReadFailure also when there is no such vote
+     */
+    public function isReviewHidden(int $voteId): bool
+    {
+        global $wpdb;
+
+        $shown = self::runReadVar((string) $wpdb->prepare(
+            'SELECT CASE WHEN ' . $this->hiddenReviewExclusion('v') . " THEN 1 ELSE 0 END AS shown
+               FROM {$this->table} v
+              WHERE v.id = %d
+              LIMIT 1",
+            $voteId
+        ), __FUNCTION__, true);
+        if ($shown === null) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'there is no such vote');
+        }
+
+        return (int) $shown === 0;
+    }
+
+    /**
+     * The text of a downvote that is on the page now, or null when there is
+     * none: taken back, changed, removed, or hidden by staff. `text` is null
+     * for a downvote without words. As a review is shown: the long text, else
+     * the short reason.
+     *
+     * @return array{text: string|null}|null
+     * @throws RepositoryReadFailure
+     */
+    public function shownDownvoteText(int $voteId): ?array
+    {
+        global $wpdb;
+
+        $row = self::runReadRow((string) $wpdb->prepare(
+            "SELECT v.explanation, v.reason FROM {$this->table} v
+              WHERE v.id = %d AND " . $this->countingDownvote('v') . '
+              LIMIT 1',
+            $voteId
+        ), __FUNCTION__, true);
+        if ($row === null) {
+            return null;
+        }
+
+        $text = trim((string) ($row->explanation ?? ''));
+        if ($text === '') {
+            $text = trim((string) ($row->reason ?? ''));
+        }
+
+        return ['text' => $text !== '' ? $text : null];
+    }
+
+    /**
      * The review vote behind a REVIEW activity — the page whose score it
      * feeds and the voter whose trust-graph edge it feeds — or null when the
      * activity is not a review (or PeepSo's table is absent). The reverse of
@@ -1854,33 +1947,11 @@ class VoteRepository {
     }
 
     /**
-     * Get votes with fraud indicators using config threshold.
-     *
-     * @return object[]
-     */
-    public function getVotesWithFraud( int $pageId, ?float $minFraudScore = null ): array {
-        global $wpdb;
-
-        $minFraudScore = $minFraudScore ?? $this->fraudMedium;
-
-        return $wpdb->get_results( $wpdb->prepare(
-            "SELECT v.id, v.voter_user_id, v.page_id, v.category_id, v.vote_type, v.weight, v.vested_weight, v.fraud_score_at_vote, v.vesting_stage, v.vesting_started_at, v.fully_vested_at, v.weight_corrected_at, v.reason, v.explanation, v.status, v.ip_address, v.created_at, v.updated_at, u.display_name, ui.fraud_score, ui.risk_level, ui.automation_score
-             FROM {$this->table} v
-             JOIN " . \BCC\Trust\Core\Database\TableRegistry::userInfo() . " ui ON v.voter_user_id = ui.user_id
-             JOIN {$wpdb->users} u ON v.voter_user_id = u.ID
-             WHERE v.page_id      = %d
-               AND v.status       = 1
-               AND ui.fraud_score >= %f
-             ORDER BY ui.fraud_score DESC
-             LIMIT 500",
-            $pageId,
-            $minFraudScore
-        ) );
-    }
-
-
-    /**
      * Clean up old deleted votes using config.
+     *
+     * A row with an open dispute stays: when the member votes again the row is
+     * used again, and that is how an accepted dispute finds the new downvote.
+     * The next run after the dispute ended deletes it.
      *
      * Chunked so a large backlog (first cleanup after an outage, or after a
      * mass soft-delete) does not hold a long table-level write lock and
@@ -1903,13 +1974,18 @@ class VoteRepository {
         $maxIterations = 20;
         $total         = 0;
         $nowLocal      = SiteClock::now();
+        $disputes      = DisputeRepository::disputes_table();
 
         for ($i = 0; $i < $maxIterations; $i++) {
             $affected = $wpdb->query(
                 $wpdb->prepare(
                     "DELETE FROM {$this->table}
-                     WHERE (status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY))
-                        OR (status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY))
+                     WHERE ((status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY))
+                        OR (status = %d AND updated_at < DATE_SUB(%s, INTERVAL %d DAY)))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM {$disputes} d
+                            WHERE d.vote_id = {$this->table}.id AND d.status IN (" . DisputeStatus::OPEN_SQL . ")
+                       )
                      LIMIT %d",
                     // F-87 L3: updated_at is site-local; UTC_TIMESTAMP() is not.
                     self::STATUS_REMOVED,
@@ -1968,7 +2044,7 @@ class VoteRepository {
      * @param array<string, mixed> $voteData
      * @return array{vote_id:int,was_inserted:bool,vote_type_changed:bool,weight_changed:bool,previous_vote_type:int|null,previous_weight:float,previous_applied_weight:float}
      */
-    private function executeUpsert( array $voteData, string $now ): array {
+    private function executeUpsert( array $voteData, string $now, bool $membersOnly ): array {
         global $wpdb;
 
         // ① Acquire row-level write lock on the vote row (active or soft-deleted).
@@ -1980,6 +2056,8 @@ class VoteRepository {
         // Three outcomes are handled:
         //   A. Active row   (status = 1) → idempotent update or type-change update.
         //   B. Deleted row  (status = 0) → restore as a fresh vote (was_inserted = true).
+        //      A dispute-removed row (status = 2) too, but after a staff
+        //      decision only for an upvote.
         //   C. No row at all             → insert (was_inserted = true).
         $existing = $wpdb->get_row(
             $wpdb->prepare(
@@ -2028,12 +2106,17 @@ class VoteRepository {
         }
 
         // ── Case B1: Dispute-removed row (status = 2) ────────────────────────
-        // A previous vote was removed via accepted dispute adjudication. The
-        // voter is blocked from re-voting on this page to prevent abuse.
-        if ( $existing && (int) $existing->status === 2 ) {
-            throw new \BCC\Trust\Core\Exceptions\VoteEligibilityException(
-                'Your previous vote on this page was removed by dispute adjudication and cannot be recast.'
-            );
+        // An accepted dispute removed this member's downvote. They can't
+        // downvote the page again; VoteWriter already asked the disputes, and
+        // this is the same rule for a row whose dispute is not found. An
+        // upvote is a new vote and goes on to Case B, and so does a downvote
+        // when staff never found the old one unfair.
+        if ( $existing
+            && ! $membersOnly
+            && (int) $existing->status === self::STATUS_DISPUTE_REMOVED
+            && (int) $voteData['vote_type'] === -1
+        ) {
+            throw \BCC\Trust\Core\Exceptions\VoteEligibilityException::downvoteAfterDispute();
         }
 
         // ── Case B2: Moderation-removed row (status = 3) ─────────────────────
@@ -2048,11 +2131,12 @@ class VoteRepository {
             );
         }
 
-        // ── Case B: Soft-deleted row exists (status = 0) ─────────────────────
+        // ── Case B: Soft-deleted row exists (status = 0, or 2 as above) ──────
         // Restore it as a brand-new vote. The score delta must be applied as if
-        // this were an insertion, so was_inserted = true. The row's created_at is
+        // this were an insertion, so was_inserted = true: what the old vote added
+        // to the score was taken off when it was removed. The row's created_at is
         // reset so time-decay starts from now.
-        if ( $existing && (int) $existing->status === 0 ) {
+        if ( $existing && in_array( (int) $existing->status, [ self::STATUS_REMOVED, self::STATUS_DISPUTE_REMOVED ], true ) ) {
             $voteData['created_at'] = $now;
 
             $result = $wpdb->update(
@@ -2639,7 +2723,8 @@ class VoteRepository {
      *
      * The `status = $fromStatus` predicate is load-bearing: a row that is no
      * longer in the expected state (e.g. dispute-removed, or already
-     * restored) is never touched.
+     * restored) is never touched. A restore also leaves out a downvote that
+     * staff found unfair while it was removed.
      *
      * @param list<int> $voteIds
      * @return int Rows changed.
@@ -2651,6 +2736,9 @@ class VoteRepository {
         $ids     = self::positiveIds($voteIds);
         $changed = 0;
         $now     = current_time('mysql');
+        $fair    = $fromStatus === self::STATUS_MODERATION_REMOVED && $toStatus === self::STATUS_ACTIVE
+            ? ' AND ' . DisputeRepository::notFoundUnfairSql($this->table)
+            : '';
 
         foreach (array_chunk($ids, self::BULK_CHUNK) as $chunk) {
             $placeholders = implode(',', array_fill(0, count($chunk), '%d'));
@@ -2658,7 +2746,7 @@ class VoteRepository {
             $sql = self::preparedOrThrow($wpdb->prepare(
                 "UPDATE {$this->table}
                     SET status = %d, updated_at = %s
-                  WHERE id IN ({$placeholders}) AND status = %d",
+                  WHERE id IN ({$placeholders}) AND status = %d{$fair}",
                 ...array_merge([$toStatus, $now], $chunk, [$fromStatus])
             ), __METHOD__);
 
@@ -2679,7 +2767,8 @@ class VoteRepository {
     /**
      * How many of a voter's votes are moderation-removed and not yet purged —
      * exactly what VoteRemovalService::restoreModeratedVotesCastBy() would
-     * bring back. (cleanupOldDeleted() purges them once they are older than
+     * bring back, so without the downvotes staff found unfair.
+     * (cleanupOldDeleted() purges them once they are older than
      * MODERATION_RESTORE_WINDOW_DAYS.)
      *
      * @throws RepositoryException on database failure
@@ -2694,7 +2783,8 @@ class VoteRepository {
         $sql = self::preparedOrThrow($wpdb->prepare(
             "SELECT COUNT(*) FROM {$this->table}
               WHERE voter_user_id = %d
-                AND status = %d",
+                AND status = %d
+                AND " . DisputeRepository::notFoundUnfairSql($this->table),
             $voterId,
             self::STATUS_MODERATION_REMOVED
         ), __METHOD__);
@@ -2778,38 +2868,6 @@ class VoteRepository {
             }
         }
         return array_values($out);
-    }
-
-    /**
-     * Whether a page carries at least one active (contestable) downvote
-     * — an `vote_type = -1`, `status = 1` row. Feeds the §4.4
-     * `can_open_dispute` gate on the owner's own card: the dispute
-     * entry point only makes sense when there is a live downvote to
-     * contest. Bounded by the existing (page_id, status) index + an
-     * explicit LIMIT 1 (existence check, not a count).
-     *
-     * Mirrors the active-downvote predicate the DisputeController write
-     * path enforces per-vote (vote_type < 0, vote active); this is the
-     * page-scoped "any contestable downvote?" read for the view-model.
-     */
-    public function hasActiveDownvoteForPage(int $pageId): bool
-    {
-        if ($pageId <= 0) {
-            return false;
-        }
-
-        global $wpdb;
-
-        $existing = $wpdb->get_var($wpdb->prepare(
-            "SELECT id FROM {$this->table}
-             WHERE page_id = %d
-               AND vote_type = -1
-               AND status = 1
-             LIMIT 1",
-            $pageId
-        ));
-
-        return (bool) $existing;
     }
 
     /**
@@ -2921,7 +2979,7 @@ class VoteRepository {
      * Called from every mutation path (correctWeight, deletes) so
      * getById() can never return a stale row for up to CACHE_TTL seconds.
      */
-    private function bustVoteCache(int $voteId): void
+    public function bustVoteCache(int $voteId): void
     {
         wp_cache_delete("vote_{$voteId}", self::CACHE_GROUP);
     }

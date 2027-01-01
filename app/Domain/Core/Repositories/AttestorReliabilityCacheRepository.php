@@ -76,9 +76,13 @@ final class AttestorReliabilityCacheRepository
      * exists yet (operator not yet swept) — the caller falls back to a
      * live compute.
      *
+     * @param bool $throwOnReadFailure false: a failed read answers null, like
+     *     "no row yet". The sweep passes true: it carries the comparison
+     *     figure over from this row, so it must not mistake one for the other.
      * @return object|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
-    public function getByUserId(int $userId): ?object
+    public function getByUserId(int $userId, bool $throwOnReadFailure = false): ?object
     {
         if ($userId <= 0) {
             return null;
@@ -101,7 +105,10 @@ final class AttestorReliabilityCacheRepository
                 "SELECT " . self::COLUMNS . " FROM {$this->table} WHERE user_id = %d LIMIT 1",
                 $userId
             ), __FUNCTION__, true);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            if ($throwOnReadFailure) {
+                throw $e;
+            }
             return null;
         }
         $row = $rows[0] ?? null;

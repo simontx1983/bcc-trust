@@ -40,6 +40,8 @@ use BCC\Trust\Core\Services\Vote\VoteWeightCalculator;
 use BCC\Trust\Core\Services\Vote\VoteWriter;
 use BCC\Trust\Core\Support\CacheManager;
 use BCC\Trust\Core\ValueObjects\PageScore;
+use BCC\Trust\Disputes\DisputesPlugin;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 
 if (!defined('ABSPATH')) exit;
 
@@ -85,7 +87,8 @@ class VoteService {
         $this->eligibilityChecker = new VoteEligibilityChecker(
             $this->voteRepo,
             $this->reputationRepo,
-            $this->userInfoRepo
+            $this->userInfoRepo,
+            new VotingPoints($this->scoreRepo)
         );
         $this->weightCalculator   = new VoteWeightCalculator(
             \BCC\Trust\Core\Plugin::instance()->rankScoringConfig()
@@ -95,6 +98,25 @@ class VoteService {
             $this->scoreRepo,
             $this->userInfoRepo
         );
+    }
+
+    /**
+     * Read-only: may this member downvote this page, on top of reviewing it?
+     * {@see VoteEligibilityChecker::downvotePermission()}
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     */
+    public function downvotePermission(int $viewerId, int $pageId): array {
+        return $this->eligibilityChecker->downvotePermission($viewerId, $pageId);
+    }
+
+    /**
+     * Read-only: {@see VoteEligibilityChecker::ownReviewState()}
+     *
+     * @return array{disputed: bool, refusal: \BCC\Trust\Core\Exceptions\VoteEligibilityException|null}|null
+     */
+    public function ownReviewState(int $viewerId, int $pageId): ?array {
+        return $this->eligibilityChecker->ownReviewState($viewerId, $pageId);
     }
 
     /** @var string Idempotency cache group. */
@@ -147,6 +169,7 @@ class VoteService {
      * via VoteJobDispatcher after the transaction commits.
      *
      * @param array<string, mixed>|null $fingerprintData
+     * @param string|null $explanation the review's text; stored together with the vote, or neither is
      * @return array<string, mixed>
      */
     public function castPageVote(
@@ -154,7 +177,8 @@ class VoteService {
         int    $voteType,
         ?array $fingerprintData = null,
         ?string $reason = null,
-        string $idempotencyKey = ''
+        string $idempotencyKey = '',
+        ?string $explanation = null
     ): array {
         $voterId = get_current_user_id();
 
@@ -275,7 +299,7 @@ class VoteService {
 
         $writeResults = TransactionManager::run(function () use (
             $voterId, $pageId, $categoryIds, $pageOwnerId, $voteType, $weight,
-            $preCheckIsNewVoter, $downvoteReason
+            $preCheckIsNewVoter, $downvoteReason, $explanation
         ) {
             // Velocity cap is NO LONGER applied pre-emptively here. Doing so
             // consumed daily budget on idempotent retries (tab races) where
@@ -301,7 +325,8 @@ class VoteService {
                     $preCheckIsNewVoter,
                     $downvoteReason,
                     $preCappedWeight,
-                    $preCheckIsNewVoter && $isFirst  // only increment unique_voters on first category
+                    $preCheckIsNewVoter && $isFirst,  // only increment unique_voters on first category
+                    $isFirst ? $explanation : null
                 );
 
                 // Propagate the capped weight to subsequent category writes so
@@ -320,6 +345,8 @@ class VoteService {
         });
 
         $firstWriteResult = $writeResults[0];
+        // Again after the commit: a read in between could have kept the old row.
+        $this->voteRepo->bustVoteCache($firstWriteResult['vote_id']);
         $isNewVoter       = $firstWriteResult['was_inserted'];
 
         // ── Sync the read model BEFORE invalidating downstream caches ─────
@@ -427,13 +454,21 @@ class VoteService {
      * soft-deleted and the review text (`explanation`) is erased in the same
      * statement, inside the transaction below (VoteRepository::delete).
      *
+     * An open dispute about the review ends with it, in the same transaction,
+     * and the member then waits before writing a new one
+     * ({@see VoteEligibilityChecker::assertNoDisputeAgainst()}). They have to
+     * know that first: without $endDispute such a deletion is refused.
+     *
      * Locking order (must match VoteWriter::write):
-     *   1. Vote row  — FOR UPDATE via VoteRepository
-     *   2. Score row — reverseVoteDelta UPDATE
+     *   1. Disputes  — FOR UPDATE via DisputeRepository
+     *   2. Vote row  — FOR UPDATE via VoteRepository
+     *   3. Score row — reverseVoteDelta UPDATE
      *
      * @return array<string, mixed>
+     * @throws VoteEligibilityException code DELETION_ENDS_DISPUTE = ask the member first
+     * @throws \Exception               anything else: nothing was removed
      */
-    public function removePageVote(int $pageId): array {
+    public function removePageVote(int $pageId, bool $endDispute = false): array {
         $voterId = get_current_user_id();
 
         if (!$voterId) {
@@ -451,13 +486,31 @@ class VoteService {
 
         $pageOwnerId = $this->getPageOwnerId($pageId);
 
+        $openDisputes = static function () use ($voterId, $pageId, $endDispute): array {
+            $open = DisputeRepository::lockOpenAboutReviewOf($voterId, $pageId);
+            if ($open !== [] && !$endDispute) {
+                throw VoteEligibilityException::deletionEndsDispute();
+            }
+            return $open;
+        };
+
         $result = TransactionManager::run(function () use (
-            $voterId, $pageId
+            $voterId, $pageId, $openDisputes
         ) {
+            // Step 0: lock the disputes before the vote rows.
+            $openDisputes();
+
             // Step 1: acquire lock on ALL vote rows for this voter+page (FOR UPDATE)
             $lockedVotes = $this->voteRepo->lockAllForUpdate($voterId, $pageId);
             if (empty($lockedVotes)) {
                 throw new VoteEligibilityException('Vote row not found during removal.');
+            }
+
+            // Asked again: one may have been opened just before the vote rows
+            // were locked. None can be opened now.
+            $disputes = $openDisputes();
+            if ($disputes !== []) {
+                DisputesPlugin::instance()->disputeVoteService()->endForDeletedReview($disputes);
             }
 
             // Step 2: reverse score delta for each category (after vote locks are held)
@@ -488,10 +541,13 @@ class VoteService {
             // removed but the flag is not yet set for the cron to pick up.
             $this->scoreRepo->flagForRecalculation($pageId);
 
-            return ['removed' => true, 'locked_votes' => $lockedVotes];
+            return ['removed' => true, 'locked_votes' => $lockedVotes, 'disputes' => $disputes];
         });
 
         $lockedVotes = $result['locked_votes'];
+        if ($result['disputes'] !== []) {
+            DisputesPlugin::instance()->disputeVoteService()->reviewWasDeleted($result['disputes'], $voterId);
+        }
 
         // ── Sync the read model BEFORE invalidating downstream caches ─────
         // Same ordering rationale as castPageVote: PageEndpoint's cache bust
@@ -1196,36 +1252,6 @@ class VoteService {
     }
 
     /**
-     * Returns recent votes enriched with the voter's current fraud score and
-     * risk level. Each entry is a shallow array of the VoteByVoterRow columns
-     * plus `voter_fraud_score` and `voter_risk_level` — consumed by the
-     * `recent_votes` payload of getUserVoteSummary().
-     *
-     * Voter-enrichment fields cannot live on the VoteByVoterRow shape (they
-     * are not in the SQL), so the return type widens to associative arrays
-     * to carry the composed shape without mutating the repository result.
-     *
-     * @return list<array<string, mixed>>
-     */
-    public function getUserVotes(?int $userId = null, int $limit = 20): array {
-        $userId = $userId ?? get_current_user_id();
-        if (!$userId) return [];
-        $votes          = $this->voteRepo->getByVoter($userId, $limit);
-        $userInfo       = $this->userInfoRepo->getByUserId($userId);
-        $voterFraud     = $userInfo !== null ? $userInfo->fraud_score : 0;
-        $voterRiskLevel = $userInfo !== null ? $userInfo->risk_level  : 'unknown';
-
-        $enriched = [];
-        foreach ($votes as $vote) {
-            $row = (array) $vote;
-            $row['voter_fraud_score'] = $voterFraud;
-            $row['voter_risk_level']  = $voterRiskLevel;
-            $enriched[] = $row;
-        }
-        return $enriched;
-    }
-
-    /**
      * @return array<string, mixed>
      */
     public function getPageVoteStats(int $pageId): array {
@@ -1243,30 +1269,6 @@ class VoteService {
             'avg_downvote_weight'  => $counts['downvote_avg_weight'] ?? 0,
             'last_vote_at'         => $stats->last_vote_at,
             'has_fraud_alerts'     => $score ? $score->hasFraudAlerts() : false,
-        ];
-    }
-
-    /**
-     * @return object[]
-     */
-    public function getSuspiciousVotesForPage(int $pageId, float $minFraudScore = BCC_TRUST_FRAUD_MEDIUM): array {
-        return $this->voteRepo->getVotesWithFraud($pageId, $minFraudScore);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    public function getUserVoteSummary(int $userId): array {
-        $userInfo    = $this->userInfoRepo->getByUserId($userId);
-        $recentVotes = $this->getUserVotes($userId, 10);
-        $reputation  = $this->reputationRepo->getByUserId($userId);
-        return [
-            'user_id'          => $userId,
-            'total_votes_cast' => $userInfo ? $userInfo->votes_cast : 0,
-            'recent_votes'     => $recentVotes,
-            'voter_tier'       => $reputation->reputation_tier ?? 'neutral',
-            'fraud_score'      => $userInfo ? $userInfo->fraud_score : 0,
-            'risk_level'       => $userInfo ? $userInfo->risk_level  : 'unknown',
         ];
     }
 

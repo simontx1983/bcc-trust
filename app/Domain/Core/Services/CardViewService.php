@@ -40,6 +40,7 @@ namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Announcements\AnnouncementCapabilityResolver;
 use BCC\Trust\Core\Announcements\AnnouncementFeature;
+use BCC\Trust\Core\DTO\VotingPointsDTO;
 use BCC\Trust\Onchain\Services\DelegatorGroupView;
 use BCC\Trust\Onchain\Services\ValidatorClaimSupport;
 use BCC\Trust\Onchain\Services\ValidatorPageMinter;
@@ -47,12 +48,14 @@ use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
 use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\ReputationRepository;
-use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\CountPrivacy;
 use BCC\Trust\Core\Support\MemberCardPrefetcher;
 use BCC\Trust\Core\Support\MemberTargetAccess;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
+use BCC\Trust\Disputes\Services\DisputeVoteService;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PageCoverUrl;
@@ -156,7 +159,6 @@ final class CardViewService
     public function __construct(
         private readonly PageReadModelRepository $pageReadModelRepo,
         private readonly ReputationRepository $reputationRepo,
-        private readonly VoteRepository $voteRepo,
         private readonly Capability\CapabilityResolver $capabilityResolver,
         private readonly VoteService $voteService,
         private readonly EndorsementService $endorsementService,
@@ -192,11 +194,93 @@ final class CardViewService
      */
     public function getCard(string $type, string $id, int $viewerId): ?array
     {
-        return match ($type) {
+        $card = match ($type) {
             'validator', 'project', 'creator' => $this->getPageCard($type, $id, $viewerId),
             'member'                          => $this->getMemberCard($id, $viewerId),
             default                           => null,
         };
+
+        return $card === null ? null : $this->withOneCardPermissions($card, $viewerId);
+    }
+
+    /**
+     * The member card on that member's own profile: the list card plus the
+     * permissions of withOneCardPermissions().
+     *
+     * @param array<string, mixed>|null $prefetched
+     * @return array<string, mixed>|null
+     */
+    public function getMemberCardForProfile(int $userId, int $viewerId, ?array $prefetched): ?array
+    {
+        $card = $this->getMemberCardByUserId($userId, $viewerId, $prefetched);
+
+        return $card === null ? null : $this->withOneCardPermissions($card, $viewerId);
+    }
+
+    /**
+     * The two permissions that cost reads per page. Their forms only open
+     * from a page or a profile, so every list keeps what the builders set.
+     *
+     * `can_review_caution`: may this viewer give a caution review here, and
+     * with how many of their own points. Same answer as a click
+     * (VoteEligibilityChecker::downvotePermission()), behind `can_review`.
+     *
+     * `can_open_dispute`: for the owner, what would stop a new dispute now.
+     *
+     * @param array<string, mixed> $card
+     * @return array<string, mixed>
+     */
+    private function withOneCardPermissions(array $card, int $viewerId): array
+    {
+        $pageId = (int) ($card['review_target_id'] ?? $card['id']);
+        if ($card['permissions']['can_open_dispute']['allowed']) {
+            $card['permissions']['can_open_dispute'] = self::openDisputePermission($pageId, $viewerId);
+        }
+
+        $card = $this->withOwnReviewState($card, $viewerId, $pageId);
+
+        /** @var Permission $review */
+        $review = $card['permissions']['can_review'];
+
+        $card['permissions']['can_review_caution'] = $review['allowed']
+            ? $this->voteService->downvotePermission($viewerId, $pageId)
+            : VotingPointsDTO::onEntry($review, null);
+
+        return $card;
+    }
+
+    /**
+     * `viewer_review_disputed`: only ever about the viewer's own review. And
+     * `can_review` says no when a dispute about it would refuse the write,
+     * with `next_action_at` when a date ends that.
+     *
+     * When it could not be read, the field is absent and `can_review` stays:
+     * the write asks again. It is absent too when a dispute runs about a
+     * review that isn't there any more.
+     *
+     * @param array<string, mixed> $card
+     * @return array<string, mixed>
+     */
+    private function withOwnReviewState(array $card, int $viewerId, int $pageId): array
+    {
+        $hasReviewed = $card['viewer_has_reviewed'] === true;
+        if ($viewerId <= 0 || (!$hasReviewed && !$card['permissions']['can_review']['allowed'])) {
+            return $card;
+        }
+        $own = $this->voteService->ownReviewState($viewerId, $pageId);
+        if ($own === null) {
+            return $card;
+        }
+
+        if ($hasReviewed || !$own['disputed']) {
+            $card['viewer_review_disputed'] = $own['disputed'];
+        }
+        if ($own['refusal'] !== null && $card['permissions']['can_review']['allowed']) {
+            $card['permissions']['can_review'] = self::deny($own['refusal']->getMessage(), $own['refusal']->reason() ?? 'not_allowed')
+                + ['next_action_at' => $own['refusal']->nextActionAt];
+        }
+
+        return $card;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -868,9 +952,9 @@ final class CardViewService
                 : DivergenceStateClassifier::STATE_UNTESTED;
         } else {
             $hasActive   = $disputeId > 0
-                && \BCC\Trust\Disputes\Repositories\DisputeRepository::hasActiveDisputeForPage($disputeId);
+                && DisputeRepository::hasActiveDisputeForPage($disputeId);
             $activeCount = $disputeId > 0
-                ? \BCC\Trust\Disputes\Repositories\DisputeRepository::countActiveDisputesForPage($disputeId)
+                ? DisputeRepository::countActiveDisputesForPage($disputeId)
                 : 0;
 
             $state = $targetKind !== null
@@ -1483,7 +1567,7 @@ final class CardViewService
      * attest / edit) exist for communities regardless of auth state.
      * Signing in unlocks nothing here, so no `signin_required` copy.
      *
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private static function communityPermissions(): array
     {
@@ -1491,6 +1575,7 @@ final class CardViewService
         return [
             'can_watch'          => $na,
             'can_review'         => $na,
+            'can_review_caution' => null,
             'can_open_dispute'   => $na,
             'can_endorse'        => $na,
             'can_post_as_entity' => $na,
@@ -2745,18 +2830,17 @@ final class CardViewService
                 'can_watch'          => self::allow(),
                 // An unclaimed validator and the page's owner: $attestationFields has the answer.
                 'can_review'         => $this->writeReviewPermission($viewerId),
+                'can_review_caution' => null, // One card only: withOneCardPermissions().
                 // §4.4 can_open_dispute — the OWNER vote-dispute entry
-                // (DisputeCallout → OpenDisputeModal → POST /disputes).
-                // Mirrors the write gate exactly: DisputeController
-                // requires Permissions::owns_page and nothing else — no
-                // feature-ladder gate on the write path. owns_page
-                // resolves through PageOwnerResolver, request-cached and
-                // pre-primed on cards-list paths. This is the SOLE
-                // dispute gate — the retired can_dispute (a dead "§J
-                // attestation cast" that had no attestation kind) is gone.
-                'can_open_dispute'   => \BCC\Core\Permissions\Permissions::owns_page($targetId, $viewerId)
-                    ? self::allow()
-                    : self::deny(null, 'not_page_owner'),
+                // (DisputeCallout → OpenDisputeModal → POST /disputes). In
+                // a list it says only who owns the page (request-cached,
+                // primed there); one card says what would stop a new
+                // dispute, see withOneCardPermissions().
+                'can_open_dispute'   => match (\BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwner($targetId, $viewerId)) {
+                    true  => self::allow(),
+                    false => self::deny(null, 'not_page_owner'),
+                    null  => self::deny(null, 'unavailable'),
+                },
                 // §V1.5 — endorse eligibility is precomputed by
                 // EndorsementService::getEndorseEligibility, the READ-ONLY
                 // preflight for the vouch write path. It is vouch-aligned:
@@ -2933,7 +3017,7 @@ final class CardViewService
 
     /**
      * @param array<string, mixed>|null $prefetched MemberCardPrefetcher bundle on list paths
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private function resolveMemberPermissions(int $targetUserId, int $viewerId, ?array $prefetched = null): array
     {
@@ -2962,15 +3046,10 @@ final class CardViewService
                 'can_review'         => $isSelf
                     ? self::deny(null, 'self_action_blocked')
                     : $this->memberReviewPermission($targetUserId, $viewerId, $prefetched),
-                // §4.4 can_open_dispute — members are full trust subjects:
-                // a member viewing their OWN self-page can open a dispute
-                // when the self-page carries a contestable active downvote
-                // (vote_type=-1, status=1 on selfPageId). Non-owners never
-                // see can_open_dispute=true (the owner-only entry point).
-                // Mirrors the page-card owner gate, but member profiles
-                // have no claimer concept — ownership IS being the member,
-                // resolved zero-DB via the self-page id.
-                'can_open_dispute'   => $this->resolveMemberOpenDispute($targetUserId, $isSelf),
+                'can_review_caution' => null, // One card only: withOneCardPermissions().
+                // The same on a member's own page, whose owner is the
+                // member. Members can't dispute votes on each other.
+                'can_open_dispute'   => $isSelf ? self::allow() : self::deny(null, 'not_applicable'),
                 // Endorsements target page-cards (validator/project/creator)
                 // only. Members are followed/reviewed via different surfaces.
                 'can_endorse'        => self::deny(null, 'not_applicable'),
@@ -2993,34 +3072,29 @@ final class CardViewService
     }
 
     /**
-     * §4.4 can_open_dispute for a member self-page. Owner-only: a
-     * non-owner viewer never gets the dispute entry point (returns
-     * not_applicable, the locked member-card shape). The owner gets
-     * allow() iff their self-page carries a contestable active downvote
-     * (vote_type=-1, status=1), else a not-yet-applicable denial so the
-     * FE can hide the entry point until there is something to contest.
+     * May the owner of this page open a dispute now, and if not, why and
+     * until when. Same limits as POST /disputes.
      *
-     * id-duality: the downvote read keys on the member's self-page id
-     * (MemberSelfPageService::selfPageId), where votes/scores live — not
-     * the raw user id. ScoreRepository / VoteRepository are self-page
-     * aware (Architecture A), so this is the same predicate the
-     * DisputeController enforces per-vote, surfaced page-scoped.
-     *
-     * @return Permission
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, next_action_at: string|null}
      */
-    private function resolveMemberOpenDispute(int $targetUserId, bool $isSelf): array
+    private static function openDisputePermission(int $pageId, int $ownerId): array
     {
-        if (!$isSelf) {
-            return self::deny(null, 'not_applicable');
+        try {
+            $refusal = DisputeRepository::openingRefusal($pageId, $ownerId);
+        } catch (RepositoryReadFailure) {
+            $refusal = ['reason_code' => 'unavailable', 'next_action_at' => null];
         }
-        $selfPageId = MemberSelfPageService::selfPageId($targetUserId);
-        if ($selfPageId <= 0 || !$this->voteRepo->hasActiveDownvoteForPage($selfPageId)) {
-            // Owner, but nothing to contest yet — distinct from the
-            // not_applicable a non-owner gets so the FE can message
-            // "no contestable downvotes" vs hide the control entirely.
-            return self::deny(null, 'no_contestable_downvote');
+        if ($refusal === null) {
+            return self::allow() + ['next_action_at' => null];
         }
-        return self::allow();
+
+        return self::deny(match ($refusal['reason_code']) {
+            'dispute_limit_reached'  => 'Only ' . BCC_DISPUTES_MAX_PER_PAGE . ' disputes can be opened here in ' . DisputeRepository::LIMIT_DAYS . ' days, and that limit is reached.',
+            'reporter_limit_reached' => 'You have ' . BCC_DISPUTES_REPORTER_MAX_ACTIVE . ' open disputes. You can open another one when one of them has ended.',
+            'already_disputed'       => 'Every downvote here already has a dispute.',
+            'unavailable'            => MemberTargetAccess::UNAVAILABLE_MESSAGE,
+            default                  => null,
+        }, $refusal['reason_code']) + ['next_action_at' => DisputeVoteService::iso($refusal['next_action_at'])];
     }
 
     /**
@@ -3059,7 +3133,7 @@ final class CardViewService
     }
 
     /**
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private static function lockedPagePermissions(): array
     {
@@ -3067,6 +3141,7 @@ final class CardViewService
         return [
             'can_watch'          => $sign,
             'can_review'         => $sign,
+            'can_review_caution' => null,
             'can_open_dispute'   => $sign,
             'can_endorse'        => $sign,
             'can_post_as_entity' => $sign,
@@ -3111,7 +3186,7 @@ final class CardViewService
     }
 
     /**
-     * @return array<string, Permission>
+     * @return array<string, Permission|null>
      */
     private static function lockedMemberPermissions(): array
     {
@@ -3119,6 +3194,7 @@ final class CardViewService
         return [
             'can_watch'          => $sign,
             'can_review'         => $sign,
+            'can_review_caution' => null,
             'can_open_dispute'   => self::deny(null, 'not_applicable'),
             'can_endorse'        => self::deny(null, 'not_applicable'),
             'can_post_as_entity' => self::deny(null, 'not_applicable'),

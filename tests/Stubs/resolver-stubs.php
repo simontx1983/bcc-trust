@@ -102,6 +102,8 @@ namespace BCC\Trust\Disputes\Repositories {
             /** @var list<array<int,mixed>> */
             public static array $calls = [];
 
+            public static ?\BCC\Trust\Disputes\DTO\DisputeCoreDTO $dispute = null;
+
             /** @var array{success:bool,affected_rows:int,db_error:?string,race:bool} */
             public static array $beginResult = [
                 'success'       => true,
@@ -117,21 +119,21 @@ namespace BCC\Trust\Disputes\Repositories {
             /**
              * @return array{success:bool,affected_rows:int,db_error:?string,race:bool}
              */
-            public static function beginResolveTransaction(int $disputeId, string $outcome): array
+            public static function beginResolveTransaction(int $disputeId, int $decisionId): array
             {
-                self::$calls[] = ['beginResolveTransaction', $disputeId, $outcome];
+                self::$calls[] = ['beginResolveTransaction', $disputeId, $decisionId];
                 return self::$beginResult;
+            }
+
+            public static function getDisputeById(int $disputeId): ?\BCC\Trust\Disputes\DTO\DisputeCoreDTO
+            {
+                return self::$dispute;
             }
 
             public static function commitTransaction(): bool
             {
                 self::$calls[] = ['commitTransaction'];
                 return self::$commitResult;
-            }
-
-            public static function rollbackTransaction(): void
-            {
-                self::$calls[] = ['rollbackTransaction'];
             }
 
             public static function invalidateDispute(int $disputeId): void
@@ -154,6 +156,7 @@ namespace BCC\Trust\Disputes\Repositories {
             public static function reset(): void
             {
                 self::$calls        = [];
+                self::$dispute      = null;
                 self::$beginResult  = [
                     'success'       => true,
                     'affected_rows' => 1,
@@ -167,8 +170,77 @@ namespace BCC\Trust\Disputes\Repositories {
         }
     }
 
-    // The §D5 DisputeParticipationRepository stub was deleted with the
-    // backfill call it collaborated on (Rank Phase 6, D-7).
+    if (!class_exists(__NAMESPACE__ . '\\DisputeDecisionRepository', false)) {
+        final class DisputeDecisionRepository
+        {
+            /** The fields of the stored decision; null = there is none. */
+            public static ?\BCC\Trust\Disputes\DTO\DisputeDecisionDTO $decision = null;
+            public static bool $readFails = false;
+            /** @var list<array{0: int, 1: string}> */
+            public static array $recorded = [];
+
+            public static function find(int $decisionId): ?\BCC\Trust\Disputes\DTO\DisputeDecisionDTO
+            {
+                if (self::$readFails) {
+                    throw new \RuntimeException('simulated');
+                }
+                return self::$decision?->id === $decisionId ? self::$decision : null;
+            }
+
+            public static function findForDispute(int $disputeId): ?\BCC\Trust\Disputes\DTO\DisputeDecisionDTO
+            {
+                return self::$decision;
+            }
+
+            public static function recordDownvoteResult(int $decisionId, string $result): void
+            {
+                self::$recorded[] = [$decisionId, $result];
+            }
+        }
+    }
+}
+
+// ── Reads and the transaction behind "no decision" ─────────────────────────
+
+namespace BCC\Trust\Core\Repositories {
+
+    if (!class_exists(__NAMESPACE__ . '\\VoteRepository', false)) {
+        class VoteRepository
+        {
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Security {
+
+    if (!class_exists(__NAMESPACE__ . '\\TransactionManager', false)) {
+        final class TransactionManager
+        {
+            public static function run(callable $work): mixed
+            {
+                return $work();
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Disputes\Services {
+
+    if (!class_exists(__NAMESPACE__ . '\\DisputedDownvote', false)) {
+        final class DisputedDownvote
+        {
+            public static bool $gone = false;
+            public static bool $readFails = false;
+
+            public static function lock(\BCC\Trust\Core\Repositories\VoteRepository $votes, int $voteId): ?object
+            {
+                if (self::$readFails) {
+                    throw new \RuntimeException('simulated');
+                }
+                return self::$gone ? null : (object) ['id' => (string) $voteId];
+            }
+        }
+    }
 }
 
 // ── Disputes\Services\DisputeNotificationService ───────────────────────────
@@ -201,5 +273,6 @@ namespace BCC\Trust\Disputes\Services {
 // ── Finally, load the REAL resolver — all collaborators are now stubbed ────
 
 namespace {
+    require_once __DIR__ . '/dispute-vote-stubs.php'; // DTOAssert
     require_once __DIR__ . '/../../app/Domain/Disputes/Services/DisputeResolver.php';
 }

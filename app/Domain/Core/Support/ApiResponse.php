@@ -162,6 +162,7 @@ final class ApiResponse
             'bcc_forbidden'              => 403,
             'bcc_permission_denied'      => 403,
             'bcc_not_found'              => 404,
+            'bcc_conflict'               => 409,
             'bcc_invalid_request'        => 400,
             'bcc_invalid_mention_target' => 400,
             'bcc_too_many_mentions'      => 400,

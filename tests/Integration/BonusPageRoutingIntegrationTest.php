@@ -85,7 +85,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         // The entity pages' owner, as the resolver holds it. bcc-core's
         // PeepSo::get_page_owner() asks this same resolver.
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
-        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => self::OWNER]);
+        $owners->setValue(null, [self::OLDER => [self::OWNER], self::NEWER => [self::OWNER]]);
 
         $this->purge();
         $this->ownerSignals();
@@ -315,7 +315,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
     public function testAPageJustTakenOverGetsTheSameBonus(): void
     {
         $owners = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
-        $owners->setValue(null, [self::OLDER => self::OWNER, self::NEWER => 0]);
+        $owners->setValue(null, [self::OLDER => [self::OWNER], self::NEWER => []]);
         $this->row(self::OLDER, self::OWNER, 50.0);
         $this->row(self::NEWER, self::OWNER, 50.0);
 
@@ -544,7 +544,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
         // After the release nobody owns the page (post_author 0, no PeepSo owner).
         $GLOBALS['__bcc_posts'][self::OLDER] = (object) ['ID' => self::OLDER, 'post_type' => 'peepso-page', 'post_status' => 'publish', 'post_author' => 0];
         $resolverCache = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
-        $resolverCache->setValue(null, [self::OLDER => 0]);
+        $resolverCache->setValue(null, [self::OLDER => []]);
 
         self::assertSame(0, $this->scores->releaseOwner(self::OLDER, self::OTHER, 0), 'guarded: rows of another owner never move');
         self::assertSame(1, $this->scores->releaseOwner(self::OLDER, self::OWNER, 0));
@@ -642,7 +642,7 @@ final class BonusPageRoutingIntegrationTest extends TestCase
     {
         $GLOBALS['__bcc_posts'][self::NEWER] = (object) ['ID' => self::NEWER, 'post_type' => 'peepso-page', 'post_status' => 'publish', 'post_author' => 0];
         $resolverCache = new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache');
-        $resolverCache->setValue(null, [self::NEWER => 0]);
+        $resolverCache->setValue(null, [self::NEWER => []]);
 
         self::assertFalse((new ScoreContributorService($this->scores))->applyBonus(self::NEWER, 'onchain', 0.0));
         self::assertFalse($this->scores->existsForPage(self::NEWER));

@@ -16,6 +16,8 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Disputes\Services;
 
+use BCC\Trust\Core\DTO\VotingPointsDTO;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -46,7 +48,9 @@ final class DisputeVoteException extends \RuntimeException
     public function __construct(
         public readonly string $kind,
         public readonly string $reason,
-        string $message
+        string $message,
+        /** Set for the reason `points_required` only. */
+        public readonly ?VotingPointsDTO $points = null
     ) {
         parent::__construct($message);
     }

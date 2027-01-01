@@ -187,6 +187,41 @@ class ScoreRepository {
     }
 
     /**
+     * The stored parts {@see \BCC\Trust\Core\Services\TrustScoreService::earnedPoints()}
+     * needs, for several pages in ONE query. Not cached. A page missing from
+     * the result has no score row.
+     *
+     * @param list<int> $pageIds
+     * @return array<int, object> by page id
+     * @phpstan-return array<int, object{page_id: numeric-string, positive_score: numeric-string, negative_score: numeric-string, attestation_bonus: numeric-string, penalty_adjustment: numeric-string, contribution_bonus: numeric-string}>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function earnedPartsOrFail(array $pageIds): array {
+        $ids = array_values(array_unique($pageIds));
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        /** @var list<object{page_id: numeric-string, positive_score: numeric-string, negative_score: numeric-string, attestation_bonus: numeric-string, penalty_adjustment: numeric-string, contribution_bonus: numeric-string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT page_id, positive_score, negative_score, attestation_bonus, penalty_adjustment, contribution_bonus
+             FROM {$this->table}
+             WHERE page_id IN ({$placeholders}) AND category_id = 0
+             LIMIT %d",
+            ...[...$ids, count($ids)]
+        ), __FUNCTION__, true);
+
+        $byPage = [];
+        foreach ($rows as $row) {
+            $byPage[(int) $row->page_id] = $row;
+        }
+        return $byPage;
+    }
+
+    /**
      * Invalidate cached page score for a given page.
      *
      * Called by hooks after vote/endorsement changes to ensure
@@ -876,7 +911,8 @@ class ScoreRepository {
      *
      * Decrements the appropriate score column by $previousDelta and rebuilds
      * total_score.  GREATEST(0, …) prevents negative values from floating-point
-     * rounding errors.
+     * rounding errors. The two counts are UNSIGNED, so they are clamped
+     * before the subtraction, not after it.
      *
      * @param int   $pageId
      * @param int   $categoryId
@@ -923,13 +959,14 @@ class ScoreRepository {
                    negative_score     = GREATEST(0, negative_score + %f),
                    total_score        = {$totalScoreSql},
                    reputation_tier    = {$tierSql},
-                   vote_count         = GREATEST(0, vote_count - 1),
-                   unique_voters      = GREATEST(0, unique_voters - %d),
+                   vote_count         = GREATEST(vote_count, 1) - 1,
+                   unique_voters      = GREATEST(unique_voters, %d) - %d,
                    last_calculated_at = %s
                  WHERE page_id = %d
                    AND category_id = %d",
                 $positiveDelta,
                 $negativeDelta,
+                $uniqueDelta,
                 $uniqueDelta,
                 $now,
                 $pageId,
@@ -1484,14 +1521,15 @@ class ScoreRepository {
     }
 
     /**
-     * Decrement endorsement count atomically, clamped to zero.
+     * Decrement endorsement count atomically, clamped to zero. The column is
+     * UNSIGNED, so the clamp comes before the subtraction.
      */
     public function decrementEndorsementCount(int $pageId): void {
         global $wpdb;
         $wpdb->query(
             $wpdb->prepare(
                 "UPDATE {$this->table}
-                 SET endorsement_count = GREATEST(0, endorsement_count - 1),
+                 SET endorsement_count = GREATEST(endorsement_count, 1) - 1,
                      last_calculated_at = %s
                  WHERE page_id = %d",
                 current_time('mysql'),

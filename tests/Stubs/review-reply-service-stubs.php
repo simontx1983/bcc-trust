@@ -21,6 +21,7 @@ namespace {
         public static array $replies = [];
         /** @var array<int, int> page id => PeepSo/post owner (0 = an unowned placeholder) */
         public static array $owners = [];
+        public static bool $ownersUnread = false;
         /** @var array<int, int> validator page id => verified operator (0 = ambiguous / unclaimed) */
         public static array $validatorOperators = [];
         /** @var array<int, true> */
@@ -46,6 +47,7 @@ namespace {
 
         public static function reset(): void
         {
+            self::$ownersUnread = false;
             foreach (['reviews', 'replies', 'owners', 'validatorOperators', 'suspended', 'locks', 'actions', 'published', 'deleted', 'postMeta', 'postContent'] as $p) {
                 self::${$p} = [];
             }
@@ -317,9 +319,9 @@ namespace BCC\Trust\Core\Services {
     if (!class_exists(__NAMESPACE__ . '\\PageOwnerResolver', false)) {
         final class PageOwnerResolver
         {
-            public function getPageOwner(int $pageId): int
+            public function isOwner(int $pageId, int $userId): ?bool
             {
-                return \ReplyWorld::$owners[$pageId] ?? 0;
+                return \ReplyWorld::$ownersUnread ? null : $userId > 0 && $userId === (\ReplyWorld::$owners[$pageId] ?? 0);
             }
         }
     }

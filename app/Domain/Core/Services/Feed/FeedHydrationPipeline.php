@@ -56,6 +56,7 @@ use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReactionGrammarRegistry;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
@@ -188,6 +189,7 @@ final class FeedHydrationPipeline
         $items = $this->hydrateAuthorVouch($items, $viewerId);
         $items = $this->hydrateSocialProofReactors($items, $viewerId);
         $items = self::hydrateViewerPermissions($items, $viewerId);
+        $items = self::hydrateOwnReviewDisputes($items, $viewerId);
         $items = $this->hydrateGroupContexts($items, $viewerId);
         // F-90: after group contexts (it reads the `group` block), same rule
         // as the comment-count gate below.
@@ -1656,6 +1658,41 @@ final class FeedHydrationPipeline
             $hydrated[] = $item;
         }
         return $hydrated;
+    }
+
+    /**
+     * `viewer_review_disputed` on the viewer's OWN review cards, and on no
+     * other item: nobody else may learn it here. One read for the whole
+     * page, and none without such a card. Absent when it could not be read.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function hydrateOwnReviewDisputes(array $items, int $viewerId): array
+    {
+        $pageByItem = [];
+        foreach ($viewerId > 0 ? $items : [] as $i => $item) {
+            $pageId = $item['body']['page_id'] ?? 0;
+            if (($item['post_kind'] ?? '') === 'review' && ($item['author']['id'] ?? 0) === $viewerId && is_int($pageId) && $pageId > 0) {
+                $pageByItem[$i] = $pageId;
+            }
+        }
+        if ($pageByItem === []) {
+            return $items;
+        }
+        try {
+            $disputed = DisputeRepository::pagesWithOpenDisputeAbout($viewerId, array_values(array_unique($pageByItem)));
+        } catch (RepositoryReadFailure) {
+            return $items; // Logged by the read.
+        }
+
+        return array_map(
+            static fn (int $i, array $item): array => isset($pageByItem[$i])
+                ? $item + ['viewer_review_disputed' => in_array($pageByItem[$i], $disputed, true)]
+                : $item,
+            array_keys($items),
+            $items
+        );
     }
 
     // ──────────────────────────────────────────────────────────────────

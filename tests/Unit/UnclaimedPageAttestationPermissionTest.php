@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
+use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\Capability\CapabilityResolver;
 use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\ValueObjects\CapabilityDecision;
+use BCC\Trust\Tests\Support\CoreSibling;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -48,6 +50,7 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        require_once CoreSibling::require('src/Contracts/PageOwnerResolverInterface.php');
         require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
     }
 
@@ -81,6 +84,9 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
     /** @return array<string, array{allowed: bool, unlock_hint: string|null, reason_code: string|null}> */
     private function perms(int $viewerId, int $ownerId): array
     {
+        $resolver = Plugin::instance()->pageOwnerResolver();
+        (new ReflectionObject($resolver))->getProperty('ownerCache')->setValue($resolver, [self::PAGE => $ownerId > 0 ? [$ownerId] : []]);
+
         $m = new ReflectionMethod(CardViewService::class, 'resolvePagePermissions');
         $canMessage = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
 
@@ -158,6 +164,24 @@ final class UnclaimedPageAttestationPermissionTest extends TestCase
         foreach (['can_vouch', 'can_stand_behind', 'can_report'] as $key) {
             self::assertSame(['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], $p[$key], $key);
         }
+        self::assertSame('not_page_owner', $p['can_open_dispute']['reason_code']);
+        self::assertTrue($this->perms(self::OWNER, self::OWNER)['can_open_dispute']['allowed']);
+    }
+
+    /** An owner that could not be read is neither a yes nor a no, on the card and in the capability check. */
+    public function testAnOwnerThatCouldNotBeReadIsUnavailable(): void
+    {
+        defined('HOUR_IN_SECONDS') || define('HOUR_IN_SECONDS', 3600);
+        (new \ReflectionProperty(\BCC\Trust\Core\Database\TableRegistry::class, 'existsMemo'))->setValue(null, ['wp_peepso_page_members' => true]);
+        $GLOBALS['wpdb']       = new \BCC\Trust\Tests\Stubs\FakeReportWpdb();
+        $GLOBALS['wpdb']->fail = true;
+
+        $card = (new ReflectionMethod(CardViewService::class, 'resolvePagePermissions'))
+            ->invoke($this->service(), self::OWNER, false, ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null], self::OWNER, 'validator_card', self::PAGE);
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'unavailable'], $card['can_open_dispute']);
+
+        $capability = (new \ReflectionClass(CapabilityResolver::class))->newInstanceWithoutConstructor();
+        self::assertNull((new ReflectionMethod(CapabilityResolver::class, 'ownsPage'))->invoke($capability, self::PAGE, self::OWNER));
     }
 
     public function testAClaimedPageStillInvitesAnAnonViewerToSignIn(): void
