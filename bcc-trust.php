@@ -236,6 +236,7 @@ require_once BCC_TRUST_PATH . 'includes/database/release-wallet-signup-unverifie
 // Repoint THORChain and Polkadot off retired seeded endpoints (registered in migration-runner.php).
 require_once BCC_TRUST_PATH . 'includes/database/repoint-validator-feed-endpoints.php';
 require_once BCC_TRUST_PATH . 'includes/database/flush-object-cache-display-names.php';
+require_once BCC_TRUST_PATH . 'includes/database/copy-former-addresses.php';
 // One-shot repair of NFT-gate pointers orphaned by retire-stargaze-chain.php
 // (deleted chain + collections, surviving PeepSo group posts). Repoints only
 // groups whose _bcc_gate_chain_id no longer resolves; healthy groups are left
@@ -336,6 +337,7 @@ require_once BCC_TRUST_PATH . 'includes/database/schema-wallets.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-validators.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-solana-votes.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-claim-holds.php';
+require_once BCC_TRUST_PATH . 'includes/database/schema-former-addresses.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-delegations.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-collections.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-nft-selections.php';
@@ -463,6 +465,7 @@ function bcc_onchain_ensure_schema(): bool {
     bcc_onchain_create_validators_table();
     bcc_onchain_create_solana_votes_table();
     bcc_onchain_create_claim_holds_table();
+    bcc_onchain_create_former_addresses_table();
     bcc_onchain_create_delegations_table();
     bcc_onchain_create_collections_table();
     // PR 5a: canonical_identifier + uq_chain_canonical. Runs on BOTH the

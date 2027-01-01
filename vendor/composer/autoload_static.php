@@ -741,6 +741,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Onchain\\Repositories\\CollectionRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/CollectionRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\CollectionSignalRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/CollectionSignalRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\DelegationRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/DelegationRepository.php',
+        'BCC\\Trust\\Onchain\\Repositories\\FormerAddressRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/FormerAddressRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\GateIdentityRepairRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/GateIdentityRepairRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\GatedGroupRepository' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/GatedGroupRepository.php',
         'BCC\\Trust\\Onchain\\Repositories\\GuardsReadFailures' => __DIR__ . '/../..' . '/app/Domain/Onchain/Repositories/GuardsReadFailures.php',

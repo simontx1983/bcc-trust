@@ -67,6 +67,7 @@ namespace BCC\Trust\Onchain\Services;
 use BCC\Trust\Core\Services\wallet\BlockchainQueryService;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\FormerAddressRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Support\ProviderRequestBudget;
@@ -314,7 +315,8 @@ class ClaimReverifySweepService
      * Solana validator was matched by linking its identity key as a wallet,
      * and that key is never the owner key (R5), so the read would end every
      * such claim as `owner_key_changed`: a false reason and a false alarm.
-     * They are kept and counted; whether they end is a separate decision.
+     * They are kept and counted; whether they end is a separate decision. The
+     * same holds for an address this validator had as its identity before.
      *
      * @param ReverifyRow $row
      * @return array{0: string, 1: string}
@@ -340,7 +342,7 @@ class ClaimReverifySweepService
 
         $vote     = trim((string) ($row->vote_account ?? ''));
         $identity = trim((string) ($row->operator_address ?? ''));
-        if (self::sameAddress($identity, (string) $row->wallet_address, 'solana')) {
+        if (self::sameAddress($identity, (string) $row->wallet_address, 'solana') || $this->wasItsAddress($row)) {
             return [self::UNKNOWN, 'owner_key_legacy_identity_wallet'];
         }
         if ($vote === '' || $identity === '') {
@@ -659,6 +661,21 @@ class ClaimReverifySweepService
     protected function voteAuthority(string $voteAccount, string $identity): array
     {
         return SolanaVoteAuthorityFetcher::fetch($voteAccount, $identity);
+    }
+
+    /**
+     * Did this validator have the claim's wallet as its identity address
+     * before? A failed read throws and becomes UNKNOWN.
+     *
+     * @param ReverifyRow $row
+     */
+    protected function wasItsAddress(object $row): bool
+    {
+        return in_array(
+            (int) $row->entity_row_id,
+            FormerAddressRepository::validatorsOnceAt((int) $row->chain_id, trim((string) $row->wallet_address)),
+            true
+        );
     }
 
     protected function revoke(int $claimId, string $reason): bool

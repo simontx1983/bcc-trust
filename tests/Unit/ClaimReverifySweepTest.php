@@ -710,6 +710,25 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::assertSame([], $GLOBALS['__metrics']);
         }
 
+        /** The same for the identity address the validator had when it was claimed. */
+        public function testAFormerIdentityWalletClaimIsKeptAndCountedToo(): void
+        {
+            self::recordingMetrics();
+            TestSweep::$enforce = true;
+            TestSweep::$rows = [self::ownerKeyClaim(1, self::VOTE_ACCOUNT, self::NEW_OWNER), self::ownerKeyClaim(2)];
+            TestSweep::$wallets[5] = [self::wallet(self::NEW_OWNER, 19), self::wallet(self::OWNER_KEY, 19)];
+            TestSweep::$formerIdentities = [self::NEW_OWNER];
+            TestSweep::$voteAnswers = [self::agreed(self::OWNER_KEY)];
+
+            $stats = (new TestSweep())->sweep();
+
+            self::assertSame([[], []], [TestSweep::$revoked, TestSweep::$bells]);
+            self::assertSame(1, $stats['kept'], 'the claim of the owner key');
+            self::assertSame(['owner_key_legacy_identity_wallet' => 1], $stats['skipped_reasons']);
+            self::assertCount(1, TestSweep::$voteCalls);
+            self::assertSame([], $GLOBALS['__metrics']);
+        }
+
         public function testAGoneLinkOnAnOwnerKeyClaimRevokesWithoutARead(): void
         {
             TestSweep::$rows = [self::ownerKeyClaim(1)];
@@ -1054,6 +1073,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
         public static array $voteAnswers = [];
         /** @var list<array{0: string, 1: string}> */
         public static array $voteCalls = [];
+        /** @var list<string> */
+        public static array $formerIdentities = [];
 
         public static function reset(): void
         {
@@ -1064,7 +1085,7 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::$clock = 0; self::$secondsPerClaim = 0;
             self::$owners = []; self::$ownerCalls = []; self::$secondOwners = []; self::$secondCalls = []; self::$budgetRequests = 300;
             self::$solanaVerdicts = []; self::$solanaCalls = [];
-            self::$voteAnswers = []; self::$voteCalls = [];
+            self::$voteAnswers = []; self::$voteCalls = []; self::$formerIdentities = [];
         }
 
         public function enforcing(): bool { return self::$enforce; }
@@ -1113,6 +1134,8 @@ namespace BCC\Trust\Onchain\Tests\Unit {
             self::$solanaCalls[] = [$chainSlug, $wallets, $collectionMint];
             return $v;
         }
+
+        protected function wasItsAddress(object $row): bool { return in_array($row->wallet_address, self::$formerIdentities, true); }
 
         protected function voteAuthority(string $voteAccount, string $identity): array
         {
