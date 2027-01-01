@@ -694,6 +694,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Disputes\\Services\\DisputeVoteException' => __DIR__ . '/../..' . '/app/Domain/Disputes/Services/DisputeVoteException.php',
         'BCC\\Trust\\Disputes\\Services\\DisputeVoteService' => __DIR__ . '/../..' . '/app/Domain/Disputes/Services/DisputeVoteService.php',
         'BCC\\Trust\\Disputes\\Services\\DisputedDownvote' => __DIR__ . '/../..' . '/app/Domain/Disputes/Services/DisputedDownvote.php',
+        'BCC\\Trust\\Disputes\\Services\\ReportedPage' => __DIR__ . '/../..' . '/app/Domain/Disputes/Services/ReportedPage.php',
         'BCC\\Trust\\Disputes\\Services\\UnfinishedResultRepair' => __DIR__ . '/../..' . '/app/Domain/Disputes/Services/UnfinishedResultRepair.php',
         'BCC\\Trust\\Infrastructure\\EdgeCache' => __DIR__ . '/../..' . '/app/Infrastructure/EdgeCache.php',
         'BCC\\Trust\\Onchain\\Admin\\AdminActionSupport' => __DIR__ . '/../..' . '/app/Domain/Onchain/Admin/AdminActionSupport.php',
