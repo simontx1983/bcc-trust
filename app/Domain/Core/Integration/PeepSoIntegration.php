@@ -302,7 +302,7 @@ class PeepSoIntegration
     {
         try {
             clean_post_cache($pageId);
-            if ((string) get_post_field('post_author', $pageId) === '0') {
+            if (in_array(get_post_field('post_author', $pageId), ['0', 0], true)) {
                 \BCC\Trust\Onchain\Services\BonusService::clearForUnownedPage($pageId);
             }
         } catch (\Throwable $e) {
