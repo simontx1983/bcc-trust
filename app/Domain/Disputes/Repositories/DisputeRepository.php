@@ -63,13 +63,16 @@ class DisputeRepository
      * reference the poll, not the dispute row, and are retained.
      *
      * Called from UserLifecycleService::onPageDelete (before_delete_post) so
-     * a permanently-deleted page leaves no dispute residue. Disputes are
+     * a permanently-deleted page leaves no dispute residue, and from
+     * MemberErasureSteps with a deleted member's own score page. Disputes are
      * page-scoped via the disputes.page_id column.
+     *
+     * @return bool false when nothing was removed
      */
-    public static function deleteForPage(int $pageId): void
+    public static function deleteForPage(int $pageId): bool
     {
         if ($pageId <= 0) {
-            return;
+            return true;
         }
 
         global $wpdb;
@@ -80,18 +83,20 @@ class DisputeRepository
                 'page_id'  => $pageId,
                 'db_error' => (string) $wpdb->last_error,
             ]);
-            return;
+            return false;
         }
 
         try {
-            $wpdb->delete($disputeTable, ['page_id' => $pageId], ['%d']);
+            if ($wpdb->delete($disputeTable, ['page_id' => $pageId], ['%d']) === false) {
+                throw new \RuntimeException((string) $wpdb->last_error);
+            }
 
             if (!DisputeRepositorySupport::commitTx('deleteForPage')) {
                 \BCC\Core\Log\Logger::error('[bcc-disputes] COMMIT failed in deleteForPage', [
                     'page_id'  => $pageId,
                     'db_error' => (string) $wpdb->last_error,
                 ]);
-                return;
+                return false;
             }
         } catch (\Throwable $e) {
             DisputeRepositorySupport::rollbackTx('deleteForPage:exception');
@@ -99,12 +104,14 @@ class DisputeRepository
                 'page_id' => $pageId,
                 'error'   => $e->getMessage(),
             ]);
-            return;
+            return false;
         }
 
         // Invalidate the status-counts cache so post-delete reads reflect
         // the empty state.
         wp_cache_delete('dispute_status_counts', self::CACHE_GROUP);
+
+        return true;
     }
 
     /**

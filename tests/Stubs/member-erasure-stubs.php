@@ -483,6 +483,14 @@ namespace BCC\Trust\Core\Repositories {
         }
     }
 
+    final class PageReadModelRepository
+    {
+        public static function softDeleteVotesForPage(int $pageId): bool
+        {
+            return \ErasureWorld::touch('reviewsAbout', $pageId);
+        }
+    }
+
     class ScoreRepository
     {
         public function deleteSelfPage(int $pageId): void
@@ -556,6 +564,16 @@ namespace BCC\Trust\Disputes\Repositories {
         public static function cleanupForDeletedUser(int $userId): array
         {
             return ['affected_dispute_ids' => [5], 'committed' => \ErasureWorld::touch('disputes', $userId)];
+        }
+
+        public static function disputes_table(): string
+        {
+            return 'disputes';
+        }
+
+        public static function deleteForPage(int $pageId): bool
+        {
+            return \ErasureWorld::touch('disputesOnReviews', $pageId);
         }
 
         public static function invalidateDispute(int $disputeId): void

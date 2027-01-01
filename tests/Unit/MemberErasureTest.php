@@ -62,7 +62,7 @@ final class MemberErasureTest extends TestCase
             'memberInfo:10', 'selfPage:10', 'fingerprints.user_id:10', 'fraudAnalysis.user_id:10',
             'edges.source_user_id:10', 'edges.target_user_id:10', 'questLog.user_id:10', 'patterns.user_id:10',
             'suspensions.user_id:10', 'pageFlags.user_id:10', 'scoreEvents.actor_user_id:10', 'digestSends.user_id:10',
-            'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reports:10',
+            'userVerifications.user_id:10', 'push:10', 'attestations:10', 'disputes:10', 'disputeCache:5', 'reviewsAbout:10', 'disputesOnReviews:10', 'reports:10',
             'divergence:10', 'scoreVelocity.page_id:10', 'scoreEvents.page_id:10', 'pageFlags.page_id:10', 'dirtyQueue.page_id:10',
             'attestorReliabilityCache.user_id:10',
             'rankState.user_id:10', 'rankPending.user_id:10', 'rankEvents.subject_user_id:10', 'tierDays.user_id:10', 'loginDays.user_id:10',
@@ -289,6 +289,8 @@ final class MemberErasureTest extends TestCase
         yield 'push'                  => ['push', 'push', 'false'];
         yield 'attestations'          => ['attestations', 'attestations', 'false'];
         yield 'disputes'              => ['disputes', 'disputes', 'false'];
+        yield 'reviews about them'    => ['reviews_about_them', 'reviewsAbout', 'false'];
+        yield 'disputes on those'     => ['reviews_about_them', 'disputesOnReviews', 'false'];
         yield 'reports'               => ['reports', 'reports', 'false'];
         yield 'edges, first column'   => ['edges', 'edges.source_user_id', 'false'];
         yield 'edges, second column'  => ['edges', 'edges.target_user_id', 'false'];
@@ -944,7 +946,7 @@ final class MemberErasureTest extends TestCase
         self::assertSame([], array_diff($emptied, $places));
         self::assertSame([], array_diff(
             ['userInfo.user_id', 'pushSubscriptions.user_id', 'trustAttestations.attestor_user_id', 'userReports.reporter_id',
-                'userReports.reported_id', 'operatorProfiles.user_id', 'operatorProfileOverrides.user_id', 'nftSelection.user_id', 'claim.user_id', 'wallet.user_id', 'signal.user_id'],
+                'userReports.reported_id', 'operatorProfiles.user_id', 'operatorProfileOverrides.user_id', 'nftSelection.user_id', 'claim.user_id', 'wallet.user_id', 'signal.user_id', 'disputes.page_id'],
             $places
         ));
     }

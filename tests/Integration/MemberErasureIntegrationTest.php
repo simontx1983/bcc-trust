@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Integration;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
+use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Services\GoneHandles;
 use BCC\Trust\Core\Services\HandleService;
 use BCC\Trust\Core\Services\MemberErasure;
@@ -272,8 +273,82 @@ final class MemberErasureIntegrationTest extends TestCase
     }
 
     /**
-     * Reviews others wrote about a member can be removed and restored after
-     * the deletion. That brings neither the score row nor its history back.
+     * What others wrote about them goes as the reviews of a deleted page do,
+     * also what staff removed and could restore. A dispute's removal stands.
+     */
+    public function testReviewsAboutThemAndTheDisputesOnThoseGo(): void
+    {
+        global $wpdb;
+        $votes    = TableRegistry::votes();
+        $disputes = DisputeRepository::disputes_table();
+        $reviews  = [];
+        foreach ([self::ALICE, self::BOB] as $about) {
+            foreach ([VoteRepository::STATUS_ACTIVE, VoteRepository::STATUS_DISPUTE_REMOVED, VoteRepository::STATUS_MODERATION_REMOVED] as $i => $status) {
+                self::insert($votes, ['voter_user_id' => self::OTHER - $i, 'page_id' => MemberSelfPageService::selfPageId($about), 'vote_type' => -1, 'explanation' => 'Never answers.', 'status' => $status]);
+                $reviews[$about][] = (int) $wpdb->insert_id;
+                self::insert($disputes, ['page_id' => MemberSelfPageService::selfPageId($about), 'vote_id' => (int) $wpdb->insert_id, 'reporter_id' => $about, 'voter_id' => self::OTHER - $i, 'status' => $i === 0 ? 'reviewing' : 'accepted']);
+            }
+        }
+        // A page with the member's own number is not theirs.
+        self::insert($votes, ['voter_user_id' => self::OTHER, 'page_id' => self::ALICE, 'vote_type' => 1, 'status' => 1]);
+        $statuses = static fn (int $about): array => array_map('intval', $wpdb->get_col("SELECT status FROM `{$votes}` WHERE id IN (" . implode(',', $reviews[$about]) . ') ORDER BY id'));
+        $bob      = $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$votes}` WHERE page_id = %d ORDER BY id", MemberSelfPageService::selfPageId(self::BOB)));
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertSame([VoteRepository::STATUS_REMOVED, VoteRepository::STATUS_DISPUTE_REMOVED, VoteRepository::STATUS_REMOVED], $statuses(self::ALICE));
+        self::assertSame([], (new VoteRepository())->findManyActiveByIds($reviews[self::ALICE]), 'no card in the feed any more');
+        self::assertSame(0, self::rowCount($disputes, 'page_id', MemberSelfPageService::selfPageId(self::ALICE)));
+        self::assertEquals($bob, $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$votes}` WHERE page_id = %d ORDER BY id", MemberSelfPageService::selfPageId(self::BOB))));
+        self::assertSame(3, self::rowCount($disputes, 'page_id', MemberSelfPageService::selfPageId(self::BOB)));
+        self::assertSame('1', $wpdb->get_var($wpdb->prepare("SELECT status FROM `{$votes}` WHERE page_id = %d", self::ALICE)));
+
+        $restored = Plugin::instance()->voteRemovalService()->restoreModeratedVotesCastBy([self::OTHER - 2], 'admin_restore_votes', 0);
+        self::assertSame([$reviews[self::BOB][2]], $restored['vote_ids'], 'only the one about the member who is still here');
+
+        $wpdb->query($wpdb->prepare("UPDATE `{$votes}` SET updated_at = DATE_SUB(NOW(), INTERVAL %d DAY)", BCC_TRUST_CLEANUP_VOTES + 2));
+        (new VoteRepository())->cleanupOldDeleted();
+        self::assertSame([VoteRepository::STATUS_DISPUTE_REMOVED], $statuses(self::ALICE), 'the rows and their text are gone');
+        self::assertSame([1, 2, 1], $statuses(self::BOB));
+    }
+
+    /** @return iterable<string, array{string, string, list<int>}> table, statement, active reviews and disputes that are left */
+    public static function endsThatRefuse(): iterable
+    {
+        yield 'the reviews'           => [TableRegistry::votes(), 'UPDATE `?%s`? SET status = 0 WHERE page_id', [1, 1]];
+        yield 'the disputes on those' => [DisputeRepository::disputes_table(), 'DELETE FROM `?%s`? WHERE `page_id`', [0, 1]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('endsThatRefuse')]
+    public function testReviewsAboutThemThatRefuseAreDoneByTheJob(string $table, string $statement, array $left): void
+    {
+        global $wpdb;
+        $page = MemberSelfPageService::selfPageId(self::ALICE);
+        self::insert(TableRegistry::votes(), ['voter_user_id' => self::OTHER, 'page_id' => $page, 'vote_type' => 1, 'status' => 1]);
+        self::insert(DisputeRepository::disputes_table(), ['page_id' => $page]);
+        $now = static fn (): array => [
+            (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM ' . TableRegistry::votes() . ' WHERE page_id = %d AND status = 1', $page)),
+            self::rowCount(DisputeRepository::disputes_table(), 'page_id', $page),
+        ];
+        $wpdb->failQueriesMatching = '/^\s*' . sprintf($statement, $table) . '/';
+
+        self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+
+        self::assertSame(1, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame(['reviews_about_them' => 'failed'], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
+        self::assertSame($left, $now());
+
+        $wpdb->update(TableRegistry::memberErasures(), ['next_run_at' => gmdate('Y-m-d H:i:s', time() - 1)], ['user_id' => self::ALICE]);
+        MemberErasureJob::run();
+        self::assertSame([0, 0], $now());
+        self::assertSame([], (new MemberErasureRepository())->find(self::ALICE)['open_steps'] ?? null);
+    }
+
+    /**
+     * A review that was being written while the account went can be removed
+     * and restored later. That brings neither the score row nor its history
+     * back.
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('reviewedMembers')]
     public function testALaterChangeOfAReviewWritesNoScoreForADeletedAccount(int $about, string $unreadable, int $rows): void
@@ -281,8 +356,8 @@ final class MemberErasureIntegrationTest extends TestCase
         global $wpdb;
         $page     = MemberSelfPageService::selfPageId($about);
         $reviewer = self::OTHER;
-        self::insert(TableRegistry::votes(), ['voter_user_id' => $reviewer, 'page_id' => $page, 'vote_type' => 1, 'status' => 1]);
         self::assertTrue(MemberErasure::deleteAccount(self::ALICE));
+        self::insert(TableRegistry::votes(), ['voter_user_id' => $reviewer, 'page_id' => $page, 'vote_type' => 1, 'status' => 1]);
         self::assertSame(0, self::rowCount(TableRegistry::scores(), 'page_id', $page));
         ScoreMutationLogger::register();
         $wpdb->failQueriesMatching = $unreadable === '' ? null : "/{$unreadable}/";

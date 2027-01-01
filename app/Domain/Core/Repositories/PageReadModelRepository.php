@@ -931,16 +931,27 @@ class PageReadModelRepository
     // ── Bulk cleanup (user/page deletion) ───────────────────────────────
 
     /**
-     * Soft-delete all votes for a page (set status = 0).
+     * End every review of a page that is going, or of a member whose account
+     * is gone (their own score page). VoteRepository::cleanupOldDeleted()
+     * deletes the rows BCC_TRUST_CLEANUP_VOTES days later.
+     *
+     * Also those staff removed: restoring them would bring back a review of
+     * something that is no longer there. A dispute's removal stands as it is.
+     *
+     * @return bool false when it did not run
      */
-    public static function softDeleteVotesForPage(int $pageId): void
+    public static function softDeleteVotesForPage(int $pageId): bool
     {
         global $wpdb;
         $table = TableRegistry::votes();
-        $wpdb->query($wpdb->prepare(
-            "UPDATE {$table} SET status = 0 WHERE page_id = %d AND status = 1",
-            $pageId
-        ));
+
+        return $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET status = %d WHERE page_id = %d AND status IN (%d, %d)",
+            VoteRepository::STATUS_REMOVED,
+            $pageId,
+            VoteRepository::STATUS_ACTIVE,
+            VoteRepository::STATUS_MODERATION_REMOVED
+        )) !== false;
     }
 
     /**

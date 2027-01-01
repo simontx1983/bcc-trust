@@ -20,6 +20,7 @@ use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\MemberErasureRepository;
+use BCC\Trust\Core\Repositories\PageReadModelRepository;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\PushSubscriptionRepository;
 use BCC\Trust\Core\Repositories\WatchMetaRepository;
@@ -83,6 +84,7 @@ final class MemberErasureSteps
         'push',
         'attestations',
         'disputes',
+        'reviews_about_them',
         'reports',
         'own_score_rows',
         'reliability',
@@ -160,7 +162,8 @@ final class MemberErasureSteps
      * Every place the steps empty, for the read-only check.
      *
      * Not on it, because no number column says whose they are: the divergence
-     * row of the member's profile, and the details of watches.
+     * row of the member's profile, and the details of watches. Nor are
+     * reviews: they end at once, and their rows go with the daily clean-up.
      *
      * @return list<array{0: string, 1: string, 2: int}> table, column and the number to look for
      */
@@ -179,6 +182,7 @@ final class MemberErasureSteps
 
         return array_merge(
             array_merge(...array_values(self::tables($userId))),
+            [[DisputeRepository::disputes_table(), 'page_id', MemberSelfPageService::selfPageId($userId)]],
             array_map(static fn (array $place): array => [$place[0], $place[1], $userId], $places)
         );
     }
@@ -212,6 +216,7 @@ final class MemberErasureSteps
             'push'         => self::answer((new PushSubscriptionRepository())->deleteAllForUser($userId) !== null),
             'attestations' => self::answer(Plugin::instance()->userLifecycleService()->purgeAttestationsFor($userId)),
             'disputes'     => self::answer(self::closeDisputes($userId)),
+            'reviews_about_them' => self::answer(self::endReviewsAbout($userId)),
             'reports'      => self::answer(DisputeRepository::deleteForUser($userId)),
             'page_watches' => Plugin::instance()->userLifecycleService()->removePageWatchesOf($userId, $deadline),
             // A name an older version wrote: nothing to do for it any more.
@@ -417,6 +422,19 @@ final class MemberErasureSteps
             [WalletRepository::table(), 'user_id'],
             [SignalRepository::table(), 'user_id'],
         ];
+    }
+
+    /**
+     * What others wrote about them ends as the reviews of a deleted page do
+     * (UserLifecycleService::onPageDelete()), with the disputes on it. The
+     * writers keep the credit they earned with it.
+     */
+    private static function endReviewsAbout(int $userId): bool
+    {
+        $selfPage = MemberSelfPageService::selfPageId($userId);
+
+        return PageReadModelRepository::softDeleteVotesForPage($selfPage)
+            && DisputeRepository::deleteForPage($selfPage);
     }
 
     /** Open disputes and reports by or against them are dismissed. */

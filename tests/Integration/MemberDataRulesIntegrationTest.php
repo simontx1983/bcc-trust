@@ -101,8 +101,8 @@ final class MemberDataRulesIntegrationTest extends TestCase
         'trust_tier_days'               => ['user_id' => self::NOW],
         'trust_user_info'               => ['user_id' => self::NOW],
         'trust_user_verifications'      => ['user_id' => self::NOW],
-        // page_id can be the own score page of a member somebody reviewed: what happens to such a review is not decided yet.
-        'trust_votes'                   => ['voter_user_id' => self::PLANNED, 'reason' => self::PLANNED, 'explanation' => self::PLANNED, 'ip_address' => self::PLANNED, 'page_id' => self::PLANNED],
+        // page_id can be the own score page of a member somebody reviewed: the review ends with the account, and the daily clean-up deletes the row.
+        'trust_votes'                   => ['voter_user_id' => self::PLANNED, 'reason' => self::PLANNED, 'explanation' => self::PLANNED, 'ip_address' => self::PLANNED, 'page_id' => self::NOW],
         'user_nft_selections'           => ['user_id' => self::NOW, 'wallet_link_id' => self::WITH_ROW],
         'user_reports'                  => ['reporter_id' => self::NOW, 'reported_id' => self::NOW],
         'validator_msg_activation'      => ['first_operator_user_id' => self::KEPT],
@@ -117,7 +117,7 @@ final class MemberDataRulesIntegrationTest extends TestCase
 
     /** Removed by a step, though no list of columns can say so: found through another table or a kind. */
     private const NOW_WITHOUT_A_PLACE = [
-        'nft_holdings.wallet_link_id', 'target_divergence_state.target_id', 'trust_attestations.target_id', 'watch_meta.batch_id',
+        'nft_holdings.wallet_link_id', 'target_divergence_state.target_id', 'trust_attestations.target_id', 'trust_votes.page_id', 'watch_meta.batch_id',
     ];
 
     /** Named in a schema file only to be dropped. */

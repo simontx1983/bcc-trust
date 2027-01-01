@@ -1369,8 +1369,8 @@ class VoteService {
             // applyVoteDelta() calls that target any category row for this page.
             $lockedRows = $this->scoreRepo->lockAllForPage($pageId);
 
-            // Reviews of a deleted account may still be removed or restored.
-            // They must not bring its score row back.
+            // A review of a deleted account that is not ended yet may still be
+            // removed or restored. That must not bring its score row back.
             if ($lockedRows === [] && MemberSelfPageService::belongsToDeletedAccount($pageId)) {
                 return PageScore::createDefault($pageId, $ownerId);
             }
