@@ -318,6 +318,27 @@ final class ClaimHoldServiceIntegrationTest extends TestCase
         self::assertCount(1, self::log(Log::CLAIM_HOLD_TRY));
     }
 
+    /** It reads the holds now, not the list a card read earlier in the same request. */
+    public function testTheLockedRunSeesAHoldSetAfterTheCardsList(): void
+    {
+        global $wpdb;
+        $address = $this->wallet(self::MEMBER, 'ch-hub', self::address('cosmos'));
+        $this->hold(self::HUB);
+        $row = $wpdb->get_row('SELECT * FROM `' . Holds::table() . '`', 'ARRAY_A');
+        self::assertIsArray($row);
+        $wpdb->query('DELETE FROM `' . Holds::table() . '`');
+        Holds::forget();
+        self::assertSame([], Holds::active(), 'the list is read while nothing is held');
+
+        // Another request sets the hold: nothing here forgets the list.
+        self::assertSame(1, $wpdb->insert(Holds::table(), array_filter($row, static fn ($v): bool => $v !== null)));
+        self::assertSame([], Holds::active(), 'the list is still the old one');
+        $result = ValidatorRelationshipService::claimByWallet(self::MEMBER, $this->validators[self::HUB], $address, $this->chains['ch-hub'], self::HUB);
+
+        self::assertSame([false, 'not_claimable', 'operator_unprovable'], [$result['success'], $result['error'], $result['reason_code']]);
+        self::assertNull($this->owner(self::HUB));
+    }
+
     /** At most ten records a day on one page, whoever tries. */
     public function testTheRecordOfRefusedClaimsIsBounded(): void
     {
