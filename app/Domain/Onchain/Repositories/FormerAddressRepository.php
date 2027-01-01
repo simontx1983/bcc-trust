@@ -61,7 +61,27 @@ final class FormerAddressRepository
     }
 
     /**
-     * The same for many addresses, with the validators' names of today.
+     * When this validator last gave up this address.
+     *
+     * @return string|null UTC; null when it never had it before
+     * @throws RepositoryReadFailure
+     */
+    public static function lastLeft(int $validatorId, string $address): ?string
+    {
+        global $wpdb;
+
+        return self::runReadVar((string) $wpdb->prepare(
+            'SELECT changed_at FROM ' . self::table() . '
+              WHERE validator_id = %d AND address = %s
+              ORDER BY changed_at DESC
+              LIMIT 1',
+            $validatorId,
+            $address
+        ), __FUNCTION__, true);
+    }
+
+    /**
+     * The validatorsOnceAt() question for many addresses, with the validators' names of today.
      *
      * @param list<string> $addresses
      * @return array<string, array<int, string>> address => validator id => name; an address nobody had is absent

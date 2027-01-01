@@ -79,7 +79,7 @@ if (!defined('ABSPATH')) {
 }
 
 /**
- * @phpstan-type ReverifyRow object{id: numeric-string|int, user_id: numeric-string|int, entity_type: string, entity_id: numeric-string|int, wallet_address: string, chain_id: numeric-string|int, claim_role: string, verification_method?: string, entity_row_id: numeric-string|int|null, operator_address: string|null, vote_account?: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}
+ * @phpstan-type ReverifyRow object{id: numeric-string|int, user_id: numeric-string|int, entity_type: string, entity_id: numeric-string|int, wallet_address: string, chain_id: numeric-string|int, claim_role: string, verified_at?: string|null, verification_method?: string, entity_row_id: numeric-string|int|null, operator_address: string|null, vote_account?: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}
  * @phpstan-import-type WalletWithChain from WalletRepository
  */
 class ClaimReverifySweepService
@@ -316,7 +316,9 @@ class ClaimReverifySweepService
      * and that key is never the owner key (R5), so the read would end every
      * such claim as `owner_key_changed`: a false reason and a false alarm.
      * They are kept and counted; whether they end is a separate decision. The
-     * same holds for an address this validator had as its identity before.
+     * same holds for an address this validator had as its identity before, and
+     * only for a claim from that time. A later claim was matched with the
+     * owner key like any other, so it is read like any other.
      *
      * @param ReverifyRow $row
      * @return array{0: string, 1: string}
@@ -342,7 +344,7 @@ class ClaimReverifySweepService
 
         $vote     = trim((string) ($row->vote_account ?? ''));
         $identity = trim((string) ($row->operator_address ?? ''));
-        if (self::sameAddress($identity, (string) $row->wallet_address, 'solana') || $this->wasItsAddress($row)) {
+        if (self::sameAddress($identity, (string) $row->wallet_address, 'solana') || $this->claimedAsIdentity($row)) {
             return [self::UNKNOWN, 'owner_key_legacy_identity_wallet'];
         }
         if ($vote === '' || $identity === '') {
@@ -664,18 +666,23 @@ class ClaimReverifySweepService
     }
 
     /**
-     * Did this validator have the claim's wallet as its identity address
-     * before? A failed read throws and becomes UNKNOWN.
+     * Was the claim made while its wallet was still the validator's identity
+     * address? A claim without a time, or from the very second of the change,
+     * counts as made before it: that answer never ends a claim.
      *
      * @param ReverifyRow $row
      */
-    protected function wasItsAddress(object $row): bool
+    private function claimedAsIdentity(object $row): bool
     {
-        return in_array(
-            (int) $row->entity_row_id,
-            FormerAddressRepository::validatorsOnceAt((int) $row->chain_id, trim((string) $row->wallet_address)),
-            true
-        );
+        $left = $this->identityLeftAt((int) $row->entity_row_id, trim((string) $row->wallet_address));
+
+        return $left !== null && strcmp((string) ($row->verified_at ?? ''), $left) <= 0;
+    }
+
+    /** When the validator last gave up this identity address (UTC), or null. A failed read throws and becomes UNKNOWN. */
+    protected function identityLeftAt(int $validatorId, string $address): ?string
+    {
+        return FormerAddressRepository::lastLeft($validatorId, $address);
     }
 
     protected function revoke(int $claimId, string $reason): bool

@@ -1114,7 +1114,8 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
 
     /**
      * ⭐ A claim made with the identity key stays "nothing to say" after the
-     * validator took a new identity. A wallet that never was its address, or
+     * validator took a new identity; one made with that key later is compared
+     * with the owner key. A wallet that never was its address, or
      * was another validator's, is still compared with the owner key.
      */
     public function testTheWeeklyCheckKnowsFormerAddresses(): void
@@ -1132,10 +1133,12 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertIsArray($claim);
         $row = ClaimRepository::listVerifiedEntityClaimsAfter($claim['id'] - 1, 1)[0];
         self::assertSame(self::a('J'), $row->wallet_address);
-        $decide = static function (string $wallet) use ($row): array {
+        self::assertMatchesRegularExpression('/^20\d\d-\d\d-\d\d \d\d:\d\d:\d\d$/', (string) $row->verified_at);
+        $decide = static function (string $wallet, string $claimedAt = '2020-01-01 00:00:00') use ($row): array {
             $GLOBALS['__vote_reads'] = [];
             $claim = clone $row;
             $claim->wallet_address = self::a($wallet);
+            $claim->verified_at    = $claimedAt;
 
             return [...(new ClaimReverifySweepService())->decide($claim, new ProviderRequestBudget(10, 20)), $GLOBALS['__vote_reads'] !== []];
         };
@@ -1144,6 +1147,13 @@ final class SolanaRowFollowsVoteAccountIntegrationTest extends TestCase
         self::assertSame([ClaimReverifySweepService::REVOKE, 'owner_key_changed', true], $decide('K'));
         self::assertSame([ClaimReverifySweepService::REVOKE, 'owner_key_changed', true], $decide('Q'));
         self::assertSame(ClaimReverifySweepService::KEEP, $decide('W')[0]);
+
+        // It left J just now. A claim from after that is read; once it has left J again, the later time counts.
+        $read = [ClaimReverifySweepService::REVOKE, 'owner_key_changed', true];
+        self::assertSame($read, $decide('J', '2098-01-01 00:00:00'));
+        $wpdb->insert(FormerAddressRepository::table(), ['validator_id' => $id, 'address' => self::a('J'), 'changed_at' => '2099-01-01 00:00:00', 'chain_id' => $this->chainId, 'changed_by' => 'run']);
+        self::assertSame([ClaimReverifySweepService::UNKNOWN, 'owner_key_legacy_identity_wallet', false], $decide('J', '2098-01-01 00:00:00'));
+        self::assertSame($read, $decide('J', '2099-01-01 00:00:01'));
 
         $wpdb->failQueriesMatching = '/onchain_former_addresses/';
         self::assertSame([ClaimReverifySweepService::UNKNOWN, 'error', false], $decide('J'));
