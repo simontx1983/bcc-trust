@@ -281,19 +281,21 @@ final class AnnouncementModerationPolicyTest extends TestCase
     /**
      * ⚠ The report path must mint no reputation, trust or fraud signal
      * (§4.32.16) — and that prohibition is currently true BY ACCIDENT of
-     * the wiring, not by a guard. So it is pinned here: the report service
-     * and the auto-hide service must name no scoring seam.
+     * the wiring, not by a guard. So it is pinned here: the report service,
+     * the auto-hide service and the administrators' bell must name no
+     * scoring seam.
      *
      * ⚠ This is a STATIC check. It would not catch a scoring call reached
      * through a variable class name, a callable, or a WordPress action
-     * added elsewhere — which is exactly why it also asserts the
-     * subscriber COUNT below.
+     * added elsewhere — which is exactly why the subscribers are
+     * pinned below.
      */
-    public function testNeitherTheReportNorTheHidePathNamesAScoringSeam(): void
+    public function testNoStepAfterAReportNamesAScoringSeam(): void
     {
         foreach ([
             '/app/Domain/Core/Services/ContentReportService.php',
             '/app/Domain/Core/Services/AutoHideService.php',
+            '/app/Domain/Core/Services/ContentReportBellService.php',
         ] as $rel) {
             $src = file_get_contents(dirname(__DIR__, 2) . $rel);
             self::assertIsString($src, $rel);
@@ -325,36 +327,46 @@ final class AnnouncementModerationPolicyTest extends TestCase
     }
 
     /**
-     * ⚠⚠ The "no scoring" guarantee rests on the report event having
-     * exactly ONE subscriber. A new subscriber is how that silently stops
-     * being true, so the count is pinned: adding one is a decision that
-     * has to pass through this assertion.
+     * ⚠⚠ The "no scoring" guarantee rests on knowing every subscriber of the
+     * report event. A new one is how that silently stops being true, so they
+     * are pinned by file: adding one is a decision that has to pass through
+     * this assertion.
+     *
+     * Every string that is exactly the event's name counts, wherever a
+     * listener is registered, so a class that registers its own is seen too.
      */
-    public function testTheReportEventStillHasExactlyOneSubscriber(): void
+    public function testTheReportEventHasTheseSubscribersAndNoOther(): void
     {
-        $src = file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Plugin.php');
-        self::assertIsString($src);
-
-        // ⚠ Comment-stripped and counted on the EVENT NAME, not on an
-        // `add_action(` + newline + indentation shape. An earlier revision
-        // matched the literal source layout and found 0 in this CRLF repo
-        // — a needle that silently measures nothing is worse than no
-        // assertion, because it reads as a passing guard.
-        $code = '';
-        foreach (token_get_all($src) as $t) {
-            if (is_array($t) && in_array($t[0], [T_COMMENT, T_DOC_COMMENT], true)) {
-                continue;
+        $root  = dirname(__DIR__, 2);
+        $files = [$root . '/bcc-trust.php'];
+        foreach (['app', 'includes'] as $dir) {
+            $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root . '/' . $dir, \FilesystemIterator::SKIP_DOTS));
+            foreach ($it as $file) {
+                if ($file instanceof \SplFileInfo && $file->getExtension() === 'php') {
+                    $files[] = $file->getPathname();
+                }
             }
-            $code .= is_array($t) ? $t[1] : $t;
         }
 
-        self::assertSame(
-            1,
-            substr_count($code, "'bcc_content_reported'"),
-            'a second bcc_content_reported subscriber needs a §4.32.16 review'
-        );
+        $named = [];
+        foreach ($files as $file) {
+            $src = file_get_contents($file);
+            self::assertIsString($src, $file);
+            if (!str_contains($src, 'bcc_content_reported')) {
+                continue;
+            }
+            foreach (token_get_all($src) as $t) {
+                if (is_array($t) && $t[0] === T_CONSTANT_ENCAPSED_STRING && trim($t[1], '\'"') === 'bcc_content_reported') {
+                    $named[] = str_replace('\\', '/', substr($file, strlen($root) + 1));
+                }
+            }
+        }
+        sort($named);
 
-        // Anti-vacuity: the needle really does find the one that exists.
-        self::assertStringContainsString("'bcc_content_reported'", $code);
+        self::assertSame([
+            'app/Domain/Core/Plugin.php',                            // the auto-hide
+            'app/Domain/Core/Services/ContentReportBellService.php', // the administrators' bell: no score, no status
+            'app/Domain/Core/Services/ContentReportService.php',     // sends the event, listens to nothing
+        ], $named, 'another bcc_content_reported subscriber needs a §4.32.16 review');
     }
 }
