@@ -28,6 +28,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Core\PeepSo\DefaultPostAudience;
 use BCC\Core\Repositories\UserMetaRepository;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\REST\MyProfilePrefsEndpoint;
@@ -55,6 +56,8 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
     protected function setUp(): void
     {
         require_once dirname(__DIR__) . '/Stubs/profile-prefs-stubs.php';
+        // A save with the mentor switch asks whether the account is suspended.
+        require_once dirname(__DIR__) . '/Stubs/permissions-suspension-stub.php';
 
         $GLOBALS['__bcc_prefs_user']         = self::USER_ID;
         $GLOBALS['__bcc_prefs_writes']       = [];
@@ -254,14 +257,22 @@ final class ProfileGroupsPrefsReadsAsGateTest extends TestCase
         self::assertTrue($data['hide_online']);
     }
 
-    /** Three reads serve the whole page: privacy flags, show switches, hide list. */
-    public function testThePageTakesThreeReads(): void
+    /**
+     * Three reads serve every switch and the hide list. The fourth is the
+     * default post audience, which comes from the reader the post writers use.
+     */
+    public function testThePageTakesThreeReadsAndOneForTheDefaultAudience(): void
     {
         UserMetaRepository::$memoize = true;
 
         (new MyProfilePrefsEndpoint())->get(new \WP_REST_Request([]));
 
-        self::assertCount(3, UserMetaRepository::$reads);
+        $reads = array_column(UserMetaRepository::$reads, 'keys');
+        self::assertCount(4, $reads);
+        self::assertContains('bcc_privacy_reviews_hidden', $reads[0]);
+        self::assertContains(self::SHOW_META, $reads[1]);
+        self::assertSame([ProfileAccess::META_HIDDEN_HALL_IDS], $reads[2]);
+        self::assertSame([DefaultPostAudience::META_KEY], $reads[3]);
     }
 
     /** The ungated reader says null, which is what the endpoint folds. */
