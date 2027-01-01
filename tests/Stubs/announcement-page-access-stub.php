@@ -42,6 +42,22 @@ namespace BCC\Trust\Core\Announcements {
 
                 return !in_array($actId, $GLOBALS['__bcc_apa']['hidden'] ?? [], true);
             }
+
+            /**
+             * @param list<object> $activities
+             * @return array<int, true>
+             */
+            public static function hiddenAmongRows(array $activities, int $viewerId): array
+            {
+                $hidden = [];
+                foreach ($activities as $activity) {
+                    if (!self::mayViewerSeeRow($activity, $viewerId)) {
+                        $hidden[(int) ($activity->act_id ?? 0)] = true;
+                    }
+                }
+
+                return $hidden;
+            }
         }
     }
 }

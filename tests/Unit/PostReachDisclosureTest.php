@@ -86,45 +86,29 @@ final class PostReachDisclosureTest extends TestCase
     }
 
     /**
-     * Each figure is floored on its own: one row can show its views and
-     * say "<5" for its profile visits.
-     *
-     * @param array{views: int, daily_unique_viewers: int, profile_visits: int} $figures
-     * @param array{views: int|null, daily_unique_viewers: int|null, profile_visits: int|null, below_floor: list<string>} $expected
+     * @param array{views: int} $figures
+     * @param array{views: int|null, below_floor: list<string>} $expected
      */
     #[DataProvider('sourceRows')]
-    public function testEachSourceFigureIsFlooredOnItsOwn(string $label, array $figures, array $expected): void
+    public function testASourcesViewsAreFloored(string $label, array $figures, array $expected): void
     {
         self::assertSame(['feed' => $expected], PostReachDisclosure::ownerBySource(['feed' => $figures]), $label);
     }
 
-    /** @return list<array{0:string,1:array{views:int,daily_unique_viewers:int,profile_visits:int},2:array{views:int|null,daily_unique_viewers:int|null,profile_visits:int|null,below_floor:list<string>}}> */
+    /** @return list<array{0: string, 1: array{views: int}, 2: array{views: int|null, below_floor: list<string>}}> */
     public static function sourceRows(): array
     {
-        $all = ['views', 'daily_unique_viewers', 'profile_visits'];
+        $floored = ['views' => null, 'below_floor' => ['views']];
 
         return [
             // The boundary, from both sides and exactly on it.
-            ['one short of the floor', ['views' => 4, 'daily_unique_viewers' => 4, 'profile_visits' => 4],
-                ['views' => null, 'daily_unique_viewers' => null, 'profile_visits' => null, 'below_floor' => $all]],
-            ['exactly the floor', ['views' => 5, 'daily_unique_viewers' => 5, 'profile_visits' => 5],
-                ['views' => 5, 'daily_unique_viewers' => 5, 'profile_visits' => 5, 'below_floor' => []]],
-            ['well past the floor', ['views' => 312, 'daily_unique_viewers' => 184, 'profile_visits' => 9],
-                ['views' => 312, 'daily_unique_viewers' => 184, 'profile_visits' => 9, 'below_floor' => []]],
-
-            // ⭐ Each number on its own (Phillip, 2026-12-08), and
-            // `below_floor` names exactly the floored ones, in field order.
-            ['views shown, the rest floored', ['views' => 12, 'daily_unique_viewers' => 3, 'profile_visits' => 1],
-                ['views' => 12, 'daily_unique_viewers' => null, 'profile_visits' => null, 'below_floor' => ['daily_unique_viewers', 'profile_visits']]],
-            ['only the middle figure floored', ['views' => 40, 'daily_unique_viewers' => 4, 'profile_visits' => 6],
-                ['views' => 40, 'daily_unique_viewers' => null, 'profile_visits' => 6, 'below_floor' => ['daily_unique_viewers']]],
-
+            ['one short of the floor', ['views' => 4], $floored],
+            ['exactly the floor', ['views' => 5], ['views' => 5, 'below_floor' => []]],
+            ['well past the floor', ['views' => 312], ['views' => 312, 'below_floor' => []]],
             // ⚠ A zero reads "<5" like any small figure, never "0".
-            ['nothing at all', ['views' => 0, 'daily_unique_viewers' => 0, 'profile_visits' => 0],
-                ['views' => null, 'daily_unique_viewers' => null, 'profile_visits' => null, 'below_floor' => $all]],
+            ['nothing at all', ['views' => 0], $floored],
             // ⚠ A value that cannot be true is floored, never shown.
-            ['a value that cannot be true', ['views' => -3, 'daily_unique_viewers' => 9, 'profile_visits' => 9],
-                ['views' => null, 'daily_unique_viewers' => 9, 'profile_visits' => 9, 'below_floor' => ['views']]],
+            ['a value that cannot be true', ['views' => -3], $floored],
         ];
     }
 
@@ -134,7 +118,7 @@ final class PostReachDisclosureTest extends TestCase
      */
     public function testRowsComeInDisplayOrder(): void
     {
-        $row = static fn (int $views): array => ['views' => $views, 'daily_unique_viewers' => 9, 'profile_visits' => 9];
+        $row = static fn (int $views): array => ['views' => $views];
 
         $out = PostReachDisclosure::ownerBySource([
             'tag'     => $row(4),
@@ -155,7 +139,7 @@ final class PostReachDisclosureTest extends TestCase
      */
     public function testTheOrderOfFlooredRowsIgnoresTheirHiddenViews(): void
     {
-        $row = static fn (int $views): array => ['views' => $views, 'daily_unique_viewers' => 0, 'profile_visits' => 0];
+        $row = static fn (int $views): array => ['views' => $views];
 
         $one = PostReachDisclosure::ownerBySource(['tag' => $row(4), 'direct' => $row(1)]);
         $two = PostReachDisclosure::ownerBySource(['tag' => $row(1), 'direct' => $row(4)]);

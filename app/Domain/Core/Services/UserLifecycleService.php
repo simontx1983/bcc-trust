@@ -680,10 +680,6 @@ class UserLifecycleService
      * CPT list (status, photo, gif, …) and silently missing any type added
      * later — a cheap indexed lookup on a rare event is the better trade.
      *
-     * Dedupe rows are intentionally NOT purged here: they are at most 48
-     * hours from expiry anyway, and deleting by post would add an extra
-     * scan on a table whose only index is on `seen_at`.
-     *
      * It then removes a BLOG's activity row. An article keeps one row for
      * life, through draft and trash, so this is the only place it goes.
      * PeepSo does not do it: on `before_delete_post` it cleans up only its

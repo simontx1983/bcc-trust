@@ -32,6 +32,26 @@ namespace BCC\Core\Repositories {
                     ? null
                     : (object) ['act_id' => $actId, 'act_module_id' => $module, 'act_external_id' => $actId + 1, 'act_status' => (string) ($GLOBALS['__bcc_fig_status'] ?? 'publish'), 'act_user_id' => (int) ($GLOBALS['__bcc_fig_author'] ?? 0)];
             }
+
+            /**
+             * @param list<int> $actIds
+             * @param mixed ...$rest
+             * @return array<int, object>|null
+             */
+            public static function getByIds(array $actIds, ...$rest): ?array
+            {
+                $GLOBALS['__bcc_fig_batches'] = ($GLOBALS['__bcc_fig_batches'] ?? 0) + 1;
+                $rows = [];
+                foreach ($actIds as $actId) {
+                    $row = self::getById($actId);
+                    if ($row !== null) {
+                        $row->act_user_id = (int) ($GLOBALS['__bcc_fig_author_by_act'][$actId] ?? $row->act_user_id);
+                        $rows[$actId]     = $row;
+                    }
+                }
+
+                return $rows;
+            }
         }
     }
 }
@@ -98,6 +118,15 @@ namespace BCC\Trust\Core\Repositories {
             public function exists(int $actId): bool
             {
                 return in_array($actId, (array) ($GLOBALS['__bcc_fig_hidden_acts'] ?? []), true);
+            }
+
+            /**
+             * @param list<int> $actIds
+             * @return list<int>|null
+             */
+            public function hiddenAmong(array $actIds): ?array
+            {
+                return array_values(array_filter($actIds, $this->exists(...)));
             }
         }
     }
