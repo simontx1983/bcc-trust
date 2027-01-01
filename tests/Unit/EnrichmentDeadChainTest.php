@@ -122,6 +122,20 @@ final class EnrichmentDeadChainTest extends TestCase
         self::assertSame(self::ROWS, \DeadServerRun::readOn(self::DEAD));
     }
 
+    /** Solana's list took long but came: its other rows are answered from it at once. */
+    public function testASlowListThatArrivedServesAllItsRows(): void
+    {
+        self::tenChains('solana', null);
+        \DeadServerRun::$listed[self::DEAD] = self::ROWS;
+        foreach (\DeadServerRun::$due[self::DEAD] as $i => $row) {
+            $row->operator_address = 'v' . self::DEAD . '-' . ($i + 1);
+        }
+        \DeadServerRun::$slow[self::DEAD] = 25.0;
+        self::runJob();
+
+        self::assertSame(self::ROWS, \DeadServerRun::readOn(self::DEAD));
+    }
+
     /** The logo comes from another server, so it says nothing about the chain's. */
     public function testASlowLogoDoesNotSetTheChainAside(): void
     {
@@ -199,6 +213,17 @@ final class EnrichmentDeadChainTest extends TestCase
         \DeadServerRun::$sent = [];
         ApiRetry::within(10, static fn () => self::ask(['deadline_at' => (int) \DeadServerRun::$now + 100]));
         self::assertSame([10], array_column(\DeadServerRun::$sent, 'timeout'), "the request's own deadline is later");
+    }
+
+    public function testTheOuterLimitStillHoldsAfterAnInnerOneEnded(): void
+    {
+        self::tenChains();
+        ApiRetry::within(10, static function (): void {
+            ApiRetry::within(100, static fn () => null);
+            self::ask();
+        });
+
+        self::assertSame([10], array_column(\DeadServerRun::$sent, 'timeout'));
     }
 
     /** A limit left behind would stop every later request of the process. */
