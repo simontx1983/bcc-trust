@@ -295,13 +295,14 @@ class PeepSoIntegration
 
     /**
      * The claim is definitely gone. A page that was not freed (banned owner,
-     * another claim, a failed step) still has its author, and the bonus.
+     * another claim, a failed step) still has its author, and the bonus. So
+     * does one whose author can't be read: WordPress answers '' then, not 0.
      */
     private static function clearBonusWithoutOwner(int $pageId): void
     {
         try {
             clean_post_cache($pageId);
-            if ((int) get_post_field('post_author', $pageId) === 0) {
+            if ((string) get_post_field('post_author', $pageId) === '0') {
                 \BCC\Trust\Onchain\Services\BonusService::clearForUnownedPage($pageId);
             }
         } catch (\Throwable $e) {

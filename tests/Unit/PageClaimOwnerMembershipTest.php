@@ -154,6 +154,18 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertSame($cleared, $GLOBALS['__bcc_drain']['bonus_cleared'] ?? [], 'only a page nobody owns, and only when the claim is really gone');
     }
 
+    /** WordPress answers '' for a page it can't read. That is not "nobody". */
+    public function testAPageWhoseAuthorCannotBeReadKeepsItsBonus(): void
+    {
+        $GLOBALS['__bcc_drain']['claim_gone'] = true;
+        $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = '';
+
+        $this->integration()->onPageClaimed(self::USER, self::PAGE);
+
+        self::assertGreaterThan(0, $GLOBALS['__bcc_drain']['author_reads'], 'control: it was asked');
+        self::assertArrayNotHasKey('bonus_cleared', $GLOBALS['__bcc_drain']);
+    }
+
     /** @return iterable<string, array{int}> */
     public static function pagesAClaimTakesOrConfirms(): iterable
     {
