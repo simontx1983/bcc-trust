@@ -52,9 +52,9 @@ final class MeAttestationsEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
 
-    /** Per-user throttle: 10 requests per 60s per endpoint family. */
-    private const THROTTLE_LIMIT  = 10;
-    private const THROTTLE_WINDOW = 60;
+    /** Per-user throttle, shared by the three routes here and the older vouch routes. */
+    private const THROTTLE_LIMIT  = BCC_TRUST_RATE_LIMIT_VOUCH;
+    private const THROTTLE_WINDOW = BCC_TRUST_RATE_WINDOW_VOUCH;
 
     public static function register(): void
     {

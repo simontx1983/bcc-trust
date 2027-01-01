@@ -161,3 +161,47 @@ define('BCC_SLOT_GRADUATION_MAX', 3);
 // sub-track (subject to first-5 first-mover protection) and the PUBLIC roster
 // is_pre_consensus_pick boolean. Filterable: 'bcc_reliability_preconsensus_max_order'.
 define('BCC_RELIABILITY_PRECONSENSUS_MAX_ORDER', 5);
+
+// ─────────────────────────────────────────────────────────────────────────
+// What one vouch or back is worth when it is given (`weight_at_time`), and how
+// it fades. Not filterable. A stored weight keeps the value it was given with;
+// fading is applied at every calculation.
+// ─────────────────────────────────────────────────────────────────────────
+
+// By the age of the giver's oldest confirmed wallet: from this many days on =>
+// this factor. Without a wallet, the first one. (WalletAgeWeighter)
+define('BCC_ATTEST_WALLET_AGE_FACTORS', [0 => 0.50, 90 => 0.75, 365 => 1.00]);
+
+// Two members who vouch for each other, and a giver whose own circle largely
+// backs the same person: noticed, but no discount (1.00). The reasons stand in
+// ReciprocityPenaltyResolver and CohortOverlapDampener. "Largely" is the share
+// from OVERLAP_MIN on; from there a member also can't contest a decision about
+// that person (MetaDisputeFilerEligibility).
+define('BCC_ATTEST_MUTUAL_FACTOR', 1.00);
+define('BCC_ATTEST_OVERLAP_FACTOR', 1.00);
+define('BCC_ATTEST_OVERLAP_MIN', 0.50);
+
+// Fading: age in days => what is left. In a straight line between two entries;
+// after the last one it stays there. The first entry has to be day 0.
+// (DecayResolver, in PHP and in SQL)
+define('BCC_ATTEST_FADING', [0 => 1.00, 90 => 0.90, 365 => 0.70, 1095 => 0.40, 1825 => 0.20]);
+
+// A new page shows at most this score during BCC_ATTEST_NEW_ENTITY_WINDOW_DAYS.
+// Display only, the stored score is not touched. (NewEntityReputationVelocityCap)
+define('BCC_ATTEST_NEW_ENTITY_SHOWN_MAX', 50);
+
+// ─────────────────────────────────────────────────────────────────────────
+// Labels
+// ─────────────────────────────────────────────────────────────────────────
+
+// Reliability of a member the nightly run hasn't judged yet: this many vouches
+// and backs given, and a wallet confirmed this many days ago.
+// (ReliabilityStandingComputer)
+define('BCC_RELIABILITY_HIGHLY_MIN_CASTS', 25);
+define('BCC_RELIABILITY_HIGHLY_MIN_WALLET_DAYS', 365);
+define('BCC_RELIABILITY_CONSISTENT_MIN_CASTS', 5);
+define('BCC_RELIABILITY_CONSISTENT_MIN_WALLET_DAYS', 90);
+
+// "Inactive": no sign-in and no vouch or back for this many days.
+// (DormancyDetector)
+define('BCC_ATTEST_INACTIVE_DAYS', 60);

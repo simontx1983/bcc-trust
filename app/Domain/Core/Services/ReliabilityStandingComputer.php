@@ -84,10 +84,10 @@ final class ReliabilityStandingComputer
      * as the outcome classifier ships and real synthesis numbers
      * displace these proxies.
      */
-    public const HIGHLY_RELIABLE_MIN_CASTS       = 25;
-    public const HIGHLY_RELIABLE_MIN_WALLET_DAYS = 365;
-    public const CONSISTENT_MIN_CASTS            = 5;
-    public const CONSISTENT_MIN_WALLET_DAYS      = 90;
+    public const HIGHLY_RELIABLE_MIN_CASTS       = BCC_RELIABILITY_HIGHLY_MIN_CASTS;
+    public const HIGHLY_RELIABLE_MIN_WALLET_DAYS = BCC_RELIABILITY_HIGHLY_MIN_WALLET_DAYS;
+    public const CONSISTENT_MIN_CASTS            = BCC_RELIABILITY_CONSISTENT_MIN_CASTS;
+    public const CONSISTENT_MIN_WALLET_DAYS      = BCC_RELIABILITY_CONSISTENT_MIN_WALLET_DAYS;
 
     public function __construct(
         private readonly AttestationRepository $repo,

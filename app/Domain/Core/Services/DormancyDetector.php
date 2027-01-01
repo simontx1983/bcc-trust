@@ -66,7 +66,7 @@ final class DormancyDetector
      * dormancy" baseline; if those diverge later, split into two
      * constants.
      */
-    public const DISPLAY_DORMANT_DAYS = 60;
+    public const DISPLAY_DORMANT_DAYS = BCC_ATTEST_INACTIVE_DAYS;
 
     public function __construct(
         private readonly AttestationRepository $repo,

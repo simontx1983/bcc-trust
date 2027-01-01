@@ -140,15 +140,15 @@ final class EliteEligibilityService
 
         $minAttestors  = (int) apply_filters(
             'bcc_trust_elite_min_attestors',
-            defined('BCC_TRUST_ELITE_MIN_ATTESTORS') ? BCC_TRUST_ELITE_MIN_ATTESTORS : 5
+            BCC_TRUST_ELITE_MIN_ATTESTORS
         );
         $minTenureDays = (int) apply_filters(
             'bcc_trust_elite_min_tenure_days',
-            defined('BCC_TRUST_ELITE_MIN_TENURE_DAYS') ? BCC_TRUST_ELITE_MIN_TENURE_DAYS : 90
+            BCC_TRUST_ELITE_MIN_TENURE_DAYS
         );
         $windowDays    = (int) apply_filters(
             'bcc_trust_elite_dispute_window_days',
-            defined('BCC_TRUST_ELITE_DISPUTE_WINDOW_DAYS') ? BCC_TRUST_ELITE_DISPUTE_WINDOW_DAYS : 180
+            BCC_TRUST_ELITE_DISPUTE_WINDOW_DAYS
         );
 
         [$targetKinds, $targetId, $tenureDays] = $this->resolveSubject($pageId);

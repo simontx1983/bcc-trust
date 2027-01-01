@@ -14,24 +14,18 @@
  * so legitimate new operators still participate, just with less weight
  * until they've accumulated on-chain history.
  *
- * §12 q5 — Wallet-age weight curve. The plan suggests piecewise based on
- * months. This implementation ships a three-tier piecewise-constant curve
- * via named constants below. Closed-network testing can retune by editing
- * the constants — no schema change, no migration.
- *
- *   < 3 months  → 0.50× (very new, max Sybil suspicion)
- *   3 – 12 mo   → 0.75× (newer operator, still ramping)
- *   12+ months  → 1.00× (mature, no penalty)
+ * §12 q5 — the older the wallet, the more a vouch is worth. The steps stand in
+ * BCC_ATTEST_WALLET_AGE_FACTORS (includes/config/attestation.php).
  *
  * Edge cases:
- *   - User has NO verified wallet → 0.50× (maximum penalty). Without
+ *   - User has NO verified wallet → the first factor (maximum penalty). Without
  *     a verified wallet there's no on-chain identity at all; the
  *     operator may still cast attestations (cast endpoint doesn't gate
  *     on wallet-presence today) but their weight is the floor.
  *   - User has multiple verified wallets → uses the OLDEST. A late-
  *     linked second wallet doesn't degrade the operator's standing.
  *   - Future-dated verified_at (clock skew, etc.) → treated as age 0,
- *     i.e. 0.50× floor. Defensive against weird data.
+ *     i.e. the first factor. Defensive against weird data.
  *
  * The multiplier is applied at cast-time, captured in
  * `bcc_trust_attestations.weight_at_time` per §J.4 ledger semantics:
@@ -53,15 +47,6 @@ if (!defined('ABSPATH')) {
 
 final class WalletAgeWeighter
 {
-    /** §12 q5 — wallet-age curve. Tunable; closed-network testing retunes. */
-    public const WEIGHT_VERY_NEW = 0.50;  // < 3 months
-    public const WEIGHT_NEW      = 0.75;  // 3 – 12 months
-    public const WEIGHT_MATURE   = 1.00;  // 12+ months
-
-    /** Tier boundaries in seconds. 30-day month for tractability. */
-    private const SECONDS_3_MONTHS  = 90  * 86400;
-    private const SECONDS_12_MONTHS = 365 * 86400;
-
     /**
      * Resolve the wallet-age multiplier for the given user.
      *
@@ -71,30 +56,20 @@ final class WalletAgeWeighter
      */
     public function weightFor(int $attestorUserId): float
     {
-        if ($attestorUserId <= 0) {
-            return self::WEIGHT_VERY_NEW;
+        $oldest   = $attestorUserId > 0 ? WalletRepository::oldestVerifiedAt($attestorUserId) : null;
+        $linkedTs = $oldest === null ? false : strtotime($oldest . ' UTC');
+
+        // No confirmed wallet, or a date nobody can read: counts as a wallet
+        // of today, so the first factor. The member can still vouch.
+        $ageSeconds = $linkedTs === false ? 0 : time() - $linkedTs;
+
+        $weight = BCC_ATTEST_WALLET_AGE_FACTORS[0];
+        foreach (BCC_ATTEST_WALLET_AGE_FACTORS as $day => $factor) {
+            if ($ageSeconds >= $day * 86400) {
+                $weight = $factor;
+            }
         }
 
-        $oldest = WalletRepository::oldestVerifiedAt($attestorUserId);
-        if ($oldest === null) {
-            // No verified wallet on file — operator hasn't proven on-chain
-            // identity. Apply the floor. Defensible: the surface still
-            // works (operator can cast), just at minimum weight.
-            return self::WEIGHT_VERY_NEW;
-        }
-
-        $linkedTs = strtotime($oldest . ' UTC');
-        if ($linkedTs === false) {
-            return self::WEIGHT_VERY_NEW;
-        }
-
-        $ageSeconds = time() - $linkedTs;
-        if ($ageSeconds < self::SECONDS_3_MONTHS) {
-            return self::WEIGHT_VERY_NEW;
-        }
-        if ($ageSeconds < self::SECONDS_12_MONTHS) {
-            return self::WEIGHT_NEW;
-        }
-        return self::WEIGHT_MATURE;
+        return $weight;
     }
 }

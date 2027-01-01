@@ -65,14 +65,14 @@ final class NewEntityReputationVelocityCap
      * network testing retunes if pumped-entity incidents surface
      * past the 60-day mark.
      */
-    public const NEW_ENTITY_AGE_DAYS = 60;
+    public const NEW_ENTITY_AGE_DAYS = BCC_ATTEST_NEW_ENTITY_WINDOW_DAYS;
 
     /**
      * §6.3 — "score ≤ 50". 50 is the neutral midpoint of the
      * 0-100 reputation scale — a new entity can show "promising"
      * but never "trusted" until it accumulates real history.
      */
-    public const NEW_ENTITY_SCORE_CAP = 50;
+    public const NEW_ENTITY_SCORE_CAP = BCC_ATTEST_NEW_ENTITY_SHOWN_MAX;
 
     /**
      * Apply the new-entity cap to a finalized reputation score.

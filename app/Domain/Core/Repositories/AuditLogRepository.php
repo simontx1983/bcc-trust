@@ -48,6 +48,85 @@ class AuditLogRepository {
 
     use GuardsReadFailures;
 
+    /**
+     * Actions whose rows stay after BCC_TRUST_CLEANUP_ACTIVITY_MONTHS, see
+     * applyRetention(). Every staff action has this prefix.
+     *
+     * A new action belongs either here or on the list of deleted ones in
+     * AuditLogRetentionListTest, which fails until it is on one of them.
+     */
+    public const KEPT_PREFIX = 'admin_';
+
+    /**
+     * Settings of the fraud checks. Their details hold what was put on the
+     * list, which can be a network or a device, so they go like other rows.
+     *
+     * @var list<string>
+     */
+    public const DELETED_DESPITE_PREFIX = [ 'admin_whitelist_add', 'admin_whitelist_remove' ];
+
+    /** @var list<string> */
+    public const KEPT_ACTIONS = [
+        // Who owned a page, and why a change did or did not happen.
+        'page_created',
+        'page_owner_changed',
+        'page_owner_released',
+        'page_owner_swapped',
+        'page_owner_release_skipped',
+        'page_owner_swap_skipped',
+        'page_owner_membership_skipped',
+        'claim_revoked',
+        'claim_revoke_would_apply',
+        'claims_purged_without_revoke',
+        'validator_operator_ambiguous',
+        'validator_owner_linked',
+        'validator_owner_revoked',
+        'validator_owner_link_cancelled',
+        'validator_owner_superseded',
+        'group_ownership_transferred',
+        // Votes and vouches: how much one counted, why it was refused, when it went.
+        'attestation_vouch_created',
+        'attestation_stand_behind_created',
+        'attestation_revoked',
+        'vote_removed',
+        'user_deleted_votes',
+        'score_velocity_capped',
+        'score_velocity_blocked',
+        'fraud_rapid_voting',
+        'new_account_device_block',
+        'new_account_ip_block',
+        'fan_in_pre_gate_blocked',
+        'coordination_block',
+        'fan_in_coordination_detected',
+        // Disputes.
+        'dispute_submitted',
+        'dispute_vote_cast',
+        'dispute_vote_withdrawn',
+        'dispute_rejection_penalty',
+        'dispute_staff_decision',
+        // Staff, or a page's team, acting without the prefix.
+        'public_exclusion_changed',
+        'announcement_archived_not_author',
+        'announcement_comment_removed_by_validator',
+        'announcement_comment_restored_by_admin',
+        'nft_collection_identity_repaired',
+        'sessions_cut_off_all',
+        'attestation_orphans_pruned',
+        'block_follows_backfill',
+        'community_wallet_stop_allowed',
+        // Names the code no longer writes; older rows can have them. An
+        // endorsement is a vouch under its old name. Not kept: vote_attempt
+        // (logged before each vote), vote_error (a try that failed), and the
+        // alerts and batch reports about endorsements.
+        'dispute_panel_vote_cast',
+        'vote_cast',
+        'vote_pending_review',
+        'vouch_added',
+        'vouch_removed',
+        'endorse_general',
+        'endorse_revoked_general',
+    ];
+
     private string $table;
 
     public function __construct() {
@@ -104,19 +183,97 @@ class AuditLogRepository {
     }
 
     /**
-     * Delete activity records older than a retention period.
+     * What is kept of the log after BCC_TRUST_CLEANUP_ACTIVITY_MONTHS, in the
+     * archive and in the live table:
      *
-     * @param int $retentionDays Number of days to retain.
-     * @return int Number of deleted rows.
+     *   - records of staff actions, page owners, votes and disputes stay
+     *     (KEPT_PREFIX, KEPT_ACTIONS), without their IP address;
+     *   - every other row is deleted, also one whose action is in no list.
+     *
+     * Each row is judged by its own `created_at` only. The live table normally
+     * holds nothing that old, because archiveBatch() moves rows out after 90
+     * days; it is swept too, so a row that could not be archived is covered.
+     *
+     * Per table and step at most $maxBatches statements of $batchSize rows,
+     * oldest first (idx_archive_created / idx_created). When that is not
+     * enough, a warning says so and the next daily run goes on.
+     *
+     * AuditLogger writes created_at in UTC, so the limit uses UTC_TIMESTAMP().
+     * NOW() is the database session's zone: ahead of UTC, a row would go some
+     * hours before its 12 months are over.
+     *
+     * @return int|null Rows deleted or emptied, or null when a statement
+     *                  failed. A failure is logged as an error and never reads
+     *                  as "nothing to do"; the other steps still run.
      */
-    public function deleteOlderThan( int $retentionDays ): int {
+    public function applyRetention( int $batchSize = 5000, int $maxBatches = 20 ): ?int {
         global $wpdb;
 
-        return (int) $wpdb->query( $wpdb->prepare(
-            "DELETE FROM {$this->table}
-             WHERE created_at < UTC_TIMESTAMP() - INTERVAL %d DAY",
-            $retentionDays
-        ) );
+        $old  = 'created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL %d MONTH)';
+        $kept = '((action LIKE %s OR action IN (' . self::placeholders( self::KEPT_ACTIONS ) . '))'
+              . ' AND action NOT IN (' . self::placeholders( self::DELETED_DESPITE_PREFIX ) . '))';
+
+        $months = [ BCC_TRUST_CLEANUP_ACTIVITY_MONTHS ];
+        $names  = [ $wpdb->esc_like( self::KEPT_PREFIX ) . '%', ...self::KEPT_ACTIONS, ...self::DELETED_DESPITE_PREFIX ];
+
+        $total  = 0;
+        $failed = false;
+        foreach ( [ TableRegistry::activityArchive(), $this->table ] as $table ) {
+            $steps = [
+                'delete'        => [ "DELETE FROM {$table} WHERE {$old} AND NOT {$kept}", [ ...$months, ...$names ] ],
+                'empty address' => [ "UPDATE {$table} SET ip_address = NULL WHERE {$old} AND ip_address IS NOT NULL", $months ],
+            ];
+            foreach ( $steps as $step => [ $sql, $args ] ) {
+                $rows    = $this->runInBatches( $table, $step, $sql, $args, max( 1, $batchSize ), max( 1, $maxBatches ) );
+                $failed  = $failed || $rows === null;
+                $total  += (int) $rows;
+            }
+        }
+
+        return $failed ? null : $total;
+    }
+
+    /**
+     * @param  string           $sql  A DELETE or UPDATE without ORDER BY and LIMIT.
+     * @param  list<int|string> $args
+     * @return int|null Rows changed, or null when a statement failed.
+     */
+    private function runInBatches( string $table, string $step, string $sql, array $args, int $batchSize, int $maxBatches ): ?int {
+        global $wpdb;
+
+        $total = 0;
+        for ( $batch = 1; $batch <= $maxBatches; $batch++ ) {
+            $affected = $wpdb->query( $wpdb->prepare( $sql . ' ORDER BY created_at ASC LIMIT %d', ...[ ...$args, $batchSize ] ) );
+
+            if ( $affected === false ) {
+                \BCC\Core\Log\Logger::error( '[bcc-trust] audit log: a retention step failed', [
+                    'table'    => $table,
+                    'step'     => $step,
+                    'batch'    => $batch,
+                    'rows'     => $total,
+                    'db_error' => $wpdb->last_error,
+                ] );
+                return null;
+            }
+
+            $total += (int) $affected;
+            if ( (int) $affected < $batchSize ) {
+                return $total;
+            }
+        }
+
+        \BCC\Core\Log\Logger::warning( '[bcc-trust] audit log: the daily limit of a retention step is used up; the next run goes on', [
+            'table' => $table,
+            'step'  => $step,
+            'rows'  => $total,
+        ] );
+
+        return $total;
+    }
+
+    /** @param list<string> $values */
+    private static function placeholders( array $values ): string {
+        return implode( ',', array_fill( 0, count( $values ), '%s' ) );
     }
 
     // -------------------------------------------------------------------------
