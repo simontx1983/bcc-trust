@@ -9,6 +9,7 @@ use BCC\Trust\Core\Repositories\UnconfirmedSignupRepository;
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Support\BearerAuth;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+use BCC\Trust\Onchain\Repositories\WalletRepository;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -70,7 +71,8 @@ final class UnconfirmedSignups
 
     /**
      * Delete at most $limit of them, until $until. One that could not be
-     * checked stays and counts as failed, so it is seen.
+     * checked stays and counts as failed, so it is seen; it doesn't count
+     * towards $limit, so those at the front never stop the ones behind them.
      *
      * @return array{deleted: int, failed: int, more: bool}
      * @throws RepositoryReadFailure when the candidates can't be read
@@ -79,7 +81,7 @@ final class UnconfirmedSignups
     {
         $done = ['deleted' => 0, 'failed' => 0, 'more' => false];
         foreach ($this->candidates($now) as $userId) {
-            if ($done['deleted'] + $done['failed'] >= $limit || microtime(true) >= $until) {
+            if ($done['deleted'] >= $limit || microtime(true) >= $until) {
                 $done['more'] = true;
                 break;
             }
@@ -107,6 +109,9 @@ final class UnconfirmedSignups
     {
         clean_user_cache($userId);
         $user = get_userdata($userId);
+        if ($user instanceof \WP_User && (array) get_user_meta($userId) === []) {
+            return null; // a candidate has its sign-up mark, so this read failed
+        }
         if (!($user instanceof \WP_User) || array_values((array) $user->roles) !== self::SIGNUP_ROLES) {
             return false;
         }
@@ -117,6 +122,9 @@ final class UnconfirmedSignups
         }
 
         try {
+            // isUnfinishedSignup() says "no" when the wallets can't be read; asked here, that is told apart.
+            WalletRepository::getForUserOrThrow($userId);
+
             return AuthSupport::isUnfinishedSignup($userId)
                 && AccountRecoveryService::hasPassword($userId) === true
                 && !BearerAuth::userIsAdmin($userId)

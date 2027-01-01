@@ -73,7 +73,7 @@ final class RetentionLimitsIntegrationTest extends TestCase
         global $wpdb;
         $this->cleanUp();
         foreach ($this->made as $table) {
-            $wpdb->query("DROP TABLE `{$table}`");
+            $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
         }
         parent::tearDown();
     }
@@ -438,6 +438,34 @@ final class RetentionLimitsIntegrationTest extends TestCase
         self::assertContains('[bcc-trust] a retention limit was not applied completely', array_column(Logger::$lines, 'message'));
     }
 
+    /** Nor is a list of wallets or a set of marks that can't be read: both say "could not be checked", not "has something here". */
+    public function testWalletsOrMarksThatCannotBeReadAreSaidToo(): void
+    {
+        global $wpdb;
+        self::signup(self::OLD);
+        foreach (['/wallet_links/', '/meta_key, meta_value FROM wp_usermeta/'] as $read) {
+            $wpdb->failQueriesMatching = $read;
+            $look = (new UnconfirmedSignups(new UnconfirmedSignupRepository()))->look();
+            $wpdb->clearFaultInjection();
+            self::assertSame([[], 0, 1], [$look['ids'], $look['kept'], $look['unchecked']], $read);
+        }
+        self::assertSame([self::OLD], self::wouldGo());
+    }
+
+    /** A part of PeepSo that isn't installed holds nothing; not knowing whether it is keeps the account. */
+    public function testAPeepSoTableThatIsNotThereHoldsNothing(): void
+    {
+        global $wpdb;
+        self::signup(self::OLD);
+        $wpdb->failQueriesMatching = '/SHOW TABLES LIKE .*friends/';
+        $look = (new UnconfirmedSignups(new UnconfirmedSignupRepository()))->look();
+        $wpdb->clearFaultInjection();
+        self::assertSame([[], 1], [$look['ids'], $look['unchecked']]);
+
+        $wpdb->query("DROP TABLE `{$wpdb->prefix}peepso_friends`");
+        self::assertSame([self::OLD], self::wouldGo());
+    }
+
     public function testAnAccountWithoutTheMarkIsOnlyCounted(): void
     {
         self::signup(self::OLD, 200, [AuthSupport::META_WELCOME_DUE => '']);
@@ -461,5 +489,19 @@ final class RetentionLimitsIntegrationTest extends TestCase
 
         self::assertCount(50, $GLOBALS['__deleted']);
         self::assertCount(2, self::wouldGo());
+    }
+
+    /** Those at the front that can't be checked don't use up the fifty. */
+    public function testOnesThatCannotBeCheckedDoNotStopTheOnesBehindThem(): void
+    {
+        for ($i = 0; $i < 53; $i++) {
+            self::signup(977100 + $i);
+        }
+        $GLOBALS['wpdb']->failQueriesMatching = '/wallet_links.*user_id = 9771([0-4]\d|50)\b/s';
+        $done = (new UnconfirmedSignups(new UnconfirmedSignupRepository()))->deleteSome(50, microtime(true) + 60);
+        $GLOBALS['wpdb']->clearFaultInjection();
+
+        self::assertSame(['deleted' => 2, 'failed' => 51, 'more' => false], $done);
+        self::assertSame([977151, 977152], $GLOBALS['__deleted']);
     }
 }

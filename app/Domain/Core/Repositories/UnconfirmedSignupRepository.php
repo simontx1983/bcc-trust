@@ -122,6 +122,16 @@ final class UnconfirmedSignupRepository
             return true;
         }
         foreach (self::traces() as $table => $columns) {
+            // A part of PeepSo that isn't installed has no table, so nothing is in it.
+            if (str_starts_with($table, $wpdb->prefix . 'peepso_')) {
+                $exists = TableRegistry::existsOrUnknown($table);
+                if ($exists === null) {
+                    throw new RepositoryReadFailure(self::class, __FUNCTION__, 'could not tell whether ' . $table . ' exists');
+                }
+                if (!$exists) {
+                    continue;
+                }
+            }
             foreach ($columns as $column) {
                 if (self::runReadVar($wpdb->prepare("SELECT 1 FROM {$table} WHERE {$column} = %d LIMIT 1", $userId), __FUNCTION__, true) !== null) {
                     return true;
@@ -139,11 +149,20 @@ final class UnconfirmedSignupRepository
     /**
      * Table => the columns that name a member, for everything a member makes,
      * owns or gets. A new table of that kind belongs here; the test
-     * compares this list with the tables in includes/database.
+     * compares this list with our tables one by one. PeepSo's are those of
+     * its install/activate.php files where a member is named for something
+     * they did, own or got.
+     *
+     * ⚠ PeepSo can give every new account friends by itself (its list of
+     * automatic friends, peepso_user_autofriends). Where that list is filled,
+     * every account has a friend and no sign-up ever goes: look there when
+     * the count is 0 and shouldn't be.
      *
      * Left out on purpose, because every account gets these rows without
      * doing anything: the user info, scores, tier and rank rows, device
      * checks, the sign-in days ({@see hasSignedIn()}) and the security log.
+     * PeepSo's notifications too: the welcome is one, and whatever a member
+     * did to cause one has its own row in a table below.
      *
      * @return non-empty-array<string, non-empty-list<string>>
      */
@@ -156,10 +175,23 @@ final class UnconfirmedSignupRepository
             $wpdb->posts                            => ['post_author'],
             $wpdb->comments                         => ['user_id'],
             $peepso . 'group_members'               => ['gm_user_id'],
+            $peepso . 'group_followers'             => ['gf_user_id'],
             $peepso . 'page_members'                => ['pm_user_id'],
+            $peepso . 'page_followers'              => ['pf_user_id'],
             $peepso . 'user_followers'              => ['uf_active_user_id', 'uf_passive_user_id'],
+            $peepso . 'friends'                     => ['fnd_user_id', 'fnd_friend_id'],
+            $peepso . 'friend_requests'             => ['freq_user_id', 'freq_friend_id'],
             $peepso . 'blocks'                      => ['blk_user_id', 'blk_blocked_id'],
+            $peepso . 'activities'                  => ['act_owner_id'],
+            $peepso . 'activity_followers'          => ['user_id'],
             $peepso . 'reactions'                   => ['reaction_user_id'],
+            $peepso . 'likes'                       => ['like_user_id'],
+            $peepso . 'saved_posts'                 => ['user_id'],
+            $peepso . 'polls_user_answers'          => ['pu_user_id'],
+            $peepso . 'photos'                      => ['pho_owner_id'],
+            $peepso . 'photos_album'                => ['pho_owner_id'],
+            $peepso . 'report'                      => ['rep_user_id'],
+            $peepso . 'gdpr_request_data'           => ['request_user_id'],
             $peepso . 'message_participants'        => ['mpart_user_id'],
             $peepso . 'message_recipients'          => ['mrec_user_id'],
             TableRegistry::votes()                  => ['voter_user_id'],
