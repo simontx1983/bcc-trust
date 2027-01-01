@@ -23,6 +23,8 @@
  * the LIKE wildcards itself, so the needle is passed raw. Pre-escaping or
  * adding "%" here would match a literal percent sign.
  *
+ * What was typed is in no log line: both lookups run through QuietReads.
+ *
  * @package BCC\Trust\Core\Support
  */
 
@@ -31,6 +33,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Core\Support;
 
 use BCC\Core\Repositories\UserMetaRepository;
+use BCC\Trust\Core\Repositories\QuietReads;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
@@ -265,8 +268,10 @@ final class MemberSearchCandidates
     {
         if (!$failClosed) {
             // The fail-SAFE contract is unchanged: a lookup that did not
-            // run answers as "nobody matched", as it always has.
-            $ids = get_users($args);
+            // run answers as "nobody matched", as it always has. It is
+            // reported here, because QuietReads keeps WordPress from it.
+            $ids = QuietReads::run(static fn () => get_users($args));
+            self::guardRead('ids: ' . $step);
 
             return is_array($ids) ? array_values($ids) : [];
         }
@@ -276,7 +281,6 @@ final class MemberSearchCandidates
             $captured = $query;
         };
 
-        self::clearReadError();
         $queriesBefore = self::queryCountSnapshot();
 
         // Added and removed around this one call, at a priority late
@@ -285,7 +289,7 @@ final class MemberSearchCandidates
         // attached for the rest of the request.
         add_action('pre_user_query', $capture, PHP_INT_MAX);
         try {
-            $ids = get_users($args);
+            $ids = QuietReads::run(static fn () => get_users($args));
         } finally {
             remove_action('pre_user_query', $capture, PHP_INT_MAX);
         }

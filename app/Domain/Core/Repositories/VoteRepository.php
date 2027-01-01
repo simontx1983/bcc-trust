@@ -291,34 +291,6 @@ class VoteRepository {
     }
 
     /**
-     * A member's own rows on one page, WHATEVER their status, read from the
-     * table and never from the cache. Normally one row; older pages can have
-     * one per category.
-     *
-     * @return list<array{id: int, status: int, created_at: string}>
-     * @throws RepositoryReadFailure when the read did not run
-     */
-    public function findRowsOfMemberOnPage(int $voterId, int $pageId): array
-    {
-        global $wpdb;
-
-        $rows = self::runRead((string) $wpdb->prepare(
-            "SELECT id, status, created_at FROM {$this->table}
-              WHERE voter_user_id = %d AND page_id = %d
-              ORDER BY id ASC
-              LIMIT 50",
-            $voterId,
-            $pageId
-        ), __FUNCTION__, true);
-
-        return array_map(static fn (object $row): array => [
-            'id'         => (int) ($row->id ?? 0),
-            'status'     => (int) ($row->status ?? -1),
-            'created_at' => (string) ($row->created_at ?? ''),
-        ], $rows);
-    }
-
-    /**
      * Lock the vote row FOR UPDATE and report whether it is still active.
      *
      * IMPORTANT: uses SELECT … FOR UPDATE and therefore MUST be called from
@@ -2360,6 +2332,40 @@ class VoteRepository {
             SiteClock::now(), // F-87 L3: created_at is site-local
             $days
         ) );
+    }
+
+    /**
+     * Count vote changes (flip-flops) for a user in the last N minutes.
+     *
+     * @param int $userId
+     * @param int $minutes
+     * @return int
+     * @throws RepositoryReadFailure when the read failed (F-208). One
+     *         caller, the post-vote fraud analysis, where 0 means "no
+     *         flip-flopping" and is stored as the fraud score.
+     */
+    public function countVoteChanges( int $userId, int $minutes = 30 ): int {
+        global $wpdb;
+
+        $rows = self::runRead( $wpdb->prepare(
+            "SELECT COUNT(*) AS n
+             FROM {$this->table} v1
+             JOIN {$this->table} v2 ON v1.page_id = v2.page_id
+             WHERE v1.voter_user_id = %d
+             AND v2.voter_user_id = %d
+             AND v1.id != v2.id
+             AND v1.vote_type != v2.vote_type
+             AND v2.created_at > v1.created_at
+             AND v2.created_at > (%s - INTERVAL %d MINUTE)
+             AND v1.status = 1
+             AND v2.status = 1",
+            $userId,
+            $userId,
+            SiteClock::now(), // F-87 L3: created_at is site-local
+            $minutes
+        ), __FUNCTION__, true );
+
+        return isset( $rows[0]->n ) ? (int) $rows[0]->n : 0;
     }
 
     /**

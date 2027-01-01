@@ -353,7 +353,7 @@ final class ActivityStreamWriterRequestPinTest extends TestCase
      * is correct: it reads, it does not fire `wp_insert_post`, and pinning a
      * read would buy nothing. Asserted so that widening the pin over a whole
      * method later is a deliberate choice rather than drift — and so that
-     * DROPPING one of them is caught even though the others still pass
+     * DROPPING one of the two is caught even though the other still passes
      * every behavioural case above.
      *
      * ⚠⚠ COUNTED BY TOKENS, NOT BY SUBSTRING, and that is not fussiness:
@@ -370,7 +370,7 @@ final class ActivityStreamWriterRequestPinTest extends TestCase
      * worth having only because every other test in this file is
      * behavioural; it is the cardinality check those cannot make.
      */
-    public function testExactlyThreeWritesAreWrapped(): void
+    public function testExactlyTwoWritesAreWrapped(): void
     {
         $file   = (string) (new ReflectionClass(ActivityStreamWriter::class))->getFileName();
         $tokens = token_get_all((string) file_get_contents($file));
@@ -402,11 +402,10 @@ final class ActivityStreamWriterRequestPinTest extends TestCase
         }
 
         self::assertSame(
-            3,
+            2,
             $calls,
-            'exactly three writes are wrapped: createBackingPost()\'s insert,'
-            . ' publishReviewReply()\'s body update and'
-            . ' bringBackHiddenReview()\'s way out of the trash'
+            'exactly two writes are wrapped: createBackingPost()\'s insert and'
+            . ' publishReviewReply()\'s body update'
         );
     }
 }

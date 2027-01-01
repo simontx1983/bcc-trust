@@ -223,7 +223,7 @@ final class ScoreTimeFrameIntegrationTest extends TestCase
     {
         // The behavioural tests above cover the sweep, the recency window and
         // the aggregate; this pins the remaining windows (cleanup, fraud
-        // stats and downvote counters) to bound SiteClock values.
+        // stats, flip-flop and downvote counters) to bound SiteClock values.
         foreach (['ScoreRepository', 'VoteRepository'] as $class) {
             $src  = (string) file_get_contents(dirname(__DIR__, 2) . "/app/Domain/Core/Repositories/{$class}.php");
             $code = '';

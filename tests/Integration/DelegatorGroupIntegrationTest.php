@@ -226,6 +226,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
 
         do_action('bcc_gated_group_provision');
         $this->assertNoGroupExists();
+        self::assertFalse(get_option('bcc_gated_group_provision_last_failed_run'), 'a readable queue is no failed run');
 
         global $wpdb;
         \BCC\Core\Log\Logger::reset();
@@ -239,6 +240,7 @@ final class DelegatorGroupIntegrationTest extends TestCase
             static fn (array $l): bool => $l['message'] === '[bcc-trust] Holder-group provisioning sweep'
         );
         self::assertCount(1, $swept, 'the handler must still surface the holder sweep result');
+        self::assertIsInt(get_option('bcc_gated_group_provision_last_failed_run'), 'an unreadable queue is a failed run');
         $this->assertNoGroupExists();
     }
 
@@ -302,6 +304,34 @@ final class DelegatorGroupIntegrationTest extends TestCase
                 $this->cardForPage($page, self::OPERATOR)['group']['validator']['name']
             );
         }
+    }
+
+    /**
+     * No name and a page titled by the address: every place a member reads the
+     * group's validator says the same, and never the address as a name.
+     */
+    public function testAnUnnamedValidatorIsShownByItsShortAddressEverywhere(): void
+    {
+        $address = self::VALOPER . 'unnamed';
+        $shown   = 'Unnamed validator ' . substr($address, 0, 6) . '...' . substr($address, -4);
+        $page    = self::PAGE + 20;
+        $this->insertPage($page, $address);
+        $validatorId = $this->insertValidator($this->cosmosChain, null, $address, '');
+        $this->bindPlaceholder($page, $validatorId);
+        $this->insertClaim(self::OPERATOR, $validatorId);
+
+        self::assertSame($shown, $this->cardForPage($page, self::OPERATOR)['options'][0]['name'], 'the offer to create');
+        self::assertSame(201, $this->post($page, $validatorId, '1')->get_status());
+        $group = $this->cardForPage($page, self::OPERATOR)['group'];
+        self::assertSame($shown, $group['validator']['name'], 'the card');
+
+        $row = ValidatorRepository::findCommunityStatsByIds([$validatorId])[$validatorId];
+        self::assertSame($shown, ValidatorGroupsEndpoint::composeValidatorStats($row, null)['moniker'] ?? null, 'the community');
+
+        $endpoint = (new \ReflectionClass(ValidatorGroupsEndpoint::class))->newInstanceWithoutConstructor();
+        $refusal  = (new \ReflectionMethod(ValidatorGroupsEndpoint::class, 'translateFailure'))
+            ->invoke($endpoint, JoinResult::notEligible(5, 0), (int) $group['id']);
+        self::assertStringContainsString($shown, $refusal->get_data()['error']['message'], 'the refusal');
     }
 
     // ── POST: refusals ──────────────────────────────────────────────────

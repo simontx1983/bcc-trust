@@ -56,7 +56,6 @@ use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Announcements\AnnouncementPublicationGuard;
 use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Repositories\AnnouncementRepository;
-use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\WatchBatchRepository;
 use BCC\Trust\Core\Support\PrivacySettings;
@@ -73,8 +72,6 @@ final class ActivityStreamWriter
     private const META_MODULE  = '_bcc_activity_module';
     /** post_meta key — id of the BCC sidecar row this activity points at. */
     private const META_SIDECAR = '_bcc_activity_sidecar_id';
-    /** post_meta key — the sidecar id of a post that was ended, see {@see releaseSidecar()}. */
-    private const META_ENDED_SIDECAR = '_bcc_ended_sidecar_id';
 
     /**
      * ⚠ The announcement repository is OPTIONAL and last, so every existing
@@ -85,8 +82,7 @@ final class ActivityStreamWriter
     public function __construct(
         private readonly WatchBatchRepository $watchBatchRepo,
         private readonly PeepSoActivityWriter $activityWriter,
-        private ?AnnouncementRepository $announcementRepo = null,
-        private readonly HiddenActivityRepository $hidden = new HiddenActivityRepository()
+        private ?AnnouncementRepository $announcementRepo = null
     ) {
     }
 
@@ -143,63 +139,6 @@ final class ActivityStreamWriter
         return $this->activityWriter->insert($actorUserId, $ownerUserId, $moduleId, $wpPostId);
     }
 
-    /**
-     * The backing posts of one event, newest first, by the identity
-     * createBackingPost() writes. A post in the trash is not among them,
-     * unless $status asks for exactly those.
-     *
-     * @param 'any'|'trash' $status
-     * @return list<int>
-     */
-    public static function backingPostIds(int $authorId, string $moduleId, int $sidecarId, int $limit, string $status = 'any'): array
-    {
-        $ids = get_posts([
-            'post_type'        => 'peepso-post',
-            'post_status'      => $status,
-            'author'           => $authorId,
-            'posts_per_page'   => $limit,
-            'fields'           => 'ids',
-            'no_found_rows'    => true,
-            'suppress_filters' => true,
-            'meta_query'       => [
-                'relation' => 'AND',
-                [
-                    'key'     => self::META_MODULE,
-                    'value'   => $moduleId,
-                    'compare' => '=',
-                ],
-                [
-                    'key'     => self::META_SIDECAR,
-                    'value'   => (string) $sidecarId,
-                    'compare' => '=',
-                ],
-            ],
-        ]);
-
-        return array_map('intval', array_values($ids));
-    }
-
-    /** The row a backing post stands for, or 0. */
-    public static function sidecarOf(int $postId): int
-    {
-        return (int) get_post_meta($postId, self::META_SIDECAR, true);
-    }
-
-    /**
-     * A post that was ended no longer stands for its sidecar row, because the
-     * row is used again: what happens to the post from now on says nothing
-     * about the row. The number stays under a key of its own, so the post can
-     * be connected again by hand.
-     *
-     * @return bool whether the post is released
-     */
-    public static function releaseSidecar(int $postId): bool
-    {
-        update_post_meta($postId, self::META_ENDED_SIDECAR, self::sidecarOf($postId));
-
-        return delete_post_meta($postId, self::META_SIDECAR);
-    }
-
     private function createBackingPost(
         int $authorId,
         string $moduleId,
@@ -233,13 +172,34 @@ final class ActivityStreamWriter
         // different events must never collapse because their titles matched.
         // Distinct events differ in sidecar (or module), so they still get
         // their own post.
-        $existing = self::backingPostIds($authorId, $moduleId, $sidecarId, 1);
+        $existing = get_posts([
+            'post_type'        => 'peepso-post',
+            'post_status'      => 'any',
+            'author'           => $authorId,
+            'posts_per_page'   => 1,
+            'fields'           => 'ids',
+            'no_found_rows'    => true,
+            'suppress_filters' => true,
+            'meta_query'       => [
+                'relation' => 'AND',
+                [
+                    'key'     => self::META_MODULE,
+                    'value'   => $moduleId,
+                    'compare' => '=',
+                ],
+                [
+                    'key'     => self::META_SIDECAR,
+                    'value'   => (string) $sidecarId,
+                    'compare' => '=',
+                ],
+            ],
+        ]);
 
-        if ($existing !== []) {
+        if (is_array($existing) && $existing !== []) {
             // Same event, already recorded. Return the existing post so the
             // caller's findActIdForExternal() lookup resolves the activity
             // row that already points at it, instead of inserting a second.
-            return $existing[0];
+            return (int) $existing[0];
         }
 
         // ⚠⚠ F-361 — PINNED, because this is a BARE wp_insert_post().
@@ -560,9 +520,6 @@ final class ActivityStreamWriter
         if ($authorId <= 0 || $voteId <= 0) {
             return;
         }
-        if (!$this->needsFeedPost($authorId, $voteId)) {
-            return;
-        }
 
         $wpPostId = $this->createBackingPost($authorId, 'review', $voteId);
         if ($wpPostId === 0) {
@@ -593,55 +550,6 @@ final class ActivityStreamWriter
             'vote_id' => $voteId,
             'act_id'  => $actId,
         ]);
-    }
-
-    /**
-     * Whether a feed post has to be made or found for this review.
-     *
-     * A hidden review stays hidden: the mark hangs on its post, and a new one
-     * would stand in the feed without it. So a hidden review keeps the post it
-     * has, and gets the same post back when it was deleted. When that can't be
-     * read, no post is made; the next save of the review makes up for it.
-     */
-    private function needsFeedPost(int $authorId, int $voteId): bool
-    {
-        $hidden = $this->hidden->hiddenPostsOf($authorId, 'review', $voteId);
-        if ($hidden === null) {
-            Logger::error('[ActivityStreamWriter] no feed post for a review: could not read whether it is hidden', ['vote_id' => $voteId]);
-            return false;
-        }
-        if ($hidden === []) {
-            return true;
-        }
-
-        $postId = self::backingPostIds($authorId, 'review', $voteId, 1)[0] ?? $hidden[0];
-        if (!in_array($postId, $hidden, true)) {
-            return true;
-        }
-        if (get_post_status($postId) === 'trash') {
-            $this->bringBack($postId, $voteId);
-        }
-
-        return false;
-    }
-
-    private function bringBack(int $postId, int $voteId): void
-    {
-        // WordPress gives a post back as a draft unless it is told otherwise.
-        $status = static fn (): string => 'publish';
-        add_filter('wp_untrash_post_status', $status);
-        try {
-            // Pinned like every post write here: this one updates the post too.
-            PeepSoAddPostGuard::pinOnly([], static fn () => wp_untrash_post($postId));
-        } finally {
-            remove_filter('wp_untrash_post_status', $status);
-        }
-        if (get_post_status($postId) !== 'publish') {
-            Logger::error('[ActivityStreamWriter] the feed post of a hidden review could not be brought back', [
-                'vote_id' => $voteId,
-                'post_id' => $postId,
-            ]);
-        }
     }
 
     /**

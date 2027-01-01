@@ -1244,17 +1244,6 @@ final class Plugin
         );
     }
 
-    private ?Services\Feed\RemovedReviewThread $removedReviewThread = null;
-    public function removedReviewThread(): Services\Feed\RemovedReviewThread
-    {
-        return $this->removedReviewThread ??= new Services\Feed\RemovedReviewThread(
-            $this->voteRepository(),
-            $this->peepSoActivityWriter(),
-            $this->hiddenActivityRepository(),
-            new Repositories\ReviewReplyRepository()
-        );
-    }
-
     /** §D6 PR-A — bridges WP's transition_post_status into BCC events for blog posts. */
     private ?Services\Feed\BlogStatusTransitionHandler $blogStatusTransitionHandler = null;
     public function blogStatusTransitionHandler(): Services\Feed\BlogStatusTransitionHandler
@@ -2256,10 +2245,6 @@ final class Plugin
             }
         }, 30, 5);
 
-        // A member who removes their own review starts fresh when they write
-        // again. Runs before the writer below (priority 9, the writer is 10).
-        Services\Feed\RemovedReviewThread::registerHooks(fn (): Services\Feed\RemovedReviewThread => $this->removedReviewThread());
-
         add_action('bcc_review_published', function (int $authorId, int $pageId, int $voteId, string $explanation): void {
             try {
                 $this->activityStreamWriter()->handleReviewPublished(
@@ -2486,7 +2471,6 @@ final class Plugin
         // report row. Moderation undo reverses the evidence (§14.1).
         // F-306: a hide upholds every pending report on the target, so each
         // of those reporters is credited too ($upheldIds, the siblings).
-        // A report that a staff member's Delete added earns nothing.
         add_action('bcc_content_hidden_by_admin', function ($targetId, $resolverUserId, $reportId, $upheldIds = []) use ($rankIngest): void {
             $ids = array_unique(array_merge([(int) $reportId], array_map('intval', (array) $upheldIds)));
             $rankIngest(function (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) use ($ids): void {
@@ -2495,7 +2479,7 @@ final class Plugin
                         continue;
                     }
                     $report = $this->contentReportRepository()->findById($id);
-                    if ($report !== null && $report->comment !== \BCC\Trust\Core\Repositories\ContentReportRepository::STAFF_DELETE_COMMENT) {
+                    if ($report !== null) {
                         $i->ingest((int) $report->reporter_user_id, 'report_upheld', $id);
                     }
                 }
@@ -2578,17 +2562,15 @@ final class Plugin
 
         // Comment deletion — same farming loop as posts, same fix. The
         // only BCC deletion chokepoint is CommentService::deleteComment
-        // (author self-delete by authorization check; cross-author
-        // removal still flows through PeepSo's own UI, outside BCC
-        // hooks — hence the fixed 'author_self_delete' reason). The 4th
+        // (the author, or a site administrator; $mode says which). The 4th
         // arg is the comment's wp_post ID, the exact sourceId the
         // bcc_comment_created subscriber above ingests. Reversing an id
         // with no ledger rows (pre-ledger comments) matches zero rows —
         // harmless.
-        add_action('bcc_comment_deleted', function ($viewerId, $parentActId, $commentActId, $commentPostId) use ($rankIngest): void {
+        add_action('bcc_comment_deleted', function ($viewerId, $parentActId, $commentActId, $commentPostId, $mode) use ($rankIngest): void {
             $rankIngest(fn (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) =>
-                $i->reverse('comment', (int) $commentPostId, 'author_self_delete'));
-        }, 20, 4);
+                $i->reverse('comment', (int) $commentPostId, $mode === 'owner' ? 'author_self_delete' : 'admin_removed'));
+        }, 20, 5);
 
         // A picture stops existing, so do its files: the member's own delete of a
         // photo or blog post or a comment (the two events above), and a permanent

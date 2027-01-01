@@ -20,7 +20,6 @@ use BCC\Trust\Core\Repositories\VerificationRepository;
 use BCC\Trust\Core\Repositories\FraudAnalysisRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Repositories\AuditLogRepository;
-use BCC\Trust\Core\Support\ReciprocityObservation;
 
 class FraudDetector {
 
@@ -152,6 +151,16 @@ class FraudDetector {
     }
 
     /**
+     * Detect rapid vote changes (flip-flopping)
+     */
+    public static function detectVoteChanging(int $userId, int $minutes = 30): bool {
+
+        $changes = self::voteRepo()->countVoteChanges($userId, $minutes);
+
+        return $changes > BCC_TRUST_VOTE_CHANGE_LIMIT;
+    }
+
+    /**
      * ======================================================
      * ENHANCED FRAUD DETECTION USING CONFIG CONSTANTS
      * ======================================================
@@ -279,6 +288,17 @@ class FraudDetector {
                 'points'      => 0,
                 'punitive'    => false,
                 'description' => 'Mutual vote-exchange relationship with another member (observation only — adds no fraud points)',
+            ];
+        }
+
+        if (self::detectVoteChanging($userId)) {
+            $results['triggers'][] = 'vote_changing';
+            $results['score'] += 15;
+            $results['details']['vote_changing'] = true;
+            $results['signals'][] = [
+                'type'        => 'vote_changing',
+                'points'      => 15,
+                'description' => 'Repeatedly changed votes on the same pages (flip-flopping)',
             ];
         }
 
@@ -424,33 +444,26 @@ class FraudDetector {
 
         $results['details']['trust_rank'] = $trustRank;
 
-        // ── RANKING OBSERVATION, NOT A FRAUD SIGNAL ───────────────────
-        //
-        // The rank compares a member with the most reviewed one, so a low
-        // place says that others have more reviews, and nothing about this
-        // member's conduct. Its points are set in the config. (Rank 0 means
-        // "not calculated yet".)
+        // Low trust rank increases fraud score (skip if rank is 0 — means not yet calculated)
         if ($trustRank > 0 && $trustRank < 0.2) {
             $results['triggers'][] = 'very_low_trust';
-            $results['score'] += BCC_TRUST_FRAUD_POINTS_VERY_LOW_RANK;
+            $results['score'] += 30;
             $results['signals'][] = [
                 'type'        => 'very_low_trust',
-                'points'      => BCC_TRUST_FRAUD_POINTS_VERY_LOW_RANK,
-                'punitive'    => !ReciprocityObservation::isNonPunitive('very_low_trust'),
+                'points'      => 30,
                 'description' => sprintf(
-                    'Trust rank is very low (%.2f): few reviews compared with others',
+                    'Trust rank is very low (%.2f) — user has minimal trust in the network',
                     $trustRank
                 ),
             ];
         } elseif ($trustRank > 0 && $trustRank < 0.4) {
             $results['triggers'][] = 'low_trust';
-            $results['score'] += BCC_TRUST_FRAUD_POINTS_LOW_RANK;
+            $results['score'] += 15;
             $results['signals'][] = [
                 'type'        => 'low_trust',
-                'points'      => BCC_TRUST_FRAUD_POINTS_LOW_RANK,
-                'punitive'    => !ReciprocityObservation::isNonPunitive('low_trust'),
+                'points'      => 15,
                 'description' => sprintf(
-                    'Trust rank is below average (%.2f): fewer reviews than others',
+                    'Trust rank is below average (%.2f)',
                     $trustRank
                 ),
             ];
@@ -651,22 +664,24 @@ class FraudDetector {
         // Cap at 100
         $newScore = min(100, max(0, $newScore));
 
-        // The highest score ever, kept as a record for staff.
-        $peakScore = max($newScore, $userInfo ? (int) ($userInfo->peak_fraud_score ?? 0) : 0);
+        // -- Peak fraud score tracking --
+        // Prevents oscillation attack: attacker goes idle -> score decays
+        // -> resumes voting with clean score -> repeats.
+        // Effective score can never drop below 50% of peak.
+        $peakScore = $userInfo ? (int) ($userInfo->peak_fraud_score ?? 0) : 0;
+        if ($newScore > $peakScore) {
+            $peakScore = $newScore;
+        }
+        $effectiveFloor = (int) floor($peakScore * 0.5);
+        $newScore = max($newScore, $effectiveFloor);
 
-        // Only upwards, here and in the nightly refresh. The way down is
-        // {@see \BCC\Trust\Core\Services\FraudScoreDecay}, and staff.
-        self::userInfoRepo()->updateFraudScore($userId, $newScore, $peakScore);
+        // Update user_info table (fraud_score + peak_fraud_score).
+        // Monotonic: live fraud detection should never regress a concurrent
+        // higher detection — only the cron path (single-threaded) may lower scores.
+        self::userInfoRepo()->updateFraudScore($userId, $newScore, $peakScore, true);
 
         // Store analysis results in the new fraud_analysis table
         $expiresAt = date('Y-m-d H:i:s', strtotime('+' . BCC_TRUST_CLEANUP_FRAUD_ANALYSIS . ' days'));
-
-        // Which triggers cost nothing in THIS analysis: the points can change in
-        // the config later, and an entry must keep saying what was true for it.
-        $observations = array_values(array_filter(
-            $analysis['triggers'],
-            [\BCC\Trust\Core\Support\ReciprocityObservation::class, 'isNonPunitive']
-        ));
 
         self::fraudAnalysisRepo()->storeAnalysis(
             $userId,
@@ -674,7 +689,7 @@ class FraudDetector {
             $analysis['risk_level'],
             $analysis['confidence'],
             $analysis['triggers'],
-            ['observations' => $observations] + $analysis['details'],
+            $analysis['details'],
             $expiresAt
         );
 

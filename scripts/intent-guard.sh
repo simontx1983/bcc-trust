@@ -1167,7 +1167,7 @@ check_fraud_enforcement() {
                 wp_cache_delete("bcc_vote_elig_{$uid}_1", "bcc_trust");
 
                 // HIGH: expect exact fraud rejection.
-                $infoRepo->updateFraudScore($uid, BCC_TRUST_FRAUD_HIGH, BCC_TRUST_FRAUD_HIGH);
+                $infoRepo->updateFraudScore($uid, BCC_TRUST_FRAUD_HIGH, BCC_TRUST_FRAUD_HIGH, false);
                 wp_cache_delete("bcc_vote_elig_{$uid}_1", "bcc_trust");
                 $blocked_high_by_fraud = false; $reason_high = "";
                 try { $checker->check($uid, $pageId, 1); }
@@ -1182,9 +1182,7 @@ check_fraud_enforcement() {
 
                 // LOW: fraud reason must NOT appear. Other exceptions are fine
                 // (page not in peepso registry, rate limit, etc).
-                // updateFraudScore() only raises a score, so go down to 0 first.
-                $infoRepo->resetFraudScore($uid);
-                $infoRepo->updateFraudScore($uid, 10, 10);
+                $infoRepo->updateFraudScore($uid, 10, 10, false);
                 wp_cache_delete("bcc_vote_elig_{$uid}_1", "bcc_trust");
                 $fraud_msg_seen_low = false;
                 try { $checker->check($uid, $pageId, 1); }
@@ -1200,13 +1198,12 @@ check_fraud_enforcement() {
             // at its top (line ~149). We call that exact check directly
             // via the same repo + constant, so we verify the gate is
             // where it should be without writing real rows.
-            $infoRepo->updateFraudScore($uid, BCC_TRUST_FRAUD_HIGH, BCC_TRUST_FRAUD_HIGH);
+            $infoRepo->updateFraudScore($uid, BCC_TRUST_FRAUD_HIGH, BCC_TRUST_FRAUD_HIGH, true);
             $endorser = $infoRepo->getByUserId($uid);
             $results["endorsement_would_block_at_HIGH"] =
                 ($endorser !== null && (int) $endorser->fraud_score >= BCC_TRUST_FRAUD_HIGH);
 
-            $infoRepo->resetFraudScore($uid);
-            $infoRepo->updateFraudScore($uid, 10, 10);
+            $infoRepo->updateFraudScore($uid, 10, 10, true);
             $endorser = $infoRepo->getByUserId($uid);
             $results["endorsement_would_NOT_block_at_LOW"] =
                 !($endorser !== null && (int) $endorser->fraud_score >= BCC_TRUST_FRAUD_HIGH);

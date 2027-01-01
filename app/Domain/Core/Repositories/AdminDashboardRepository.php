@@ -25,6 +25,15 @@ class AdminDashboardRepository
     private const CACHE_TTL   = 300; // 5 minutes
 
     /**
+     * The `details` column of both activity lists, in one place.
+     *
+     * It is the stored `meta` as it is: AuditMeta masked and shortened it when
+     * it was written, and it is at most 4 KB a row. One action is left out: a
+     * member's vote choice in a dispute stays in the ballot.
+     */
+    private const ACTIVITY_DETAILS_SQL = "CASE WHEN a.action = 'dispute_vote_cast' THEN NULL ELSE a.meta END AS details";
+
+    /**
      * Persistent fallback for the overview aggregate snapshot (F4(c)).
      *
      * The object cache (CACHE_GROUP) is per-request without a persistent
@@ -571,8 +580,7 @@ class AdminDashboardRepository
     /**
      * Get recent activity/audit log entries.
      *
-     * `details` is the stored `meta` as it is: AuditMeta masked and shortened
-     * it when it was written, and it is at most 4 KB a row.
+     * `details` is ACTIVITY_DETAILS_SQL.
      *
      * @return array<string, mixed> Activity data.
      */
@@ -587,7 +595,7 @@ class AdminDashboardRepository
         $this->readFailed = false;
 
         $activity = $wpdb->get_results($wpdb->prepare(
-            "SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.ip_address, a.created_at, a.meta AS details, u.display_name as user_name
+            "SELECT a.id, a.user_id, a.action, a.target_type, a.target_id, a.ip_address, a.created_at, " . self::ACTIVITY_DETAILS_SQL . ", u.display_name as user_name
              FROM {$auditTable} a
              LEFT JOIN {$wpdb->users} u ON a.user_id = u.ID
              ORDER BY a.created_at DESC
@@ -660,7 +668,7 @@ class AdminDashboardRepository
                  FROM {$fraudTable}
                  GROUP BY user_id
              ) fa ON ui.user_id = fa.user_id
-             WHERE ui.fraud_score >= %d
+             WHERE ui.fraud_score > %d
              ORDER BY ui.fraud_score DESC
              LIMIT %d",
             $fraudHigh,
@@ -677,7 +685,8 @@ class AdminDashboardRepository
 
         // Decode fraud signals from pre-stored JSON.
         foreach ($users as $u) {
-            $u->signals = self::storedSignals((string) ($u->fraud_triggers ?? ''));
+            $triggers   = !empty($u->fraud_triggers) ? json_decode($u->fraud_triggers, true) : [];
+            $u->signals = is_array($triggers) ? array_keys($triggers) : [];
         }
 
         return [
@@ -691,35 +700,6 @@ class AdminDashboardRepository
             'total'                => count($users),
             'limit'                => $limit,
         ];
-    }
-
-    /**
-     * The stored `fraud_triggers` as rows for the Fraud tab. The column holds
-     * a plain list of names, named entries (a suspension adds its reason and
-     * time), or both in one. Points are null when none are stored.
-     *
-     * @return list<array{type: string, description: string, points: int|null}>
-     */
-    private static function storedSignals(string $json): array
-    {
-        $stored  = json_decode($json, true);
-        $signals = [];
-
-        foreach (is_array($stored) ? $stored : [] as $name => $value) {
-            // A full entry carries its own type, description and points.
-            $entry = is_array($value) ? $value : (is_string($name) ? ['description' => $value] : ['type' => $value]);
-            $entry = array_filter($entry, 'is_scalar');
-            $type  = (string) ($entry['type'] ?? (is_string($name) ? $name : ''));
-            if ($type !== '') {
-                $signals[] = [
-                    'type'        => $type,
-                    'description' => (string) ($entry['description'] ?? ''),
-                    'points'      => isset($entry['points']) ? (int) $entry['points'] : null,
-                ];
-            }
-        }
-
-        return $signals;
     }
 
     /**
@@ -1001,7 +981,7 @@ class AdminDashboardRepository
 
         return $wpdb->get_results($wpdb->prepare(
             "SELECT id, user_id, fraud_score, risk_level, confidence,
-                    triggers, details, analyzed_at, expires_at
+                    triggers, analyzed_at, expires_at
              FROM {$table}
              WHERE user_id = %d
              ORDER BY analyzed_at DESC
@@ -1593,7 +1573,7 @@ class AdminDashboardRepository
 
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT a.id, a.user_id, a.action, a.target_id, a.target_type,
-                    a.ip_address, a.created_at, a.meta AS details,
+                    a.ip_address, a.created_at, " . self::ACTIVITY_DETAILS_SQL . ",
                     u.display_name AS user_name
              FROM {$table} a
              LEFT JOIN {$wpdb->users} u ON a.user_id = u.ID

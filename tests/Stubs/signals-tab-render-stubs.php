@@ -24,7 +24,7 @@ declare(strict_types=1);
  */
 
 namespace {
-    foreach (['esc_html', 'esc_attr', 'esc_url', 'esc_html__', 'esc_js'] as $fn) {
+    foreach (['esc_html', 'esc_attr', 'esc_url', 'esc_html__'] as $fn) {
         if (!function_exists($fn)) {
             eval("function {$fn}(\$t, \$d = null): string { return htmlspecialchars((string) \$t, ENT_QUOTES, 'UTF-8'); }");
         }

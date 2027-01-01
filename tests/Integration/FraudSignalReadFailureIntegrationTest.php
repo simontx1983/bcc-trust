@@ -31,9 +31,9 @@ use PHPUnit\Framework\TestCase;
  * F-208 PR 2: a FAILED signal read must not score as "no signal".
  *
  * analyzeFraud()'s scoring reads were raw get_var / get_results, so a
- * failed read answered 0 / [] / null — "not rapid voting", "no IP on
- * record", "no other accounts on this network", "no device evidence",
- * "profile not provisioned". getEnhancedFraudScore()
+ * failed read answered 0 / [] / null — "not rapid voting", "no
+ * flip-flopping", "no IP on record", "no other accounts on this network",
+ * "no device evidence", "profile not provisioned". getEnhancedFraudScore()
  * then STORED the resulting score and analyzeFraud() cached it for the
  * very window the post-vote retry waits. Each read now throws before
  * anything is stored or cached.
@@ -131,6 +131,7 @@ final class FraudSignalReadFailureIntegrationTest extends TestCase
         return [
             'user_info (row 1)'            => ['FROM ' . TableRegistry::userInfo() . ' WHERE user_id'],
             'rapid voting (row 4)'         => ['COUNT(*) AS n FROM ' . TableRegistry::votes()],
+            'vote changing (row 5)'        => ['AND v1.vote_type != v2.vote_type'],
             'last IP (row 6)'              => ['AND ip_address IS NOT NULL'],
             'accounts on network (row 6)'  => ['COUNT(DISTINCT user_id) AS n'],
             'device fingerprints (row 7)'  => ['SELECT id, user_id, fingerprint, automation_score, risk_level, last_seen'],

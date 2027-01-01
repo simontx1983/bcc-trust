@@ -10,10 +10,6 @@
  *    seeded before (a hand-edited or blanked text is left as it is);
  *  - Polygon's `native_token`, only while it is exactly `MATIC`.
  *
- * A later correction of one text is its own step with its own old text, because
- * an install where the first step is done never runs it again: see
- * bcc_trust_refresh_juno_description().
- *
  * Safe to run twice: after the first run nothing matches.
  *
  * @package BCC_Trust
@@ -57,34 +53,6 @@ if (!function_exists('bcc_trust_previous_chain_descriptions')) {
     }
 }
 
-if (!function_exists('bcc_trust_replace_chain_description')) {
-    /**
-     * Replace one chain's description, only while it is byte-for-byte $old.
-     *
-     * CAST to binary: the column's collation ignores case, accents and trailing
-     * spaces, and an edit of only those must survive.
-     *
-     * @return int|false rows changed, false when the write failed
-     */
-    function bcc_trust_replace_chain_description(string $slug, string $old, string $new)
-    {
-        global $wpdb;
-
-        $table = \BCC\Core\DB\DB::table('chains');
-        $rows  = $wpdb->query($wpdb->prepare(
-            "UPDATE {$table}
-                SET description = %s
-              WHERE slug = %s
-                AND CAST(description AS BINARY) = CAST(%s AS BINARY)",
-            $new,
-            $slug,
-            $old
-        ));
-
-        return $rows === false ? false : (int) $rows;
-    }
-}
-
 if (!function_exists('bcc_trust_refresh_chain_identity')) {
     function bcc_trust_refresh_chain_identity(): string
     {
@@ -98,7 +66,17 @@ if (!function_exists('bcc_trust_refresh_chain_identity')) {
             if (!isset($previous[$slug])) {
                 continue;
             }
-            $rows = bcc_trust_replace_chain_description($slug, $previous[$slug], $identity[1]);
+            // CAST to binary: the column's collation ignores case, accents and
+            // trailing spaces, and an edit of only those must survive.
+            $rows = $wpdb->query($wpdb->prepare(
+                "UPDATE {$table}
+                    SET description = %s
+                  WHERE slug = %s
+                    AND CAST(description AS BINARY) = CAST(%s AS BINARY)",
+                $identity[1],
+                $slug,
+                $previous[$slug]
+            ));
             if ($rows === false) {
                 return BCC_TRUST_MIGRATION_INCOMPLETE;
             }
@@ -128,32 +106,6 @@ if (!function_exists('bcc_trust_refresh_chain_identity')) {
             $replaced === [] ? 'none' : implode(', ', $replaced),
             $token > 0 ? 'changed to POL' : 'left as stored'
         ));
-
-        return BCC_TRUST_MIGRATION_COMPLETE;
-    }
-}
-
-if (!function_exists('bcc_trust_refresh_juno_description')) {
-    /**
-     * Juno's Hall text says who may add an app's code. Replaces the text of
-     * December 2026, and nothing a member of staff has written since.
-     */
-    function bcc_trust_refresh_juno_description(): string
-    {
-        $rows = bcc_trust_replace_chain_description(
-            'juno',
-            "Juno is a blockchain where anyone can publish and use apps. People who stake its token, JUNO, vote on changes to the network. This Hall is for people who use Juno.",
-            bcc_onchain_chain_identity_defaults()['juno'][1]
-        );
-        if ($rows === false) {
-            return BCC_TRUST_MIGRATION_INCOMPLETE;
-        }
-
-        \BCC\Trust\Onchain\Repositories\ChainRepository::clearCache();
-
-        \BCC\Core\Log\Logger::info(
-            '[bcc-trust] juno description refresh: ' . ($rows > 0 ? 'replaced' : 'left as stored')
-        );
 
         return BCC_TRUST_MIGRATION_COMPLETE;
     }

@@ -605,18 +605,25 @@ namespace BCC\Trust\Onchain\Repositories {
         {
             public static bool $hasLinks = true;
 
+            /** Set: the "any wallet here?" read throws this, as a read that did not run does. */
+            public static ?\Throwable $hasLinksFailure = null;
+
             /** @var list<int> */
             public static array $checkedChains = [];
 
             public static function reset(): void
             {
-                self::$hasLinks       = true;
-                self::$checkedChains  = [];
+                self::$hasLinks        = true;
+                self::$hasLinksFailure = null;
+                self::$checkedChains   = [];
             }
 
             public static function hasAnyLinksForChain(int $chainId): bool
             {
                 self::$checkedChains[] = $chainId;
+                if (self::$hasLinksFailure !== null) {
+                    throw self::$hasLinksFailure;
+                }
                 return self::$hasLinks;
             }
         }

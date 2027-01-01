@@ -67,6 +67,27 @@ final class EcosystemRollupReadFailureIntegrationTest extends TestCase
         wp_cache_delete(self::CACHE_KEY, self::CACHE_GROUP);
     }
 
+    /** The stand-ins go again: a cut-down table must not pass for the real one in the next class. */
+    public static function tearDownAfterClass(): void
+    {
+        foreach (self::$standIns as $table) {
+            $GLOBALS['wpdb']->query("DROP TABLE IF EXISTS `{$table}`");
+        }
+        self::$standIns = [];
+    }
+
+    /** @var list<string> the tables this class made, because they were absent */
+    private static array $standIns = [];
+
+    private function standIn(string $table, string $columns): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
+            $wpdb->query("CREATE TABLE `{$table}` ({$columns})");
+            self::$standIns[] = $table;
+        }
+    }
+
     /**
      * Minimal fixtures for the tables the five aggregates read.
      *
@@ -79,26 +100,17 @@ final class EcosystemRollupReadFailureIntegrationTest extends TestCase
         $wpdb = $GLOBALS['wpdb'];
         $p    = $wpdb->prefix;
 
-        $wpdb->query(
-            "CREATE TABLE IF NOT EXISTS `{$p}bcc_disputes` (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                status VARCHAR(32) NOT NULL DEFAULT 'reviewing',
-                created_at DATETIME NULL
-            )"
+        $this->standIn(
+            "{$p}bcc_disputes",
+            "id BIGINT AUTO_INCREMENT PRIMARY KEY, status VARCHAR(32) NOT NULL DEFAULT 'reviewing', created_at DATETIME NULL"
         );
-        $wpdb->query(
-            "CREATE TABLE IF NOT EXISTS `{$p}bcc_watch_meta` (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                follow_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                watched_at DATETIME NULL
-            )"
+        $this->standIn(
+            "{$p}bcc_watch_meta",
+            'id BIGINT AUTO_INCREMENT PRIMARY KEY, follow_id BIGINT UNSIGNED NOT NULL DEFAULT 0, watched_at DATETIME NULL'
         );
-        $wpdb->query(
-            "CREATE TABLE IF NOT EXISTS `{$p}peepso_user_followers` (
-                uf_id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                uf_passive_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                uf_follow TINYINT(1) NOT NULL DEFAULT 1
-            )"
+        $this->standIn(
+            "{$p}peepso_user_followers",
+            'uf_id BIGINT AUTO_INCREMENT PRIMARY KEY, uf_passive_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0, uf_follow TINYINT(1) NOT NULL DEFAULT 1'
         );
 
         // ⚠ ecosystemTierMovement() borrows getOverviewData(), whose ELEVEN
@@ -115,7 +127,7 @@ final class EcosystemRollupReadFailureIntegrationTest extends TestCase
             'bcc_trust_fraud_analysis' =>
                 'id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL DEFAULT 0, analyzed_at DATETIME NULL',
         ] as $suffix => $columns) {
-            $wpdb->query("CREATE TABLE IF NOT EXISTS `{$p}{$suffix}` ({$columns})");
+            $this->standIn($p . $suffix, $columns);
         }
 
         // The read model is installed by the plugin's own installer, never a

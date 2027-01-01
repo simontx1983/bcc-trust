@@ -217,4 +217,42 @@ final class OnchainAdminChainAjaxTest extends TestCase
         $this->assertFalse($r->success);
         $this->assertStringContainsString('connection refused', $r->message());
     }
+    // ── Solana: only what the gate lets through ─────────────────────────────
+
+    /** This list was compared with no baseline: nothing is added or concluded from it. */
+    public function testASolanaRefreshPassesTheGateAsAnUnverifiedList(): void
+    {
+        $this->solana();
+
+        $this->invoke([ChainsPage::class, 'ajax_refresh']);
+
+        $this->assertTrue(\BccAjaxRecorder::first()->success);
+        $this->assertSame([[self::CHAIN_ID, 1, false, false]], \BCC\Trust\Onchain\Services\SolanaVoteGate::$calls);
+        $this->assertSame(1, \BCC\Trust\Onchain\Repositories\ValidatorRepository::$upsertCalls);
+        $this->assertSame([\BCC\Trust\Onchain\Services\ChainRefreshService::INDEX_VALIDATORS_LOCK], $GLOBALS['__index_lock']['released']);
+    }
+
+    public function testASolanaRefreshWaitsForTheRegularOne(): void
+    {
+        $this->solana();
+        $GLOBALS['__index_lock']['free'] = false;
+
+        $this->invoke([ChainsPage::class, 'ajax_refresh']);
+
+        $this->assertFalse(\BccAjaxRecorder::first()->success);
+        $this->assertStringContainsString('the regular refresh is running right now', \BccAjaxRecorder::first()->message());
+        $this->assertSame(0, \BCC\Trust\Onchain\Repositories\ValidatorRepository::$upsertCalls);
+        $this->assertSame([], $GLOBALS['__index_lock']['released'], 'never the lock of the other run');
+    }
+
+    private function solana(): void
+    {
+        $GLOBALS['__index_lock'] = ['free' => true, 'released' => []];
+        if (!class_exists('BCC\\Core\\DB\\AdvisoryLock', false)) {
+            eval('namespace BCC\\Core\\DB; final class AdvisoryLock { public static function acquire(string $k, int $t = 0): bool { return $GLOBALS["__index_lock"]["free"]; } public static function release(string $k): void { $GLOBALS["__index_lock"]["released"][] = $k; } }');
+        }
+        eval('namespace BCC\\Trust\\Onchain\\Services; final class SolanaVoteGate { public static array $calls = []; private function __construct(private array $list) {} public static function pass(int $chainId, array $list, bool $clean, bool $addNew, string $now): self { self::$calls[] = [$chainId, count($list), $clean, $addNew]; return new self($list); } public function validators(): array { return $this->list; } }');
+        \BCC\Trust\Onchain\Repositories\ChainRepository::seed(self::CHAIN_ID, 'solana', 'solana');
+        \BccAdminTestState::$validNonceAction = self::NONCE;
+    }
 }

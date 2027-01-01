@@ -52,6 +52,9 @@ use BCC\Core\Media\ImageNormaliser;
 use BCC\Core\PeepSo\PeepSoMediaCache;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\BearerAuth;
+use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\Support\ReservedWords;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -252,10 +255,22 @@ final class MyProfileEndpoint
             // unacceptable value is a hard 422 (the user is explicitly
             // choosing a name; silently substituting the handle would
             // be a lie), with the reason spelled out.
-            if (\BCC\Trust\Core\REST\Auth\AuthSupport::sanitizePublicDisplayName($display) === '') {
+            if (\BCC\Trust\Core\REST\Auth\AuthSupport::sanitizePublicDisplayName($display, true) === '') {
                 return ApiResponse::error(
                     'bcc_invalid_request',
                     'Display names cannot contain "@" or start with the reserved "u_" prefix.',
+                    422
+                );
+            }
+            // Staff may use these words, and a name saved before this rule
+            // may be sent again unchanged.
+            if (ReservedWords::inName($display)
+                && !BearerAuth::userIsAdmin($userId)
+                && !self::isStoredName($userId, $display)
+            ) {
+                return ApiResponse::error(
+                    'bcc_display_name_reserved',
+                    'Display names can\'t use the words "admin" or "support".',
                     422
                 );
             }
@@ -272,6 +287,14 @@ final class MyProfileEndpoint
         }
 
         return self::userResponse($userId);
+    }
+
+    /** True when $display is the name $userId already has, as the API hands it out. */
+    private static function isStoredName(int $userId, string $display): bool
+    {
+        $user = get_userdata($userId);
+
+        return $user !== false && PlainTextFields::decode((string) $user->display_name) === PlainTextFields::decode($display);
     }
 
     // ──────────────────────────────────────────────────────────────────

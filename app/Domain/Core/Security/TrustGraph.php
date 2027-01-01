@@ -490,7 +490,7 @@ class TrustGraph {
      * In practice that was always a member with no inbound edges: someone
      * who has voted or vouched but has not yet been voted on or vouched
      * for. 0.15 is under FraudDetector's 0.2 cut, so the newest
-     * participants took the `very_low_trust` sign for simply not
+     * participants took `very_low_trust` (+30 fraud points) for simply not
      * having been reviewed yet. Absence of inbound trust is not evidence of
      * distrust, so such a member starts NEUTRAL.
      *

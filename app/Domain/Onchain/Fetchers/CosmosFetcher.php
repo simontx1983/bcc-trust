@@ -13,7 +13,6 @@ use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
-use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Core\Crypto\Bech32;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
 use BCC\Trust\Onchain\ValueObjects\CosmosEndpointPolicy;
@@ -36,9 +35,6 @@ use BCC\Trust\Onchain\ValueObjects\HoldingsCount;
  */
 class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 {
-    /** The refusal for a network that has stopped; see {@see refusalFor()}. */
-    private const NETWORK_STOPPED = 'this network has stopped';
-
     /** @var ChainRow */
     private object $chain;
     private string $rest_url;
@@ -158,25 +154,22 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /**
      * PURE. Why this chain+endpoint pair may not be contacted, or null.
      *
-     * ── THREE REFUSALS, ONE PLACE ───────────────────────────────────────
-     * 1. A NETWORK THAT HAS STOPPED ({@see StoppedNetworks}), whatever its
-     *    row says and whether or not the row is switched on. The callers read
-     *    the refusal as "not read", never as "holds nothing".
-     * 2. NO ENDPOINT AT ALL. With the rest-to-rpc fallback gone, an
+     * ── TWO REFUSALS, ONE PLACE ─────────────────────────────────────────
+     * 1. NO ENDPOINT AT ALL. With the rest-to-rpc fallback gone, an
      *    unconfigured chain leaves the base empty and `'' . $path` is a
      *    RELATIVE url. `SafeHttpClient` rejects it (no host) — so nothing is
      *    contacted either way — but the refusal still matters, because the
      *    batch transport reads "every index failed" as a provider transport
      *    fault and charges the breaker for OUR misconfiguration.
-     * 3. AN ENDPOINT THE POLICY DOES NOT APPROVE for this chain. The policy
+     * 2. AN ENDPOINT THE POLICY DOES NOT APPROVE for this chain. The policy
      *    was advisory before this: {@see CosmosEndpointPolicy} decided
      *    breaker ATTRIBUTION and gated the admin switch, but no request path
      *    ever asked whether the endpoint it was about to contact was allowed.
      *
      * ⚠ UNGOVERNED CHAINS ARE UNTOUCHED, BY CONSTRUCTION. `isGoverned()` is
      * false for every slug without a policy entry (today that is every Cosmos
-     * chain except `cosmos`), so this returns null for them, as long as the
-     * network is running and has an endpoint. This is deliberately NOT a
+     * chain except `cosmos`), so this returns null for them and their
+     * behaviour is byte-identical to before. This is deliberately NOT a
      * second allowlist: the policy remains the only authority, and this asks
      * it rather than restating it.
      *
@@ -187,10 +180,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     private static function refusalFor(string $slug, string $restUrl): ?string
     {
-        if (StoppedNetworks::isStoppedSlug($slug)) {
-            return self::NETWORK_STOPPED;
-        }
-
         if ($restUrl === '') {
             return 'no endpoint configured for this chain';
         }
@@ -209,17 +198,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         }
 
         return null;
-    }
-
-    /**
-     * A note, not an error: a stopped network is the expected state, and there
-     * is nothing to repair. It names the chain and nothing else.
-     */
-    private function noteStoppedNetwork(): void
-    {
-        \BCC\Core\Log\Logger::info(
-            '[Cosmos Fetcher] ' . self::NETWORK_STOPPED . ' (chain ' . (int) ($this->chain->id ?? 0) . '); nothing was requested'
-        );
     }
 
     /** @return ChainRow */
@@ -1021,7 +999,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /**
      * Generic CosmWasm contract-state smart query.
      *
-     * Threads through {@see lcdGet} so it inherits ApiRetry + per-chain
+     * Threads through {@see lcdGetResult} so it inherits ApiRetry + per-chain
      * CircuitBreaker behaviour. Wire format mirrors
      * {@see \BCC\Trust\Core\Services\wallet\BlockchainQueryService::isCosmosNftHolder}
      * (different domain, can't call directly because it bypasses the
@@ -1051,10 +1029,17 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             return null;
         }
 
-        $response = $contractRefusalIsAnswer
-            ? $this->lcdGetResultData($path, $deadlineAt)
-            : $this->lcdGet($path, [], null, $deadlineAt);
-        if (!is_array($response) || !isset($response['data']) || !is_array($response['data'])) {
+        $response = $this->lcdGetResult(
+            $path,
+            [],
+            false,
+            null,
+            $contractRefusalIsAnswer,
+            $deadlineAt,
+            null,
+            $contractAddress
+        )['data'];
+        if ($response === null || !isset($response['data']) || !is_array($response['data'])) {
             return null;
         }
         return $response['data'];
@@ -1217,7 +1202,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $query = self::cw721TokensQuery($owner, $startAfter, $limit);
 
         // wasmSmartQuery returns null on transport / non-200 / unparseable
-        // (it threads through lcdGet which inherits the per-chain
+        // (it threads through lcdGetResult which inherits the per-chain
         // CircuitBreaker — a breaker-open chain yields null here). Surface
         // that as a failed page so the page-walk can distinguish "couldn't
         // verify" from "verified empty," and do NOT cache it (caching a
@@ -2058,6 +2043,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * succeeded: it would answer the same question at the cost of an
      * extra round trip, and the budget is per-invocation.
      *
+     * Both are skipped when the first query is answered with "no such
+     * contract": there is nobody to ask.
+     *
      * No verdict is formed here - this returns raw evidence and the
      * classifier decides. Keeping the two apart is what lets the
      * decision rules be unit-tested with zero transport.
@@ -2095,6 +2083,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             'kind'    => self::probeKind($numTokens['ok'], $numTokensOk, $numTokens['error_kind']),
             'excerpt' => $numTokens['message_excerpt'],
         ];
+        if ($numTokens['error_kind'] === \BCC\Trust\Onchain\Services\CosmwasmClassifier::KIND_NO_CONTRACT) {
+            return $outcomes;
+        }
 
         $info       = $this->wasmSmartQueryResult($contract, ['contract_info' => new \stdClass()]);
         $infoOk     = $info['ok'] && self::hasCollectionName($info['data']);
@@ -2262,19 +2253,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
-     * {@see lcdGet()} with contract refusals treated as answers (no retry,
-     * no breaker charge). Only {@see wasmSmartQuery()} opts in.
-     *
-     * @return array<string, mixed>|null
-     */
-    private function lcdGetResultData(string $path, ?int $deadlineAt = null): ?array
-    {
-        $result = $this->lcdGetResult($path, [], false, null, true, $deadlineAt);
-
-        return $result['ok'] ? $result['data'] : null;
-    }
-
-    /**
      * STRUCTURED LCD GET — the discrimination seam.
      *
      * WHY THIS EXISTS. {@see lcdGet()} folds every failure into `null`,
@@ -2300,6 +2278,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      * STORED — an LCD can answer with megabytes, and evidence columns
      * are 255 chars.
      *
+     * `$contract` is the address a contract question goes to. With it, "no
+     * such contract" about exactly that address is an ANSWER: no retry and no
+     * breaker charge, whatever the question was. See
+     * {@see \BCC\Trust\Onchain\Services\CosmwasmClassifier::isNoContractAt()}.
+     *
      * @param array<string, string|int> $params
      * @return array{ok: bool, data: array<string, mixed>|null, http_code: int, error_kind: string, message_excerpt: string}
      */
@@ -2310,22 +2293,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         ?ProviderOutcomeReceipt $outcome = null,
         bool $contractRefusalIsAnswer = false,
         ?int $deadlineAt = null,
-        ?int $maxRetries = null
+        ?int $maxRetries = null,
+        string $contract = ''
     ): array {
         $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
         $chainId    = (int) ($this->chain->id ?? 0);
-
-        if ($this->endpoint_refusal === self::NETWORK_STOPPED) {
-            $this->noteStoppedNetwork();
-
-            return [
-                'ok'              => false,
-                'data'            => null,
-                'http_code'       => 0,
-                'error_kind'      => $classifier::KIND_TRANSPORT,
-                'message_excerpt' => self::NETWORK_STOPPED,
-            ];
-        }
 
         // ⚠ FAIL CLOSED ON A MISSING OR UNAPPROVED ENDPOINT. Reported as a
         // transport-class failure with no request made, so nothing is
@@ -2383,17 +2355,15 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // contract listing that 500s really is a node problem, and must
         // keep its retries and its breaker protection — see the parameter
         // docs on {@see ApiRetry::request()}.
-        if ($smartQuery) {
+        if ($contract !== '') {
             $retryOptions['application_error'] = static fn(string $body, int $code): bool
-                => self::isSmartQueryApplicationError($body, $code);
-        } elseif ($contractRefusalIsAnswer) {
-            // Token-level reads driven by caller-supplied ids (the NFT-piece
-            // route): a contract refusing an unknown or invalid token_id is
-            // an answer, not a node fault. See CosmwasmClassifier::isContractRefusal.
-            $retryOptions['application_error'] = static fn(string $body, int $code): bool
-                => \BCC\Trust\Onchain\Services\CosmwasmClassifier::isContractRefusal(
-                    self::extractLcdErrorMessage($body)
-                );
+                => $classifier::isNoContractAt(self::extractLcdErrorMessage($body), $contract)
+                    || ($smartQuery && self::isSmartQueryApplicationError($body, $code))
+                    // Token-level reads driven by caller-supplied ids (the NFT-piece
+                    // route): a contract refusing an unknown or invalid token_id is
+                    // an answer, not a node fault. See CosmwasmClassifier::isContractRefusal.
+                    || ($contractRefusalIsAnswer
+                        && $classifier::isContractRefusal(self::extractLcdErrorMessage($body)));
         }
 
         $response = ApiRetry::get($url, [
@@ -2426,7 +2396,9 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 'ok'              => false,
                 'data'            => null,
                 'http_code'       => (int) $code,
-                'error_kind'      => $classifier::errorKindFromMessage($message, (int) $code),
+                'error_kind'      => $classifier::isNoContractAt($message, $contract)
+                    ? $classifier::KIND_NO_CONTRACT
+                    : $classifier::errorKindFromMessage($message, (int) $code),
                 'message_excerpt' => $classifier::sanitizeExcerpt($message),
             ];
         }
@@ -2539,11 +2511,11 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
             ];
         }
 
-        // THE ONLY CALL SITE THAT OPTS IN. A 5xx here may be the contract
-        // refusing the query variant, which is decisive evidence rather
-        // than a node fault; every other LCD path keeps the strict
+        // THE ONLY CALL SITE THAT PASSES `$smartQuery`. A 5xx here may be the
+        // contract refusing the query variant, which is decisive evidence
+        // rather than a node fault; every other LCD path keeps the strict
         // treatment. See {@see isSmartQueryApplicationError()}.
-        $result = $this->lcdGetResult($path, [], true);
+        $result = $this->lcdGetResult($path, [], true, null, false, null, null, $contractAddress);
         if (!$result['ok']) {
             return $result;
         }
@@ -2597,12 +2569,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         }
 
         $chainId = (int) ($this->chain->id ?? 0);
-
-        if ($this->endpoint_refusal === self::NETWORK_STOPPED) {
-            $this->noteStoppedNetwork();
-
-            return array_fill(0, count($paths), null);
-        }
 
         // ⚠ THE SAME FAIL-CLOSED RULE AS THE SINGLE PATH, AND FOR A SHARPER
         // REASON. Without this, `'' . $path` produced hostless URLs that
@@ -3135,7 +3101,6 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 // Transport failure on ANY page: earlier pages are not the set.
                 // Never expose an upstream message, body or URL in admin copy.
                 $error = match (true) {
-                    $this->endpoint_refusal === self::NETWORK_STOPPED => 'Validator list not read: this network has stopped',
                     $this->endpoint_refusal !== null => 'Validator list endpoint is missing or unapproved',
                     $result['http_code'] === 200 => 'Validator list response was unreadable',
                     $result['http_code'] > 0 => 'Validator list request failed (HTTP ' . $result['http_code'] . ')',

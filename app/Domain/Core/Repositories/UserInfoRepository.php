@@ -147,6 +147,9 @@ class UserInfoRepository {
     /** Members per prime read; a longer list is read in chunks of this size. */
     private const PRIME_CHUNK = 200;
 
+    /** Rows per read of allSuspendedOrUnknown(). */
+    public const SUSPENDED_BATCH = 500;
+
     /**
      * Fill the user_info cache for a list of members in one read, so a list
      * that then asks getByUserIdOrThrow() for each member (the suspension
@@ -298,14 +301,14 @@ class UserInfoRepository {
      * @param int      $userId
      * @param int      $score       New fraud score (0–100).
      * @param int|null $peakScore   Explicit peak override (null = use $score).
-     *
-     * The score only ever RISES here (GREATEST), for live reviews and for the
-     * nightly refresh. It comes down by {@see lowerFraudScore()} below
-     * the HIGH threshold, and otherwise only by staff.
-     *
+     * @param bool     $monotonic   If true, fraud_score can only INCREASE
+     *                              (uses GREATEST). Use for live concurrent
+     *                              paths where two parallel analyses may race.
+     *                              The cron path (single-threaded under advisory
+     *                              lock) passes false to allow score recovery.
      * @throws RepositoryException on database failure
      */
-    public function updateFraudScore(int $userId, int $score, ?int $peakScore = null): void {
+    public function updateFraudScore(int $userId, int $score, ?int $peakScore = null, bool $monotonic = false): void {
         global $wpdb;
 
         // Ensure score is within valid range
@@ -321,8 +324,8 @@ class UserInfoRepository {
 
         $peakValue = $peakScore !== null ? max(0, min(100, $peakScore)) : $score;
 
-        // GREATEST keeps a concurrent analysis with stale data from
-        // regressing a fraud detection.
+        // When $monotonic is true, use GREATEST to prevent a concurrent
+        // analysis with stale data from regressing a fraud detection.
         // risk_level/risk_label/risk_color are derived from the score,
         // so they must also be conditional to stay consistent.
         //
@@ -332,21 +335,39 @@ class UserInfoRepository {
         // first, the IF reads the new value and becomes `IF(%d > %d, ...)` →
         // always false → risk_level stays stale even when fraud_score jumps
         // from 40 → 85 (bug: fraud promotions invisible in UI).
-        $result = $wpdb->query($wpdb->prepare(
-            "UPDATE {$this->table}
-             SET risk_level       = IF(%d > fraud_score, %s, risk_level),
-                 risk_label       = IF(%d > fraud_score, %s, risk_label),
-                 risk_color       = IF(%d > fraud_score, %s, risk_color),
-                 fraud_score      = GREATEST(fraud_score, %d),
-                 peak_fraud_score = GREATEST(COALESCE(peak_fraud_score, 0), %d)
-             WHERE user_id = %d",
-            $score, $riskLevel,
-            $score, $riskLabel,
-            $score, $riskColor,
-            $score,
-            $peakValue,
-            $userId
-        ));
+        if ($monotonic) {
+            $result = $wpdb->query($wpdb->prepare(
+                "UPDATE {$this->table}
+                 SET risk_level       = IF(%d > fraud_score, %s, risk_level),
+                     risk_label       = IF(%d > fraud_score, %s, risk_label),
+                     risk_color       = IF(%d > fraud_score, %s, risk_color),
+                     fraud_score      = GREATEST(fraud_score, %d),
+                     peak_fraud_score = GREATEST(COALESCE(peak_fraud_score, 0), %d)
+                 WHERE user_id = %d",
+                $score, $riskLevel,
+                $score, $riskLabel,
+                $score, $riskColor,
+                $score,
+                $peakValue,
+                $userId
+            ));
+        } else {
+            $result = $wpdb->query($wpdb->prepare(
+                "UPDATE {$this->table}
+                 SET fraud_score      = %d,
+                     risk_level       = %s,
+                     risk_label       = %s,
+                     risk_color       = %s,
+                     peak_fraud_score = GREATEST(COALESCE(peak_fraud_score, 0), %d)
+                 WHERE user_id = %d",
+                $score,
+                $riskLevel,
+                $riskLabel,
+                $riskColor,
+                $peakValue,
+                $userId
+            ));
+        }
 
         if ($result === false) {
             throw new RepositoryException('UserInfoRepository::updateFraudScore failed for user ' . $userId . ': ' . $wpdb->last_error);
@@ -866,8 +887,11 @@ class UserInfoRepository {
         $before        = $this->getByUserId($userId);
         $previousScore = $before ? (int) $before->fraud_score : 0;
 
-        // Bump BOTH fraud_score AND peak_fraud_score atomically: the peak is
-        // staff's record of the highest score.
+        // SECURITY: bump BOTH fraud_score AND peak_fraud_score atomically.
+        // Without peak bump, idle fraud decay later drops fraud_score below
+        // the peak*0.5 floor (since peak stays 0) and scrubs the user clean
+        // — bypassing the anti-oscillation defence for device-sharing /
+        // fan-in detection paths, which are the most common signal sources.
         //
         // Both expressions are SELF-CONTAINED and reference fraud_score only
         // as OLD values — we do NOT rely on MySQL's left-to-right SET
@@ -1173,8 +1197,12 @@ class UserInfoRepository {
             return;
         }
 
-        // The peak, staff's record of the highest score, rises with a
-        // directly written fraud_score and never falls.
+        // HIGH-2 guardrail: when batchUpdate writes fraud_score directly,
+        // peak_fraud_score must rise with it so subsequent decay and the
+        // 50%-of-peak floor in FraudDetector::getEnhancedFraudScore
+        // remain authoritative.  If the caller allowed fraud to drop
+        // without ever having peaked, peak stays at its old value —
+        // correct.  We only need to BUMP it up, never down.
         if (isset($updateData['fraud_score'])) {
             $newScore = (int) $updateData['fraud_score'];
             $result = $wpdb->query($wpdb->prepare(
@@ -1218,7 +1246,8 @@ class UserInfoRepository {
         $before        = $this->getByUserId($userId);
         $previousScore = $before ? (int) $before->fraud_score : 0;
 
-        // Also bump peak_fraud_score, staff's record of the highest score.
+        // SECURITY: also bump peak_fraud_score so idle decay cannot scrub
+        // the fraud record clean. See incrementFraudScore() docblock.
         // Expression is self-contained (reads OLD fraud_score) — does NOT
         // depend on MySQL's left-to-right SET evaluation order.
         $result = $wpdb->query($wpdb->prepare(
@@ -1578,6 +1607,61 @@ class UserInfoRepository {
     }
 
     /**
+     * EVERY member who is suspended by BCC or banned in PeepSo, or NULL when
+     * that could not be READ: for a count over the whole site, which has no
+     * id list to ask about. The same rule as suspendedAmongOrUnknown() above.
+     *
+     * Read SUSPENDED_BATCH rows at a time until a batch comes back short, so
+     * each query is bounded and nobody is cut off. Paged on the row id: the
+     * is_suspended index holds it in order, so no batch sorts. One failed
+     * batch makes the whole answer NULL, never a partial list. Same trust
+     * test as suspendedAmongOrUnknown() above.
+     *
+     * @return list<int>|null
+     */
+    public function allSuspendedOrUnknown(): ?array
+    {
+        global $wpdb;
+
+        $ids  = [];
+        $last = 0;
+        do {
+            $this->clearLastError();
+            $ok = $wpdb->query($wpdb->prepare(
+                "SELECT id, user_id FROM {$this->table}
+                  WHERE is_suspended = 1
+                    AND id > %d
+                  ORDER BY id ASC
+                  LIMIT %d",
+                $last,
+                self::SUSPENDED_BATCH
+            ));
+            if ($ok === false || $this->lastReadFailed()) {
+                \BCC\Core\Log\Logger::error('[UserInfoRepository] suspended-ids read failed', [
+                    'after' => $last,
+                    'error' => (string) $wpdb->last_error,
+                ]);
+                return null;
+            }
+
+            $rows   = is_array($wpdb->last_result) ? $wpdb->last_result : [];
+            $before = $last;
+            foreach ($rows as $row) {
+                $last  = max($last, (int) $row->id);
+                $ids[] = (int) $row->user_id;
+            }
+        } while (count($rows) === self::SUSPENDED_BATCH && $last > $before);
+
+        try {
+            $banned = (new MemberBanRepository())->allBanned();
+        } catch (RepositoryException) {
+            return null; // logged there
+        }
+
+        return array_values(array_unique([...$ids, ...$banned]));
+    }
+
+    /**
      * Update fraud-related fields for a user (admin reanalysis).
      */
     public function updateFraudFields(int $userId, int $fraudScore, string $riskLevel, int $behaviorScore): void
@@ -1622,9 +1706,11 @@ class UserInfoRepository {
     /**
      * Admin reset: set BOTH fraud_score and peak_fraud_score to 0.
      *
-     * The peak is staff's record of the highest score. Returns the values
-     * that were replaced (for the audit trail), or null when the user has no
-     * user_info row.
+     * The peak is what normally keeps a score from decaying below half its
+     * high-water mark (the anti-oscillation floor); a manual reset must clear
+     * it too, or the daily decay would put the score straight back. Returns
+     * the values that were replaced (for the audit trail), or null when the
+     * user has no user_info row.
      *
      * @return array{fraud_score: int, peak_fraud_score: int}|null
      * @throws RepositoryException on database failure
@@ -1657,88 +1743,84 @@ class UserInfoRepository {
     }
 
     /**
-     * Members whose fraud score may come down by itself: from 1 to one below
-     * the HIGH threshold, not suspended, with an account.
+     * Apply daily fraud score decay for idle non-suspended users.
      *
-     * @return array<int, int> user id => stored score, in id order
-     * @throws RepositoryException on database failure
+     * Score can never decay below 50% of peak_fraud_score.
+     *
+     * Also fans out to `recalculate_required` on pages voted/endorsed by the
+     * decayed users so the read-model reflects the new fraud-discount weight.
+     * Without the fanout, pages owned by active users who got votes from a
+     * decaying voter would show stale positive_score/negative_score until
+     * the daily full sync picks them up.
      */
-    public function getDecayCandidates(int $afterUserId, int $limit): array
+    public function applyDailyFraudDecay(): void
     {
         global $wpdb;
 
-        $this->clearLastError();
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT ui.user_id, ui.fraud_score
-             FROM {$this->table} ui
-             INNER JOIN {$wpdb->users} u ON u.ID = ui.user_id
-             WHERE ui.user_id > %d
-               AND ui.fraud_score > 0
-               AND ui.fraud_score < %d
-               AND ui.is_suspended = 0
-             ORDER BY ui.user_id ASC
-             LIMIT %d",
-            $afterUserId,
-            $this->fraudHigh,
-            $limit
-        ));
-        if ($this->lastReadFailed() || !is_array($rows)) {
-            throw new RepositoryException('UserInfoRepository::getDecayCandidates failed: ' . $wpdb->last_error);
+        $idleDays  = BCC_TRUST_FRAUD_DECAY_IDLE_DAYS;
+        $batchSize = (int) apply_filters('bcc_trust_fraud_decay_batch', 5000);
+        $maxLoops  = 40; // hard ceiling: 200k rows / daily cron / 120s budget
+
+        // Two-step per batch so we know which user_ids to fan out to:
+        //   1. SELECT the IDs we're about to decay (same predicate as UPDATE).
+        //   2. UPDATE those rows by user_id IN (...).
+        //   3. Mark their voted/endorsed pages for recalculation.
+        // The formula GREATEST(FLOOR(peak*0.5), fraud_score - 1) is idempotent
+        // under concurrent writers — if another writer bumped fraud_score
+        // between the SELECT and UPDATE, decaying the new value by 1 is still
+        // correct.
+        for ($i = 0; $i < $maxLoops; $i++) {
+            $userIds = $wpdb->get_col($wpdb->prepare(
+                "SELECT user_id FROM {$this->table}
+                 WHERE fraud_score > 0
+                   AND is_suspended = 0
+                   AND updated_at < DATE_SUB(NOW(), INTERVAL %d DAY)
+                 ORDER BY user_id ASC
+                 LIMIT %d",
+                $idleDays,
+                $batchSize
+            ));
+
+            if (empty($userIds)) {
+                break;
+            }
+
+            $userIds      = array_map('intval', $userIds);
+            $placeholders = implode(',', array_fill(0, count($userIds), '%d'));
+
+            $affected = $wpdb->query($wpdb->prepare(
+                "UPDATE {$this->table}
+                 SET fraud_score = GREATEST(
+                     FLOOR(COALESCE(peak_fraud_score, 0) * 0.5),
+                     fraud_score - 1
+                 )
+                 WHERE user_id IN ({$placeholders})",
+                $userIds
+            ));
+
+            if ($affected === false) {
+                if (class_exists('\\BCC\\Core\\Log\\Logger')) {
+                    \BCC\Core\Log\Logger::error('[bcc-trust] applyDailyFraudDecay batch failed', [
+                        'iteration' => $i,
+                        'db_error'  => $wpdb->last_error,
+                    ]);
+                }
+                break;
+            }
+
+            // Fan out: flag every page each decayed user has voted on or
+            // endorsed. Each markX method is itself batched (2000 rows/loop),
+            // so a high-volume voter won't lock the scores table.
+            foreach ($userIds as $uid) {
+                $this->markVotedPagesForRecalculation($uid);
+                $this->markEndorsedPagesForRecalculation($uid);
+                $this->invalidateCache($uid);
+            }
+
+            if (count($userIds) < $batchSize) {
+                break;
+            }
         }
-
-        $scores = [];
-        foreach ($rows as $row) {
-            $scores[(int) $row->user_id] = (int) $row->fraud_score;
-        }
-
-        return $scores;
-    }
-
-    /**
-     * Lower a fraud score, only while the stored score is still the one
-     * that was judged. A review, a staff member or a suspension that
-     * came in between wins, and nothing happens. A score at or above the HIGH
-     * threshold never comes down here.
-     *
-     * @return bool whether the score came down
-     * @throws RepositoryException on database failure
-     */
-    public function lowerFraudScore(int $userId, int $judgedScore, int $newScore): bool
-    {
-        global $wpdb;
-
-        if ($newScore < 0 || $newScore >= $judgedScore) {
-            return false;
-        }
-
-        $affected = $wpdb->query($wpdb->prepare(
-            "UPDATE {$this->table}
-             SET fraud_score = %d,
-                 risk_level  = %s,
-                 risk_label  = %s,
-                 risk_color  = %s
-             WHERE user_id = %d
-               AND fraud_score = %d
-               AND fraud_score < %d
-               AND is_suspended = 0",
-            $newScore,
-            \BCC\Trust\Core\Support\FraudClassification::level($newScore),
-            \BCC\Trust\Core\Support\FraudClassification::label($newScore),
-            \BCC\Trust\Core\Support\FraudClassification::color($newScore),
-            $userId,
-            $judgedScore,
-            $this->fraudHigh
-        ));
-        if ($affected === false) {
-            throw new RepositoryException('UserInfoRepository::lowerFraudScore failed for user ' . $userId . ': ' . $wpdb->last_error);
-        }
-        if ($affected === 0) {
-            return false;
-        }
-
-        $this->invalidateCache($userId);
-
-        return true;
     }
 
     /**

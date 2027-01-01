@@ -181,21 +181,21 @@ final class AdminHallArchiveTest extends TestCase
 
     // ── the password ────────────────────────────────────────────────────
 
-    /** @return array<string, array{?bool, ?string, string}> */
+    /** @return array<string, array{?bool, ?string, string, string}> */
     public static function passwordRefusals(): array
     {
         return [
-            'no password sent'                 => [true, null, 'password'],
-            'an empty password'                => [true, '', 'password'],
-            'a wrong password'                 => [true, 'wrong', 'mismatch'],
-            'an account with no password'      => [false, 'the-right-one', 'password'],
-            'an account whose password is unknown' => [null, 'the-right-one', 'password'],
+            'no password sent'            => [true, null, 'password', 'password'],
+            'an empty password'           => [true, '', 'password', 'password'],
+            'a wrong password'            => [true, 'wrong', 'mismatch', 'password'],
+            'an account with no password' => [false, 'the-right-one', 'password', 'password_not_set'],
+            'wrong, and not known whether there is one' => [null, 'wrong', 'mismatch', 'password_unknown'],
         ];
     }
 
-    /** ⭐ Every way the password fails is the same refusal, and nothing is written. */
+    /** ⭐ Every way the password fails is refused with its reason, and nothing is written. */
     #[DataProvider('passwordRefusals')]
-    public function testArchiveNeedsTheAdminsCurrentPassword(?bool $hasPassword, ?string $password, string $credential): void
+    public function testArchiveNeedsTheAdminsCurrentPassword(?bool $hasPassword, ?string $password, string $credential, string $reason): void
     {
         $this->boot();
         \StepUpWorld::$hasPassword = $hasPassword;
@@ -203,7 +203,7 @@ final class AdminHallArchiveTest extends TestCase
 
         $result = self::archive(self::TOPIC, $password);
 
-        self::assertRefused($result, 'bcc_step_up_failed', 'password');
+        self::assertRefused($result, 'bcc_step_up_failed', $reason);
     }
 
     public function testTooManyPasswordAttemptsAreRateLimited(): void

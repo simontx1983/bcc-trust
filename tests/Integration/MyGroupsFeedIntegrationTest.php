@@ -11,6 +11,7 @@ use BCC\Trust\Core\REST\FeedEndpoint;
 use BCC\Trust\Core\Services\Feed\FeedRankingService;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\PostAnalyticsService;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -164,6 +165,45 @@ final class MyGroupsFeedIntegrationTest extends TestCase
 
         PeepSoGroupRepository::bustNonOpenGroupIdsCache();
         unset($GLOBALS['__bcc_current_user']);
+    }
+
+    // ── may the reader take part ────────────────────────────────────────
+
+    /**
+     * `permissions.can_interact` on real membership rows, beside the answer
+     * of the gate the reaction routes ask.
+     */
+    public function testEachPostSaysWhatTheReactionRoutesWouldAnswer(): void
+    {
+        require_once __DIR__ . '/interaction-gate-post-type-stub.php';
+
+        $feed = Plugin::instance()->feedRankingService();
+        $hint = 'Join to comment and react.';
+
+        foreach ([
+            'open'      => [true, null],
+            'secret'    => [true, null],
+            'hall'      => [true, null],
+            'nftPublic' => [true, null],
+            'other'     => [false, $hint],
+            'banned'    => [false, null], // a member row AND a banned row
+            'pending'   => [false, $hint], // the row is an invitation
+        ] as $name => [$allowed, $unlockHint]) {
+            $act  = $this->actOf($this->p[$name]);
+            $item = $feed->getActivityById($act, self::VIEWER);
+
+            self::assertNotNull($item, "'{$name}' opens by link");
+            self::assertSame(['allowed' => $allowed, 'unlock_hint' => $unlockHint], $item['permissions']['can_interact'] ?? null, $name);
+            self::assertSame($allowed, GroupInteractionGate::check(self::VIEWER, $act) === null, "'{$name}': the route's own answer");
+        }
+
+        $noGroup = $feed->getActivityById($this->actOf($this->p['noGroup']), self::VIEWER);
+        self::assertNotNull($noGroup);
+        self::assertArrayNotHasKey('can_interact', $noGroup['permissions']);
+
+        $signedOut = $feed->getActivityById($this->actOf($this->p['other']), 0);
+        self::assertNotNull($signedOut, 'a post shared with everyone opens signed out');
+        self::assertArrayNotHasKey('can_interact', $signedOut['permissions']);
     }
 
     // ── who is in, who is out ───────────────────────────────────────────

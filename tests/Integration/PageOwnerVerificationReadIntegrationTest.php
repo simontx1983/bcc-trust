@@ -12,6 +12,8 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/security-current-user-stub.php';
+
 /**
  * The reads behind the page card's owner_verification and viewer_page_role,
  * on a real engine: the owner resolution also carries how the owner proved

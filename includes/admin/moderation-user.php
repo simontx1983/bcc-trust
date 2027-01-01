@@ -351,7 +351,6 @@ function bcc_trust_render_user_moderation( $user_id ) {
                 <tbody>
                     <?php foreach ( $fraud_history as $fa ):
                         $triggers = $fa->triggers ? json_decode( $fa->triggers, true ) : [];
-                        $details  = $fa->details ? json_decode( $fa->details, true ) : [];
                     ?>
                         <tr>
                             <td><?php echo esc_html( $fa->analyzed_at ); ?></td>
@@ -368,7 +367,7 @@ function bcc_trust_render_user_moderation( $user_id ) {
                                 $parts = [];
                                 foreach ( $shown as $trigger ) {
                                     $trigger = (string) $trigger;
-                                    $parts[] = \BCC\Trust\Core\Support\ReciprocityObservation::wasNonPunitive( $trigger, $details )
+                                    $parts[] = \BCC\Trust\Core\Support\ReciprocityObservation::isNonPunitive( $trigger )
                                         ? $trigger . ' (' . \BCC\Trust\Core\Support\ReciprocityObservation::QUALIFIER . ')'
                                         : $trigger;
                                 }

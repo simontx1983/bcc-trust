@@ -350,6 +350,43 @@ final class ListTabsReadFailureIntegrationTest extends TestCase
         self::assertSame($stored, $this->repo->getAdminOnlyActivity(10)[0]->details);
     }
 
+    /**
+     * The contract keeps a dispute's votes closed while the vote is open, so
+     * the choice stays in the ballot and neither list brings it.
+     */
+    public function testAVoteChoiceStaysInTheBallot(): void
+    {
+        $stored = \BCC\Trust\Core\Security\AuditMeta::encode(['choice' => 'uphold'])['json'];
+        self::assertIsString($stored);
+        $wpdb = $GLOBALS['wpdb'];
+        $p    = $wpdb->prefix;
+        $wpdb->query($wpdb->prepare(
+            "INSERT INTO `{$p}bcc_trust_activity` (user_id, action, target_type, target_id, created_at, meta)
+             VALUES (%d, %s, %s, %d, NOW(), %s)",
+            961,
+            'dispute_vote_cast',
+            'dispute',
+            31,
+            $stored
+        ));
+        self::assertSame($stored, $wpdb->get_var("SELECT meta FROM `{$p}bcc_trust_activity` WHERE action = 'dispute_vote_cast'"));
+
+        $all = $this->repo->getActivityData()['activity'];
+        self::assertCount(2, $all, 'the entry itself stays: who voted, and when');
+        self::assertStringNotContainsString('uphold', (string) json_encode($all));
+
+        self::assertStringNotContainsString('uphold', (string) json_encode($this->repo->getAdminOnlyActivity(10)));
+    }
+
+    /** The staff list reads its details from the same place, whatever actions it lists. */
+    public function testBothListsTakeTheirDetailsFromOnePlace(): void
+    {
+        $source = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Repositories/AdminDashboardRepository.php');
+
+        self::assertSame(2, substr_count($source, '" . self::ACTIVITY_DETAILS_SQL . "'));
+        self::assertSame(1, substr_count($source, 'a.meta'));
+    }
+
     public function testAnEntryWithoutDetailsHasNone(): void
     {
         self::assertNull($this->repo->getActivityData()['activity'][0]->details);

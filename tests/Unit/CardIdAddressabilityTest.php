@@ -168,7 +168,7 @@ namespace BCC\Trust\Tests\Unit {
 
     final class CardIdAddressabilityTest extends TestCase
     {
-        private const EXPECTED_ROUTE_PATTERN = '[A-Za-z0-9%_][A-Za-z0-9_%-]{0,599}';
+        private const EXPECTED_ROUTE_PATTERN = '[A-Za-z0-9%][A-Za-z0-9_%-]{0,599}';
         private const PRE_CHANGE_PATTERN     = '[A-Za-z0-9][A-Za-z0-9_-]{0,99}';
 
         private const STORED   = 'bonynode%f0%9f%92%9a-cosmos-zsyh4e';
@@ -593,6 +593,7 @@ namespace BCC\Trust\Tests\Unit {
                 'dot'                 => ['bonynode.admin'],
                 'raw unencoded UTF-8' => ["bonynode\u{1F49A}-cosmos-zsyh4e"],
                 'leading dash'        => ['-bonynode'],
+                'leading underscore'  => ['_bonynode'],
                 'whitespace'          => ['bonynode cosmos'],
                 'NUL byte'            => ["bonynode\0admin"],
                 'angle bracket'       => ['<script>'],
@@ -612,13 +613,6 @@ namespace BCC\Trust\Tests\Unit {
         public function testCharactersOutsideTheRouteCharsetAreRefused(string $id): void
         {
             self::assertNull(self::slugFor($id), $id);
-        }
-
-        /** `sanitize_title('_name')` keeps the underscore, so it is an address. */
-        public function testALeadingUnderscoreIsKeptAsStored(): void
-        {
-            self::assertSame('_bonynode', self::slugFor('_bonynode'));
-            self::assertMatchesRegularExpression('/\A' . self::routePattern() . '\z/D', '_bonynode');
         }
 
         // ──────────────────────────────────────────────────────────────

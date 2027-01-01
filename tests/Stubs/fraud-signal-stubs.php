@@ -114,6 +114,7 @@ namespace BCC\Trust\Core {
         public static int $rapidVotes = 0;
         public static ?object $voteTypeStats = null;
         public static int $mutualVotePages = 0;
+        public static int $voteChanges = 0;
         public static ?string $lastIpBinary = null;
         public static int $distinctUsersForIp = 0;
         /** @var array<string, mixed> */
@@ -219,6 +220,7 @@ namespace BCC\Trust\Core {
             self::$rapidVotes          = 0;
             self::$voteTypeStats       = null;
             self::$mutualVotePages     = 0;
+            self::$voteChanges         = 0;
             self::$lastIpBinary        = null;
             self::$distinctUsersForIp  = 0;
             self::$deviceData          = [
@@ -373,6 +375,11 @@ namespace BCC\Trust\Core\Repositories {
             public function countMutualVotePages(int $userId): int
             {
                 return W::$mutualVotePages;
+            }
+
+            public function countVoteChanges(int $userId, int $minutes): int
+            {
+                return W::$voteChanges;
             }
 
             /** @return list<object> */

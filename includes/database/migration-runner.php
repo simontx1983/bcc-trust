@@ -427,9 +427,8 @@ if (!function_exists('bcc_trust_pending_migrations')) {
             // columns on the two surviving parent tables are still there.
             //
             // ⚠ A FRESH, VERIFIED BACKUP IS REQUIRED IMMEDIATELY BEFORE THIS
-            // RUNS. See docs/scanner-schema-drop-runbook.md. The recorded
-            // rehearsal proves the restore path; it is not a backup of the
-            // rows this destroys.
+            // RUNS (scripts/scanner-schema-backup.php). How to restore it:
+            // docs/scanner-schema-drop-runbook.md.
             [
                 'id'          => 'drop_scanner_schema_v1',
                 'done_option' => 'bcc_trust_scanner_schema_dropped',
@@ -508,13 +507,6 @@ if (!function_exists('bcc_trust_pending_migrations')) {
                 'id'          => 'hall_identity_2026_12_v1',
                 'done_option' => 'bcc_trust_hall_identity_2026_12_refreshed',
                 'callback'    => 'bcc_trust_refresh_chain_identity',
-            ],
-            // Juno's text once more, for an install that already ran the step
-            // above: only where the stored text is still the one it wrote.
-            [
-                'id'          => 'juno_description_2026_12_v1',
-                'done_option' => 'bcc_trust_juno_description_2026_12_refreshed',
-                'callback'    => 'bcc_trust_refresh_juno_description',
             ],
             // Cached wp_users rows may carry PeepSo's computed name instead
             // of the stored one. Drops those entries only, once. See

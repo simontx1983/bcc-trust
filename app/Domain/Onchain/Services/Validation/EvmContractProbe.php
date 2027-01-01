@@ -66,6 +66,10 @@ final class EvmContractProbe
         $is721 = $this->supportsInterface($contract, self::IFACE_ERC721);
         $budget->spend(1);
 
+        if ($is721['kind'] === 'reverted') {
+            // The second question would end the same way.
+            return self::notDeclared();
+        }
         if ($is721['kind'] !== 'none') {
             return ContractValidationVerdict::unavailable([$this->evidenceFor($is721['kind'])]);
         }
@@ -100,6 +104,9 @@ final class EvmContractProbe
         $is1155 = $this->supportsInterface($contract, self::IFACE_ERC1155);
         $budget->spend(1);
 
+        if ($is1155['kind'] === 'reverted') {
+            return self::notDeclared();
+        }
         if ($is1155['kind'] !== 'none') {
             return ContractValidationVerdict::unavailable([$this->evidenceFor($is1155['kind'])]);
         }
@@ -119,8 +126,21 @@ final class EvmContractProbe
         // returned UNAVAILABLE. That is deliberate: `0x` is also what a node
         // returns for a call it could not execute, so it cannot decide
         // anything about the address.
-        return ContractValidationVerdict::invalid([
-            ContractValidationVerdict::EV_INTERFACE_DENIED,
+        return self::notDeclared();
+    }
+
+    /**
+     * The contract doesn't say that it is an NFT contract: it answered no, or
+     * refused the question.
+     *
+     * ⚠ NEVER "not an NFT". Contracts older than this question exist, and real
+     * collections among them answer no or refuse it. So this is no verdict
+     * about the contract, and nothing is stored.
+     */
+    private static function notDeclared(): ContractValidationVerdict
+    {
+        return ContractValidationVerdict::unavailable([
+            ContractValidationVerdict::EV_INTERFACE_NOT_DECLARED,
         ]);
     }
 
