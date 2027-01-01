@@ -99,6 +99,7 @@ use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionPolicy;
 use BCC\Trust\Core\Support\NotificationPrefs;
 use BCC\Trust\Core\Support\NotificationType;
+use BCC\Trust\Core\Support\ProfilePostAccess;
 use BCC\Trust\Core\Support\RankCatalog;
 
 if (!defined('ABSPATH')) {
@@ -234,6 +235,39 @@ final class NotificationDispatcher
                 'reviewer_id' => $reviewerId,
                 'page_id'     => $pageId,
                 'error'       => $e->getMessage(),
+            ]);
+        }
+    }
+
+    // ──────────────────────────────────────────────────────────────────
+    // bcc_profile_post_created — somebody wrote on your profile
+    // ──────────────────────────────────────────────────────────────────
+
+    /**
+     * Tell the owner of a profile that somebody wrote on it. In-app only
+     * (NotificationType::BELL_ONLY), behind its own switch. Needs no window:
+     * the writer's daily limit is the limit here too.
+     */
+    public function onProfilePostCreated(int $writerId, int $ownerId, int $actId): void
+    {
+        if ($writerId <= 0 || $ownerId <= 0 || $actId <= 0 || $writerId === $ownerId) {
+            return;
+        }
+        try {
+            $this->dispatch(
+                $writerId,
+                $ownerId,
+                sprintf('@%s wrote on your profile.', self::resolveHandle($writerId)),
+                NotificationType::PROFILE_POST,
+                $actId,
+                $actId
+            );
+        } catch (\Throwable $e) {
+            Logger::warning('[NotificationDispatcher] profile post dispatch failed', [
+                'writer_id' => $writerId,
+                'owner_id'  => $ownerId,
+                'act_id'    => $actId,
+                'error'     => $e->getMessage(),
             ]);
         }
     }
@@ -686,13 +720,17 @@ final class NotificationDispatcher
      *                           consumer in V1 — see api-contract §4.18).
      * @param bool   $isComment  true when the body is a comment, false
      *                           for status/photo/gif post bodies
+     * @param int    $profileOwnerId the member whose profile the post is on,
+     *                           0 for a post with a page of its own: the
+     *                           push then opens that profile
      */
     public function dispatchMentionsFor(
         int $authorId,
         int $postId,
         string $body,
         int $actId,
-        bool $isComment
+        bool $isComment,
+        int $profileOwnerId = 0
     ): void {
         if ($authorId <= 0 || $postId <= 0 || $body === '') {
             return;
@@ -711,13 +749,14 @@ final class NotificationDispatcher
             if ($allowed === []) {
                 return;
             }
+            $link = NotificationViewService::profilePostLink($profileOwnerId, $actId);
             foreach ($allowed as $mentioneeId) {
                 // Self-mentions are skipped in onMentioned(); skipping them
                 // here as well saves a permalink check per post.
                 if ($mentioneeId === $authorId || !$this->recipientCanOpen($actId, $mentioneeId, 'mention')) {
                     continue;
                 }
-                $this->onMentioned($authorId, $mentioneeId, $postId, $actId, $isComment);
+                $this->onMentioned($authorId, $mentioneeId, $postId, $actId, $isComment, $link);
             }
         } catch (\Throwable $e) {
             Logger::warning('[NotificationDispatcher] mention dispatch orchestrator failed', [
@@ -796,13 +835,16 @@ final class NotificationDispatcher
      *
      * Marked public so it can be exercised by unit tests; the
      * orchestrator above is the canonical entry point in production.
+     *
+     * @param string $link what the push opens; '' = the post's own page
      */
     public function onMentioned(
         int $authorId,
         int $mentioneeId,
         int $postId,
         int $actId,
-        bool $isComment
+        bool $isComment,
+        string $link = ''
     ): void {
         if ($authorId <= 0 || $mentioneeId <= 0 || $postId <= 0) {
             return;
@@ -851,6 +893,7 @@ final class NotificationDispatcher
                 'post_id'         => $postId,
                 'act_id'          => $actId,
                 'is_comment'      => $isComment,
+                'link'            => $link,
                 'notification_id' => $bellId,
             ], $authorId);
         } catch (\Throwable $e) {
@@ -1134,6 +1177,7 @@ final class NotificationDispatcher
             }
 
             $actorHandle = self::resolveHandle($commenterId);
+            $link        = NotificationViewService::profilePostLink(ProfilePostAccess::profileOwnerOf($parentAct), $parentActId);
 
             if ($recipients['reply'] > 0) {
                 $this->notifyCommentRecipient(
@@ -1143,7 +1187,8 @@ final class NotificationDispatcher
                     $actorHandle,
                     $parentPostId,
                     $parentActId,
-                    true
+                    true,
+                    $link
                 );
             }
             if ($recipients['owner'] > 0) {
@@ -1154,7 +1199,8 @@ final class NotificationDispatcher
                     $actorHandle,
                     $parentPostId,
                     $parentActId,
-                    false
+                    false,
+                    $link
                 );
             }
         } catch (\Throwable $e) {
@@ -1213,7 +1259,8 @@ final class NotificationDispatcher
         string $actorHandle,
         int $parentPostId,
         int $parentActId,
-        bool $isReply
+        bool $isReply,
+        string $link = ''
     ): void {
         if (!$this->recipientCanOpen($parentActId, $recipientId, 'comment')) {
             return;
@@ -1245,6 +1292,7 @@ final class NotificationDispatcher
             'actor_handle'    => $actorHandle,
             'post_id'         => $parentPostId,
             'act_id'          => $parentActId,
+            'link'            => $link,
             'notification_id' => $bellId,
         ];
         if ($isReply) {

@@ -62,6 +62,8 @@ namespace BCC\Core\Repositories {
                 'act_id'          => (string) $actId,
                 'act_external_id' => '500',
                 'act_status'      => $GLOBALS['__bcc_cbl']['act_status'],
+                'act_module_id'   => $GLOBALS['__bcc_cbl']['module'] ?? '1',
+                'act_owner_id'    => '30',
             ];
         }
     }
@@ -74,6 +76,13 @@ namespace BCC\Trust\Core\Repositories {
         {
             return $GLOBALS['__bcc_cbl']['hidden'];
         }
+    }
+}
+
+namespace BCC\Core\Feed {
+    final class FeedItemNormalizer
+    {
+        public const PROFILE_POST_MODULE_ID = 209;
     }
 }
 

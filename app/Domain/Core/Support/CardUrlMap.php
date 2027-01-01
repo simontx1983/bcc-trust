@@ -118,6 +118,19 @@ final class CardUrlMap
     }
 
     /**
+     * Where a post on somebody's profile is read: the profile's Activity tab,
+     * which shows this post first. Such a post has no page of its own.
+     *
+     * @param string $handle the profile owner's, not the writer's; '' = '/'
+     */
+    public static function profilePostUrl(string $handle, int $actId): string
+    {
+        return $handle === '' || $actId <= 0
+            ? '/'
+            : self::KIND_URL_PREFIX['member'] . $handle . '?tab=activity&profile_post=' . $actId;
+    }
+
+    /**
      * Frontend route for a group's canonical page.
      *
      * The SAME centralization rule as the kind prefixes above applies:

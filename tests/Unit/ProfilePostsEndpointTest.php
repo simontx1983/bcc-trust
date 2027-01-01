@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ProfilePostRepository;
+use BCC\Trust\Core\Repositories\StokeRepository;
 use BCC\Trust\Core\Repositories\UserMiniRepository;
 use BCC\Trust\Core\REST\ProfilePostsEndpoint;
 use BCC\Trust\Core\Services\ProfilePostService;
@@ -35,7 +37,7 @@ final class ProfilePostsEndpointTest extends TestCase
     /** @param array<string, mixed> $params */
     private static function call(string $method, array $params = []): \WP_REST_Response
     {
-        $service  = new ProfilePostService(new ProfilePostRepository(), new PeepSoActivityWriter(), new UserMiniRepository(), new UserViewService());
+        $service  = new ProfilePostService(new ProfilePostRepository(), new PeepSoActivityWriter(), new UserMiniRepository(), new UserViewService(), new CommentRepository(), new StokeRepository());
         $response = (new ProfilePostsEndpoint($service))->{$method}(new \WP_REST_Request($params + ['slug' => 'mara', 'limit' => 10]));
         self::assertSame('private, no-store', $response->get_headers()['Cache-Control'] ?? null);
 

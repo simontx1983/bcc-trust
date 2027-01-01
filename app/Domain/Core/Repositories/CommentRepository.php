@@ -32,6 +32,7 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\PeepSo\PeepSoCommentWriter;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
@@ -191,9 +192,12 @@ final class CommentRepository
      * @param string $authorColumn a column of the caller's own SQL, never input
      * @param int    $viewerId     0 = nothing is left out (signed out, or a
      *                             reader the caller shows the whole thread)
+     * @param int    $profileOwnerId whose profile the thread is on, 0 for none:
+     *                             their blocks count for every reader, as they
+     *                             do for the posts there
      * @return array{0: string, 1: list<int>} ['', []] or [condition, its params]
      */
-    public static function withoutBlockedSql(string $authorColumn, int $viewerId): array
+    public static function withoutBlockedSql(string $authorColumn, int $viewerId, int $profileOwnerId = 0): array
     {
         if ($viewerId <= 0) {
             return ['', []];
@@ -201,13 +205,17 @@ final class CommentRepository
         global $wpdb;
         $blocks = $wpdb->prefix . 'peepso_blocks';
 
-        return [
-            "NOT EXISTS (SELECT 1 FROM {$blocks} b_by
+        $conditions = [];
+        $params     = [];
+        foreach ($profileOwnerId > 0 && $profileOwnerId !== $viewerId ? [$viewerId, $profileOwnerId] : [$viewerId] as $memberId) {
+            $conditions[] = "NOT EXISTS (SELECT 1 FROM {$blocks} b_by
                           WHERE b_by.blk_user_id = %d AND b_by.blk_blocked_id = {$authorColumn})
              AND NOT EXISTS (SELECT 1 FROM {$blocks} b_of
-                              WHERE b_of.blk_user_id = {$authorColumn} AND b_of.blk_blocked_id = %d)",
-            [$viewerId, $viewerId],
-        ];
+                              WHERE b_of.blk_user_id = {$authorColumn} AND b_of.blk_blocked_id = %d)";
+            array_push($params, $memberId, $memberId);
+        }
+
+        return [implode(' AND ', $conditions), $params];
     }
 
     /**
@@ -282,6 +290,7 @@ final class CommentRepository
      *
      * @param int $hideBlockedFor {@see withoutBlockedSql()}: the viewer, or 0
      *        to leave nothing out. Required, so a caller has to decide.
+     * @param int $profileOwnerId {@see withoutBlockedSql()}
      * @phpstan-return list<CommentRow>
      * @throws RepositoryReadFailure when the read did not run
      */
@@ -291,7 +300,8 @@ final class CommentRepository
         ?string $cursorKey,
         ?int $cursorActId,
         int $limit,
-        int $hideBlockedFor
+        int $hideBlockedFor,
+        int $profileOwnerId = 0
     ): array {
         if ($parentPostId <= 0) {
             return [];
@@ -310,7 +320,7 @@ final class CommentRepository
         ];
         $params = [$parentPostId];
 
-        [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor);
+        [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor, $profileOwnerId);
         if ($notBlocked !== '') {
             $where[] = $notBlocked;
             array_push($params, ...$blockParams);
@@ -398,9 +408,11 @@ final class CommentRepository
      * @param list<int> $parentPostIds
      * @param int $hideBlockedFor {@see withoutBlockedSql()}; 0 = every comment
      *        (a post's analytics, and everything built for nobody)
+     * @param int $profileOwnerId {@see withoutBlockedSql()}; the posts are then
+     *        all on that member's profile
      * @return array<int, int> parent_post_id => count
      */
-    public function countsByParentPostIds(array $parentPostIds, int $hideBlockedFor = 0): array
+    public function countsByParentPostIds(array $parentPostIds, int $hideBlockedFor = 0, int $profileOwnerId = 0): array
     {
         if ($parentPostIds === []) {
             return [];
@@ -423,7 +435,7 @@ final class CommentRepository
         $activities = self::activitiesTable();
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
 
-        [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor);
+        [$notBlocked, $blockParams] = self::withoutBlockedSql('p.post_author', $hideBlockedFor, $profileOwnerId);
         $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
         $notHidden     = self::notHiddenSql();
 
@@ -454,6 +466,9 @@ final class CommentRepository
      * boundary. A contribution-recovery signal ("helpful comments"); the
      * `post_status = 'publish'` predicate is the quality floor (deleted /
      * unapproved comments don't count). Aggregate COUNT — bounded.
+     *
+     * Comments under posts on profiles don't count: what members write on
+     * each other's profiles earns nothing.
      */
     public function countByAuthorSince(int $authorId, string $sinceMysql): int
     {
@@ -470,9 +485,11 @@ final class CommentRepository
                INNER JOIN {$wpdb->posts} p ON p.ID = a.act_external_id
               WHERE p.post_author          = %d
                 AND a.act_comment_object_id > 0
+                AND a.act_comment_module_id <> %d
                 AND p.post_status           = 'publish'
                 AND p.post_date_gmt        >= %s",
             $authorId,
+            FeedItemNormalizer::PROFILE_POST_MODULE_ID,
             $sinceMysql
         ));
     }
@@ -630,8 +647,9 @@ final class CommentRepository
      * are answered too. Anything that is not a comment is absent.
      *
      * @param list<int> $actIds
-     * @return array<int, array{parent_act_id: int, parent_author_id: int, media: array<string, mixed>|null}>
-     *         by the comment's act_id; 0 for a post that no longer exists
+     * @return array<int, array{parent_act_id: int, parent_author_id: int, profile_owner_id: int, media: array<string, mixed>|null}>
+     *         by the comment's act_id; 0 for a post that no longer exists.
+     *         profile_owner_id: whose profile the post is on, 0 for any other post
      * @throws RepositoryReadFailure when the read did not run: "not a comment"
      *         would show it as a post
      */
@@ -644,11 +662,12 @@ final class CommentRepository
         global $wpdb;
         $activities = self::activitiesTable();
 
-        /** @var list<object{act_id: numeric-string, parent_act_id: numeric-string, parent_author_id: numeric-string, media: string|null}> $rows */
+        /** @var list<object{act_id: numeric-string, parent_act_id: numeric-string, parent_author_id: numeric-string, profile_owner_id: numeric-string, media: string|null}> $rows */
         $rows = self::runRead((string) $wpdb->prepare(
             "SELECT a.act_id,
                     COALESCE(pa.act_id, 0)      AS parent_act_id,
                     COALESCE(pp.post_author, 0) AS parent_author_id,
+                    IF(pa.act_module_id = %d, pa.act_owner_id, 0) AS profile_owner_id,
                     pm_media.meta_value         AS media
                FROM {$activities} a
                LEFT JOIN {$activities} pa
@@ -660,6 +679,7 @@ final class CommentRepository
                      AND pm_media.meta_key = %s
               WHERE a.act_id IN (" . implode(',', array_fill(0, count($ids), '%d')) . ')
                 AND a.act_comment_object_id > 0',
+            FeedItemNormalizer::PROFILE_POST_MODULE_ID,
             self::MEDIA_META_KEY,
             ...$ids
         ), __FUNCTION__, true);
@@ -669,6 +689,7 @@ final class CommentRepository
             $out[(int) $row->act_id] = [
                 'parent_act_id'    => (int) $row->parent_act_id,
                 'parent_author_id' => (int) $row->parent_author_id,
+                'profile_owner_id' => (int) $row->profile_owner_id,
                 'media'            => self::decodeMedia($row->media),
             ];
         }
@@ -701,9 +722,10 @@ final class CommentRepository
      * @param int       $parentPostId the post the thread is on, as for
      *                                listByParentPostId()
      * @param list<int> $parentActIds comments of that thread
+     * @param int       $profileOwnerId {@see withoutBlockedSql()}
      * @return array<int, int> parent_comment_act_id => direct reply count
      */
-    public function replyCountsByParentActIds(int $parentPostId, array $parentActIds, int $hideBlockedFor): array
+    public function replyCountsByParentActIds(int $parentPostId, array $parentActIds, int $hideBlockedFor, int $profileOwnerId = 0): array
     {
         if ($parentPostId <= 0 || $parentActIds === []) {
             return [];
@@ -727,7 +749,7 @@ final class CommentRepository
         $placeholders = implode(',', array_fill(0, count($ids), '%d'));
         $params       = [self::PARENT_META_KEY, $parentPostId, ...$ids];
 
-        [$notBlocked, $blockParams] = self::withoutBlockedSql('rp.post_author', $hideBlockedFor);
+        [$notBlocked, $blockParams] = self::withoutBlockedSql('rp.post_author', $hideBlockedFor, $profileOwnerId);
         $andNotBlocked = $notBlocked === '' ? '' : " AND {$notBlocked}";
         array_push($params, ...$blockParams);
         $notHidden = self::notHiddenSql();

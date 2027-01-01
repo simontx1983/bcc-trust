@@ -68,10 +68,12 @@ final class GroupInteractionGate
      *        it back: allowed while the post is hidden for its author's sake
      *        ({@see hiddenByItsAuthor()}) and whatever the blocks. Every
      *        other check still applies.
+     * @param bool $profilePosts this reaction is one that posts on profiles
+     *        take ({@see profilePostRefusal()}): a stoke, not a helpful mark
      */
-    public static function check(int $userId, int $actId, bool $takingBackOwn = false): ?WP_REST_Response
+    public static function check(int $userId, int $actId, bool $takingBackOwn = false, bool $profilePosts = false): ?WP_REST_Response
     {
-        $postId = self::resolveLiveTarget($actId);
+        $postId = self::resolveLiveTarget($actId, $profilePosts);
         if ($postId === null) {
             return self::notFound();
         }
@@ -90,11 +92,15 @@ final class GroupInteractionGate
         if (!self::audienceAllows($userId, $postActId, $postId, $groupFacts)) {
             return self::notFound();
         }
+        $post    = self::postRow($postActId);
+        $refusal = self::profilePostRefusal($userId, $post, $takingBackOwn, $profilePosts, self::NOT_FOUND_POST);
+        if ($refusal !== null) {
+            return $refusal;
+        }
         if ($takingBackOwn) {
             return self::checkPost($userId, $postId, self::NOT_FOUND_POST, $groupFacts);
         }
 
-        $post         = self::postRow($postActId);
         $postAuthorId = self::postAuthorId($post, $postId);
         if (self::hiddenByItsAuthor($userId, $postAuthorId, $post)) {
             return self::notFound();
@@ -105,6 +111,7 @@ final class GroupInteractionGate
             $userId,
             $postAuthorId,
             $comment !== null ? (int) $comment->author_id : 0,
+            ProfilePostAccess::profileOwnerOf($post),
             self::NOT_FOUND_POST
         );
     }
@@ -124,8 +131,9 @@ final class GroupInteractionGate
      * not exist.
      *
      * @param bool $takingBackOwn as in {@see check()}
+     * @param bool $profilePosts as in {@see check()}, for a comment under one
      */
-    public static function checkComment(int $userId, int $commentActId, bool $takingBackOwn = false): ?WP_REST_Response
+    public static function checkComment(int $userId, int $commentActId, bool $takingBackOwn = false, bool $profilePosts = false): ?WP_REST_Response
     {
         $notFound = self::notFound(self::NOT_FOUND_COMMENT);
         $meta     = $commentActId > 0
@@ -164,11 +172,15 @@ final class GroupInteractionGate
             return $notFound;
         }
 
+        $post    = self::postRow($parentActId);
+        $refusal = self::profilePostRefusal($userId, $post, $takingBackOwn, $profilePosts, self::NOT_FOUND_COMMENT);
+        if ($refusal !== null) {
+            return $refusal;
+        }
         if ($takingBackOwn) {
             return self::checkPost($userId, $parentPostId, self::NOT_FOUND_COMMENT, $groupFacts);
         }
 
-        $post         = self::postRow($parentActId);
         $postAuthorId = self::postAuthorId($post, $parentPostId);
         if (self::hiddenByItsAuthor($userId, $postAuthorId, $post)) {
             return $notFound;
@@ -179,8 +191,42 @@ final class GroupInteractionGate
             $userId,
             $postAuthorId,
             (int) $meta->author_id,
+            ProfilePostAccess::profileOwnerOf($post),
             self::NOT_FOUND_COMMENT
         );
+    }
+
+    /**
+     * A post on somebody's profile, and a comment under it, follow that
+     * profile as well: {@see ProfilePostAccess::maySee()}. Null for every
+     * other post.
+     *
+     * Taking back one's own asks for the profile only, so that a block or a
+     * suspension doesn't hold on to somebody's stoke.
+     */
+    private static function profilePostRefusal(
+        int $userId,
+        ?object $post,
+        bool $takingBackOwn,
+        bool $profilePosts,
+        string $notFoundMessage
+    ): ?WP_REST_Response {
+        if ($post === null || !ProfilePostAccess::isProfilePost($post)) {
+            return null;
+        }
+        if (!$profilePosts) {
+            return self::notFound($notFoundMessage);
+        }
+
+        $may = $takingBackOwn
+            ? ProfilePostAccess::mayOpen($userId, ProfilePostAccess::profileOwnerOf($post))
+            : ProfilePostAccess::maySee($userId, $post);
+
+        return match ($may) {
+            true  => null,
+            false => self::notFound($notFoundMessage),
+            null  => self::unavailable(),
+        };
     }
 
     private const NOT_FOUND_COMMENT = 'Comment not found.';
@@ -226,6 +272,9 @@ final class GroupInteractionGate
      *                     has no exception for admins either.
      *   $commentAuthorId  not for a site admin, who reads the whole thread
      *                     (CommentService::listByFeedId() shows it to them).
+     *   $profileOwnerId   set for a thread on somebody's profile: a block
+     *                     between that member and the comment's author keeps
+     *                     the comment from everybody but site admins.
      *
      * 0 for either means there is nobody to ask about. One read for both, and
      * none when signed out or when the viewer wrote the content themselves.
@@ -236,12 +285,15 @@ final class GroupInteractionGate
      *         "no": a caller about to allow something answers a retryable
      *         503, and one already refusing keeps its refusal.
      */
-    public static function blockedFrom(int $userId, int $postAuthorId, int $commentAuthorId = 0): ?bool
+    public static function blockedFrom(int $userId, int $postAuthorId, int $commentAuthorId = 0, int $profileOwnerId = 0): ?bool
     {
         if ($commentAuthorId > 0 && ProfileAccess::userIsExemptFromVisibility($userId)) {
             $commentAuthorId = 0;
         }
         $blocked = PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($userId, [$postAuthorId, $commentAuthorId]);
+        if ($blocked === [] && $profileOwnerId > 0 && $commentAuthorId > 0) {
+            $blocked = PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($profileOwnerId, [$commentAuthorId]);
+        }
 
         return $blocked === null ? null : $blocked !== [];
     }
@@ -271,21 +323,27 @@ final class GroupInteractionGate
         int $userId,
         int $postAuthorId,
         int $commentAuthorId,
+        int $profileOwnerId,
         string $notFoundMessage
     ): ?WP_REST_Response {
         if ($refusal !== null && $refusal->get_status() === 404) {
             return $refusal;
         }
 
-        $blocked = self::blockedFrom($userId, $postAuthorId, $commentAuthorId);
+        $blocked = self::blockedFrom($userId, $postAuthorId, $commentAuthorId, $profileOwnerId);
         if ($blocked === true) {
             return self::notFound($notFoundMessage);
         }
         if ($refusal === null && $blocked === null) {
-            return ApiResponse::error('bcc_unavailable', 'We could not complete this right now. Please try again.', 503);
+            return self::unavailable();
         }
 
         return $refusal;
+    }
+
+    private static function unavailable(): WP_REST_Response
+    {
+        return ApiResponse::error('bcc_unavailable', 'We could not complete this right now. Please try again.', 503);
     }
 
     /**
@@ -303,8 +361,10 @@ final class GroupInteractionGate
      *
      * Membership is NOT checked here ({@see checkPost()} does that), so a
      * caller with no viewer (a notification) can use it as-is.
+     *
+     * @param bool $profilePosts also resolve a post on somebody's profile
      */
-    public static function resolveLiveTarget(int $actId): ?int
+    public static function resolveLiveTarget(int $actId, bool $profilePosts = false): ?int
     {
         if ($actId <= 0) {
             return null;
@@ -329,10 +389,11 @@ final class GroupInteractionGate
             return $parentPostId;
         }
 
-        $row = PeepSoActivityRepository::getById(
-            $actId,
-            \BCC\Core\Feed\FeedItemNormalizer::publicFeedModuleIds()
-        );
+        $modules = \BCC\Core\Feed\FeedItemNormalizer::publicFeedModuleIds();
+        if ($profilePosts) {
+            $modules[] = \BCC\Core\Feed\FeedItemNormalizer::PROFILE_POST_MODULE_ID;
+        }
+        $row = PeepSoActivityRepository::getById($actId, $modules);
         if ($row === null) {
             return null;
         }

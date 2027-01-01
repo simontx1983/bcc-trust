@@ -8,9 +8,12 @@ use BCC\Core\DB\AdvisoryLock;
 use BCC\Core\Log\Logger;
 use BCC\Core\PeepSo\PeepSoAddPostGuard;
 use BCC\Core\Security\Throttle;
+use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ProfilePostRepository;
+use BCC\Trust\Core\Repositories\StokeRepository;
 use BCC\Trust\Core\Repositories\UserMiniRepository;
+use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\MemberSummaryPrefetcher;
 use BCC\Trust\Core\Support\ProfilePostAccess;
 use BCC\Trust\Core\Support\ProfilePostSettings;
@@ -32,7 +35,9 @@ if (!defined('ABSPATH')) {
  *   - shown in this section only: in no feed, not on the writer's profile;
  *   - the writer, the profile's owner and site administrators can delete.
  *     The writer isn't told;
- *   - a block between writer and owner hides the posts.
+ *   - a block between writer and owner hides the posts;
+ *   - comments and stokes, on the routes every post has. What is special
+ *     about them here is in ProfilePostAccess too.
  *
  * Who sees and who may write is ProfilePostAccess, never decided here.
  *
@@ -42,7 +47,7 @@ if (!defined('ABSPATH')) {
  *
  * @phpstan-import-type ProfilePost from ProfilePostRepository
  * @phpstan-type Permission array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
- * @phpstan-type ShownPost array{id: int, body: string, author: array<string, mixed>, posted_at: string, permissions: array{can_delete: Permission}}
+ * @phpstan-type ShownPost array{id: int, body: string, author: array<string, mixed>, posted_at: string, feed_id: string, comment_count: int, stoke_count: int, viewer_has_stoked: bool, permissions: array{can_delete: Permission, can_report: Permission, can_comment: Permission, can_stoke: Permission}}
  * @phpstan-type Refusal array{error: string, message: string, data?: array{reason_code: string}}
  */
 final class ProfilePostService
@@ -64,6 +69,8 @@ final class ProfilePostService
         private readonly PeepSoActivityWriter $activities,
         private readonly UserMiniRepository $accounts,
         private readonly UserViewService $members,
+        private readonly CommentRepository $comments,
+        private readonly StokeRepository $stokes,
     ) {
     }
 
@@ -125,13 +132,22 @@ final class ProfilePostService
             ? null
             : MemberSummaryPrefetcher::primeFor(array_values(array_unique(array_column($all, 'author_id'))), $viewerId);
 
+        $canWrite   = $this->canWrite($viewerId, $ownerId);
+        $canComment = self::canCommentFrom($canWrite);
+
+        $items      = $this->shapeAll($all, $viewerId, $ownerId, $canComment, $prefetched);
+        $linkedPost = null;
+        if ($linked !== null && ($items[0]['id'] ?? 0) === $linkedId) {
+            $linkedPost = array_shift($items);
+        }
+
         return [
-            'items'           => $this->shapeAll($shown, $viewerId, $prefetched),
-            'linked_post'     => $linked === null ? null : ($this->shapeAll([$linked], $viewerId, $prefetched)[0] ?? null),
+            'items'           => $items,
+            'linked_post'     => $linkedPost,
             'pagination'      => ['next_cursor' => $next],
             'posting_enabled' => ProfilePostSettings::isOn(),
             'max_length'      => (int) BCC_TRUST_PROFILE_POST_MAX_LENGTH,
-            'permissions'     => ['can_write' => $this->canWrite($viewerId, $ownerId)],
+            'permissions'     => ['can_write' => $canWrite],
         ];
     }
 
@@ -171,7 +187,7 @@ final class ProfilePostService
         try {
             $refused = $this->writeRefusal($writerId, $ownerId, true);
             if ($refused !== null) {
-                return $this->refusal($refused, $writerId, $ownerId);
+                return self::refusal($refused, $writerId, $ownerId);
             }
             $row = $this->write($writerId, $ownerId, $clean);
         } finally {
@@ -183,7 +199,7 @@ final class ProfilePostService
 
         do_action('bcc_profile_post_created', $writerId, $ownerId, $row['act_id']);
 
-        $post = $this->shapeAll([$row], $writerId, null)[0] ?? null;
+        $post = $this->shapeAll([$row], $writerId, $ownerId, self::allowed(), null)[0] ?? null;
 
         return $post === null ? self::unavailable() : ['post' => $post];
     }
@@ -345,18 +361,49 @@ final class ProfilePostService
     {
         $refused = $this->writeRefusal($viewerId, $ownerId, false);
         if ($refused === null) {
-            return ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
+            return self::allowed();
         }
 
         return [
             'allowed'     => false,
-            'unlock_hint' => $this->refusal($refused, $viewerId, $ownerId)['message'],
+            'unlock_hint' => self::refusal($refused, $viewerId, $ownerId)['message'],
             'reason_code' => $refused,
         ];
     }
 
-    /** @return Refusal */
-    private function refusal(string $reason, int $writerId, int $ownerId): array
+    /**
+     * May somebody who sees the posts here comment under them? From the
+     * answer about writing one, so that it costs no read: whatever refuses a
+     * comment ({@see ProfilePostAccess::commentRefusal()}) refuses a post as
+     * well, and is asked first. What only a post needs, its limits among
+     * them, doesn't stop a comment.
+     *
+     * @param Permission $canWrite
+     * @return Permission
+     */
+    private static function canCommentFrom(array $canWrite): array
+    {
+        return in_array($canWrite['reason_code'], [
+            ProfilePostAccess::REFUSED_OFF,
+            ProfilePostAccess::REFUSED_RESTRICTED,
+            ProfilePostAccess::REFUSED_OWNER_CLOSED,
+            ProfilePostAccess::REFUSED_UNKNOWN,
+        ], true) ? $canWrite : self::allowed();
+    }
+
+    /** @return Permission */
+    private static function allowed(): array
+    {
+        return ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
+    }
+
+    /**
+     * What a member is told who may not write here. Comments answer with it
+     * too ({@see CommentService::createComment()}).
+     *
+     * @return Refusal
+     */
+    public static function refusal(string $reason, int $writerId, int $ownerId): array
     {
         if ($reason === ProfilePostAccess::REFUSED_UNKNOWN) {
             return self::unavailable();
@@ -412,36 +459,57 @@ final class ProfilePostService
     }
 
     /**
-     * A post whose author has no account any more is left out.
+     * A post whose author has no account any more is left out. The counts are
+     * one read each for all rows, and this reader's, as on a post in a feed.
      *
-     * @param list<ProfilePost>         $rows
+     * @param list<ProfilePost>         $rows       all on $ownerId's profile
+     * @param Permission                $canComment
      * @param array<string, mixed>|null $prefetched a MemberSummaryPrefetcher bundle for the authors
      * @return list<ShownPost>
      */
-    private function shapeAll(array $rows, int $viewerId, ?array $prefetched): array
+    private function shapeAll(array $rows, int $viewerId, int $ownerId, array $canComment, ?array $prefetched): array
     {
+        if ($rows === []) {
+            return [];
+        }
+        $actIds   = array_column($rows, 'act_id');
+        $comments = $this->comments->countsByParentPostIds(array_column($rows, 'post_id'), GroupInteractionGate::hideBlockedFor($viewerId), $ownerId);
+        $stokes   = $this->stokes->countsByActIds($actIds);
+        $stoked   = $this->stokes->viewerStokedActIds($viewerId, $actIds);
+
         $out = [];
         foreach ($rows as $row) {
             $author = $this->members->getSummary($row['author_id'], $viewerId, $prefetched);
             if ($author === null) {
                 continue;
             }
-            $mayDelete = self::deletesAs($row, $viewerId) !== null;
-            $posted    = strtotime($row['posted_at'] . ' UTC');
-            $out[]     = [
-                'id'          => $row['act_id'],
-                'body'        => $row['body'],
-                'author'      => $author,
-                'posted_at'   => gmdate('c', $posted === false ? 0 : $posted),
-                'permissions' => ['can_delete' => [
-                    'allowed'     => $mayDelete,
-                    'unlock_hint' => null,
-                    'reason_code' => $mayDelete ? null : 'not_yours',
-                ]],
+            $actId  = $row['act_id'];
+            $posted = strtotime($row['posted_at'] . ' UTC');
+            $out[]  = [
+                'id'                => $actId,
+                'body'              => $row['body'],
+                'author'            => $author,
+                'posted_at'         => gmdate('c', $posted === false ? 0 : $posted),
+                'feed_id'           => 'feed_' . $actId,
+                'comment_count'     => $comments[$row['post_id']] ?? 0,
+                'stoke_count'       => $stokes[$actId] ?? 0,
+                'viewer_has_stoked' => $stoked[$actId] ?? false,
+                'permissions'       => [
+                    'can_delete'  => self::deletesAs($row, $viewerId) !== null ? self::allowed() : self::withheld('not_yours'),
+                    'can_report'  => $row['author_id'] !== $viewerId ? self::allowed() : self::withheld('own_post'),
+                    'can_comment' => $canComment,
+                    'can_stoke'   => self::allowed(),
+                ],
             ];
         }
 
         return $out;
+    }
+
+    /** @return Permission */
+    private static function withheld(string $reason): array
+    {
+        return ['allowed' => false, 'unlock_hint' => null, 'reason_code' => $reason];
     }
 
     /** @return array{error: string, message: string} */

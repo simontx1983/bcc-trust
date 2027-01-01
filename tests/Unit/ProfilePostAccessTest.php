@@ -244,4 +244,132 @@ final class ProfilePostAccessTest extends TestCase
 
         self::assertSame(ProfilePostAccess::REFUSED_UNKNOWN, self::refusal());
     }
+
+    // ── one post, for its comments, stokes and reports ──────────────────
+
+    /** @param array<string, int> $columns */
+    private static function post(array $columns = []): object
+    {
+        return (object) ($columns + ['act_id' => 900, 'act_module_id' => 209, 'act_owner_id' => self::OWNER, 'act_user_id' => self::WRITER]);
+    }
+
+    public function testOnlyAPostOfThisKindHasAProfileOwner(): void
+    {
+        self::assertTrue(ProfilePostAccess::isProfilePost(self::post()));
+        self::assertTrue(ProfilePostAccess::isProfilePost((object) ['act_module_id' => '209']), 'as the database gives it');
+        self::assertSame(self::OWNER, ProfilePostAccess::profileOwnerOf(self::post()));
+
+        foreach ([null, (object) [], self::post(['act_module_id' => 1]), self::post(['act_module_id' => 206])] as $other) {
+            self::assertFalse(ProfilePostAccess::isProfilePost($other));
+            self::assertSame(0, ProfilePostAccess::profileOwnerOf($other));
+        }
+    }
+
+    public function testWhoSeesThePostSeesWhatHangsOnIt(): void
+    {
+        $sees = static function (int $viewer, bool $admin = false): ?bool {
+            \ProfilePostWorld::actAs($viewer, $admin);
+
+            return ProfilePostAccess::maySee($viewer, self::post());
+        };
+        self::assertTrue($sees(self::READER));
+        self::assertFalse($sees(0), 'signed out');
+        \ProfilePostWorld::actAs(self::WRITER);
+        self::assertFalse(ProfilePostAccess::maySee(self::READER, self::post()), 'not the member of this request');
+
+        $GLOBALS['__bcc_profile_access']['levels'][self::OWNER] = 40;
+        self::assertFalse($sees(self::READER));
+        self::assertFalse($sees(self::WRITER), 'who wrote it, on a closed profile');
+        self::assertTrue($sees(self::OWNER));
+        self::assertTrue($sees(self::READER, true), 'staff');
+        $GLOBALS['__bcc_profile_access']['levels'] = [];
+
+        unset($GLOBALS['__bcc_fv']['visible'][self::WRITER]);
+        self::assertFalse($sees(self::READER), 'an author they may not see');
+        $GLOBALS['__bcc_fv']['visible'][self::WRITER] = true;
+
+        \ProfilePostWorld::$blocks = [[self::WRITER, self::OWNER]];
+        self::assertFalse($sees(self::READER));
+        self::assertFalse($sees(self::READER, true));
+
+        \ProfilePostWorld::$fails = ['blocks'];
+        self::assertNull($sees(self::READER), 'no answer, not a no');
+    }
+
+    // ── who may comment ─────────────────────────────────────────────────
+
+    public function testTheOwnerAlwaysAnswersOnTheirOwnProfile(): void
+    {
+        \ProfilePostWorld::$ownerSetting[self::OWNER] = '40';
+
+        self::assertNull(ProfilePostAccess::commentRefusal(self::OWNER, self::OWNER));
+        self::assertSame(ProfilePostAccess::REFUSED_OWNER_CLOSED, ProfilePostAccess::commentRefusal(self::WRITER, self::OWNER), 'who wrote the post');
+        self::assertContains('setting:fresh', \ProfilePostWorld::$log);
+    }
+
+    public function testAClosedProfileOfOnesOwnDoesNotStopAComment(): void
+    {
+        $GLOBALS['__bcc_profile_access']['levels'][self::WRITER] = 40;
+
+        self::assertNull(ProfilePostAccess::commentRefusal(self::WRITER, self::OWNER));
+    }
+
+    public function testWhatRefusesAComment(): void
+    {
+        $refused = static fn (int $who = self::READER): ?string => ProfilePostAccess::commentRefusal($who, self::OWNER);
+        self::assertNull($refused());
+
+        \ProfilePostWorld::$blocks = [[self::READER, self::OWNER]];
+        self::assertSame(ProfilePostAccess::REFUSED_OWNER_CLOSED, $refused());
+        \ProfilePostWorld::$blocks = [];
+
+        foreach (['setting', 'blocks'] as $read) {
+            \ProfilePostWorld::$fails = [$read];
+            self::assertSame(ProfilePostAccess::REFUSED_UNKNOWN, $refused(), $read);
+        }
+        \ProfilePostWorld::$fails = [];
+
+        $GLOBALS['__bcc_profile_access']['suspended'] = [self::READER => true, self::OWNER => true];
+        self::assertSame(ProfilePostAccess::REFUSED_RESTRICTED, $refused());
+        self::assertSame(ProfilePostAccess::REFUSED_RESTRICTED, $refused(self::OWNER));
+
+        \ProfilePostWorld::$options = [];
+        self::assertSame(ProfilePostAccess::REFUSED_OFF, $refused());
+        self::assertSame(ProfilePostAccess::REFUSED_OFF, $refused(self::OWNER));
+    }
+
+    // ── who a bell goes to ──────────────────────────────────────────────
+
+    public function testABellAsksAboutItsReaderNotAboutTheMemberOfThisRequest(): void
+    {
+        $rings = static fn (int $who): bool => ProfilePostAccess::wouldShowTo($who, self::post());
+        \ProfilePostWorld::actAs(self::WRITER, true);
+
+        self::assertTrue($rings(self::READER));
+        self::assertTrue($rings(self::OWNER));
+        self::assertFalse($rings(0));
+        self::assertFalse(ProfilePostAccess::wouldShowTo(self::READER, self::post(['act_module_id' => 1])), 'another kind of post');
+
+        foreach ([self::OWNER, self::WRITER] as $closed) {
+            foreach ([30, 40, null] as $level) {
+                $GLOBALS['__bcc_profile_access']['levels'] = [$closed => $level];
+                self::assertFalse($rings(self::READER), $closed . ' at ' . var_export($level, true));
+            }
+        }
+        $GLOBALS['__bcc_profile_access']['levels'] = [self::OWNER => 40];
+        self::assertTrue($rings(self::OWNER), 'their own profile');
+        $GLOBALS['__bcc_profile_access']['levels'] = [];
+
+        $GLOBALS['__bcc_profile_access']['suspended'] = [self::WRITER => true];
+        self::assertFalse($rings(self::READER));
+        $GLOBALS['__bcc_profile_access']['suspended'] = [];
+
+        foreach ([[self::OWNER, self::WRITER], [self::WRITER, self::READER], [self::READER, self::OWNER]] as $block) {
+            \ProfilePostWorld::$blocks = [$block];
+            self::assertFalse($rings(self::READER), implode(' blocks ', $block));
+        }
+        \ProfilePostWorld::$blocks = [];
+        \ProfilePostWorld::$fails  = ['blocks'];
+        self::assertFalse($rings(self::READER), 'can\'t tell');
+    }
 }

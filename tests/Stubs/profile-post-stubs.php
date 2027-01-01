@@ -50,6 +50,12 @@ namespace {
         public static array $requestAtWrite = [];
         /** @var list<list<int>> */
         public static array $prefetches = [];
+        /** @var array<int, int> comments by post id */
+        public static array $commentCounts = [];
+        /** @var array<int, list<int>> who stoked, by act id */
+        public static array $stokes = [];
+        /** @var list<array{string, mixed}> each read of a count, with what it was asked */
+        public static array $counted = [];
         /** Runs right after a post is written. */
         public static ?\Closure $afterPostWrite = null;
 
@@ -58,7 +64,7 @@ namespace {
         /** @param list<int> $accounts */
         public static function reset(array $accounts): void
         {
-            foreach (['posts', 'acts', 'hidden', 'blocks', 'ownerSetting', 'fails', 'log', 'actions', 'audits', 'requestAtWrite', 'prefetches'] as $p) {
+            foreach (['posts', 'acts', 'hidden', 'blocks', 'ownerSetting', 'fails', 'log', 'actions', 'audits', 'requestAtWrite', 'prefetches', 'commentCounts', 'stokes', 'counted'] as $p) {
                 self::${$p} = [];
             }
             self::$accounts       = array_fill_keys($accounts, true);
@@ -292,6 +298,13 @@ namespace BCC\Core\DB {
     }
 }
 
+namespace BCC\Core\Feed {
+    final class FeedItemNormalizer
+    {
+        public const PROFILE_POST_MODULE_ID = 209;
+    }
+}
+
 namespace BCC\Core\Log {
     final class Logger
     {
@@ -412,6 +425,45 @@ namespace BCC\Trust\Core\Repositories {
         private static function isShown(int $actId): bool
         {
             return \ProfilePostWorld::statusOf($actId) === 'publish' && !isset(\ProfilePostWorld::$hidden[$actId]);
+        }
+    }
+
+    final class CommentRepository
+    {
+        /**
+         * @param list<int> $postIds
+         * @return array<int, int>
+         */
+        public function countsByParentPostIds(array $postIds, int $hideBlockedFor, int $profileOwnerId = 0): array
+        {
+            \ProfilePostWorld::$counted[] = ['comments', [count($postIds), $hideBlockedFor, $profileOwnerId]];
+            return array_intersect_key(\ProfilePostWorld::$commentCounts, array_flip($postIds));
+        }
+    }
+
+    final class StokeRepository
+    {
+        /**
+         * @param list<int> $actIds
+         * @return array<int, int>
+         */
+        public function countsByActIds(array $actIds): array
+        {
+            \ProfilePostWorld::$counted[] = ['stokes', count($actIds)];
+            return array_map('count', array_intersect_key(\ProfilePostWorld::$stokes, array_flip($actIds)));
+        }
+
+        /**
+         * @param list<int> $actIds
+         * @return array<int, bool>
+         */
+        public function viewerStokedActIds(int $viewerId, array $actIds): array
+        {
+            \ProfilePostWorld::$counted[] = ['stoked', count($actIds)];
+            return array_map(
+                static fn (array $who): bool => in_array($viewerId, $who, true),
+                array_intersect_key(\ProfilePostWorld::$stokes, array_flip($actIds))
+            );
         }
     }
 

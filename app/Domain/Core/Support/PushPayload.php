@@ -131,8 +131,10 @@ final class PushPayload
         // count==1 with a known activity row → the post's permalink
         // (mirrors NotificationViewService::resolveLink; F-245 — the old
         // `/?focus=` link was read by nothing). count>1 (mixed sources) → floor.
-        $url = ($count === 1 && $actId > 0)
-            ? sprintf('/post/%d', $actId)
+        // `link`: a post on a profile has no page of its own.
+        $link = self::stringFrom($first, 'link');
+        $url  = ($count === 1 && $actId > 0)
+            ? ($link !== '' ? $link : sprintf('/post/%d', $actId))
             : '/';
 
         return [
@@ -206,6 +208,7 @@ final class PushPayload
         $actId   = self::intFrom($first, 'act_id');
         $postId  = self::intFrom($first, 'post_id');
         $isReply = !empty($first['is_reply']);
+        $link    = self::stringFrom($first, 'link'); // a post on a profile has no page of its own
 
         $title = 'Blue Collar Crypto';
         if ($isReply) {
@@ -228,7 +231,7 @@ final class PushPayload
             // Mirror REACTION + MENTION: the parent post's permalink
             // (F-245). The FE has no comment-anchor consumer in V1 — the
             // user scrolls to find the new comment in the thread.
-            'url'   => $actId > 0 ? sprintf('/post/%d', $actId) : '/',
+            'url'   => $link !== '' ? $link : ($actId > 0 ? sprintf('/post/%d', $actId) : '/'),
         ];
         if ($postId > 0) {
             // Per-post tag so two posts with concurrent comments don't

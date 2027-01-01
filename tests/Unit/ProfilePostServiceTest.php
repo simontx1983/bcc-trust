@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit;
 
+use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\ProfilePostRepository;
+use BCC\Trust\Core\Repositories\StokeRepository;
 use BCC\Trust\Core\Repositories\UserMiniRepository;
 use BCC\Trust\Core\Services\ProfilePostService;
 use BCC\Trust\Core\Services\UserViewService;
+use BCC\Trust\Core\Support\ProfilePostAccess;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -39,7 +42,7 @@ final class ProfilePostServiceTest extends TestCase
 
     private static function service(): ProfilePostService
     {
-        return new ProfilePostService(new ProfilePostRepository(), new PeepSoActivityWriter(), new UserMiniRepository(), new UserViewService());
+        return new ProfilePostService(new ProfilePostRepository(), new PeepSoActivityWriter(), new UserMiniRepository(), new UserViewService(), new CommentRepository(), new StokeRepository());
     }
 
     /** @return array<string, mixed> */
@@ -433,6 +436,75 @@ final class ProfilePostServiceTest extends TestCase
             self::readAs(self::WRITER)['permissions']['can_write']
         );
         self::assertSame('own_profile', self::readAs(self::OWNER)['permissions']['can_write']['reason_code']);
+    }
+
+    // ── what hangs on a post ────────────────────────────────────────────
+
+    public function testEachPostComesWithItsCountsInOneReadEach(): void
+    {
+        $a = \ProfilePostWorld::seed(self::WRITER, self::OWNER);
+        $b = \ProfilePostWorld::seed(self::OTHERS[0], self::OWNER);
+        \ProfilePostWorld::$commentCounts = [\ProfilePostWorld::$acts[$a]['act_external_id'] => 4];
+        \ProfilePostWorld::$stokes        = [$a => [self::READER, self::OWNER], $b => [self::OWNER]];
+
+        $items = array_column(self::readAs(self::READER)['items'], null, 'id');
+        $shown = static fn (int $id): array => array_intersect_key($items[$id], array_flip(['feed_id', 'comment_count', 'stoke_count', 'viewer_has_stoked']));
+        self::assertSame(['feed_id' => 'feed_' . $a, 'comment_count' => 4, 'stoke_count' => 2, 'viewer_has_stoked' => true], $shown($a));
+        self::assertSame(['feed_id' => 'feed_' . $b, 'comment_count' => 0, 'stoke_count' => 1, 'viewer_has_stoked' => false], $shown($b));
+        self::assertSame(
+            [['comments', [2, self::READER, self::OWNER]], ['stokes', 2], ['stoked', 2]],
+            \ProfilePostWorld::$counted,
+            'this reader\'s count, without whom the owner blocks'
+        );
+
+        \ProfilePostWorld::$counted = [];
+        \ProfilePostWorld::$posts   = [];
+        self::readAs(self::READER);
+        self::assertSame([], \ProfilePostWorld::$counted, 'an empty section counts nothing');
+    }
+
+    public function testEverybodyElsesPostCanBeReported(): void
+    {
+        $id = \ProfilePostWorld::seed(self::WRITER, self::OWNER);
+        $may = static fn (int $viewer): array => self::readAs($viewer)['items'][0]['permissions']['can_report'];
+
+        self::assertTrue($may(self::OWNER)['allowed']);
+        self::assertTrue($may(self::READER)['allowed']);
+        self::assertSame(['allowed' => false, 'unlock_hint' => null, 'reason_code' => 'own_post'], $may(self::WRITER));
+        self::assertTrue(self::readAs(self::WRITER, 10, 0, $id)['linked_post']['permissions']['can_stoke']['allowed']);
+    }
+
+    /** The button follows the rule of the comment route, for everyone on the page. */
+    public function testCanCommentSaysWhatTheCommentRouteWouldAnswer(): void
+    {
+        \ProfilePostWorld::seed(self::OTHERS[0], self::OWNER);
+        $worlds = [
+            'open'                  => static function (): void {},
+            'the owner takes none'  => static function (): void { \ProfilePostWorld::$ownerSetting[self::OWNER] = '40'; },
+            'switched off'          => static function (): void { \ProfilePostWorld::$options = []; },
+            'a block'               => static function (): void { \ProfilePostWorld::$blocks = [[self::OWNER, self::READER]]; },
+            'an unreadable setting' => static function (): void { \ProfilePostWorld::$fails = ['setting']; },
+            'a closed writer'       => static function (): void { $GLOBALS['__bcc_profile_access']['levels'][self::READER] = 40; },
+            'nobody may write more' => static function (): void {
+                for ($i = 0; $i < 3; $i++) {
+                    \ProfilePostWorld::seed(self::READER, self::OWNER);
+                }
+            },
+        ];
+        $seen = [];
+        foreach ($worlds as $name => $change) {
+            foreach ([self::READER, self::OWNER] as $viewer) {
+                $this->setUp();
+                \ProfilePostWorld::seed(self::OTHERS[0], self::OWNER);
+                $change();
+                $may      = self::readAs($viewer)['items'][0]['permissions']['can_comment'];
+                $expected = ProfilePostAccess::commentRefusal($viewer, self::OWNER);
+                self::assertSame([$expected === null, $expected], [$may['allowed'], $may['reason_code']], "{$name}, {$viewer}");
+                self::assertSame($expected === null, $may['unlock_hint'] === null, "{$name}, {$viewer}: a no comes with its sentence");
+                $seen[$expected ?? 'allowed'] = true;
+            }
+        }
+        self::assertCount(4, $seen, 'yes, closed, off and unreadable all came up');
     }
 
     public function testAFailedReadIsNotAnEmptySection(): void

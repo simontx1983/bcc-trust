@@ -40,6 +40,7 @@ use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\GroupInteractionGate;
 use BCC\Trust\Core\Support\PageClaimVisibility;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\ProfilePostAccess;
 use BCC\Trust\Core\Support\WatchPostVisibility;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
@@ -237,8 +238,35 @@ final class CommentService
         return is_array($thread) ? null : (int) $meta->author_id;
     }
 
+    /** Is this a kind of post that has a comment thread? A feed item, or a post on a profile. */
+    private static function takesComments(object $post): bool
+    {
+        return FeedItemGate::isFeedModule($post->act_module_id ?? null) || ProfilePostAccess::isProfilePost($post);
+    }
+
     /**
-     * {@see openThread()} without the reader's blocks.
+     * A post on somebody's profile is for whoever sees it there
+     * ({@see ProfilePostAccess::maySee()}). Null for a viewer who does, and
+     * for every other post.
+     *
+     * @return array{error: string, message: string}|null
+     */
+    private static function profilePostWithheld(object $post, int $viewerId): ?array
+    {
+        if (!ProfilePostAccess::isProfilePost($post)) {
+            return null;
+        }
+
+        return match (ProfilePostAccess::maySee($viewerId, $post)) {
+            true  => null,
+            false => ['error' => 'bcc_not_found', 'message' => 'Post not found.'],
+            null  => self::THREAD_UNAVAILABLE,
+        };
+    }
+
+    /**
+     * {@see openThread()} without the reader's blocks. ⚠ Under a post on a
+     * profile the blocks count here too: they decide who sees the post.
      *
      * @return object|array{error: string, message: string}
      * @phpstan-return ActivityRow|array{error: string, message: string}
@@ -250,7 +278,7 @@ final class CommentService
         // every feed and its permalink; its thread is too. Same answer as an
         // unknown id, for every viewer, before any membership check.
         if ($parent === null
-            || !FeedItemGate::isFeedModule($parent->act_module_id ?? null)
+            || !self::takesComments($parent)
             // A COMMENT act id passes the module check: PeepSo stores the
             // same act_module_id on a comment as on a status post. Without
             // this, a comment could be used as a comment PARENT.
@@ -276,6 +304,10 @@ final class CommentService
             // from the feeds and its permalink, so its thread too.
             || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $viewerId) !== []) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        $withheld = self::profilePostWithheld($parent, $viewerId);
+        if ($withheld !== null) {
+            return $withheld;
         }
         $parentPostId = (int) $parent->act_external_id;
 
@@ -304,6 +336,7 @@ final class CommentService
      * blocked either way answers as an unknown post, and under any other post
      * the comments of blocked members are left out, for everyone but a site
      * admin. A reply to a comment that is left out stays, at the top level.
+     * On somebody's profile, the owner's blocks count for every reader.
      *
      * @return array{
      *   ok: true,
@@ -330,6 +363,7 @@ final class CommentService
         }
         $parentPostId   = (int) $parent->act_external_id;
         $hideBlockedFor = GroupInteractionGate::hideBlockedFor($viewerId);
+        $profileOwnerId = ProfilePostAccess::profileOwnerOf($parent);
 
         [$cursorKey, $cursorActId] = self::decodeCursor($cursor ?? '', $sort);
 
@@ -340,7 +374,8 @@ final class CommentService
                 $cursorKey,
                 $cursorActId,
                 $limit,
-                $hideBlockedFor
+                $hideBlockedFor,
+                $profileOwnerId
             );
         } catch (RepositoryReadFailure) {
             // Never an empty thread: that looks entirely normal.
@@ -403,8 +438,9 @@ final class CommentService
             : $this->stokeRepo->viewerStokedActIds($viewerId, $commentActIds);
 
         // The "Mark helpful" pair, one grouped read for the page. An empty map
-        // = the read failed: the rows go without it, never with "0".
-        $helpfulMap = $commentActIds === []
+        // = the read failed: the rows go without it, never with "0". A comment
+        // on a profile takes no such mark.
+        $helpfulMap = $commentActIds === [] || $profileOwnerId > 0
             ? []
             : (\BCC\Trust\Core\Plugin::instance()->helpfulMarkRepository()->statesByActIds($commentActIds, $viewerId) ?? []);
 
@@ -428,7 +464,7 @@ final class CommentService
         // drill control past the visual-indent cap.
         $replyCountMap = $commentActIds === []
             ? []
-            : $this->commentRepo->replyCountsByParentActIds($parentPostId, $commentActIds, $hideBlockedFor);
+            : $this->commentRepo->replyCountsByParentActIds($parentPostId, $commentActIds, $hideBlockedFor, $profileOwnerId);
 
         // The texts with their mentions (§3.3.12), one lookup for the page.
         $textMap = [];
@@ -437,7 +473,7 @@ final class CommentService
         }
         $textMap = $textMap === [] ? [] : $this->mentionOverlay->forTexts($textMap);
 
-        $deletesAny = self::isSiteAdmin($viewerId);
+        $deletesAny = self::isSiteAdmin($viewerId) || ($viewerId > 0 && $viewerId === $profileOwnerId);
 
         $items   = [];
         $lastRow = null;
@@ -542,7 +578,7 @@ final class CommentService
         // every feed and its permalink; its thread is too. Same answer as an
         // unknown id, for every viewer, before any membership check.
         if ($parent === null
-            || !FeedItemGate::isFeedModule($parent->act_module_id ?? null)
+            || !self::takesComments($parent)
             // A COMMENT act id passes the module check: PeepSo stores the
             // same act_module_id on a comment as on a status post. Without
             // this, a comment could be used as a comment PARENT.
@@ -564,6 +600,11 @@ final class CommentService
             || ProfileAccess::suspendedAuthorsHiddenFrom([(int) ($parent->act_user_id ?? 0)], $authorId) !== []) {
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
+        $withheld = self::profilePostWithheld($parent, $authorId);
+        if ($withheld !== null) {
+            return $withheld;
+        }
+        $profileOwnerId = ProfilePostAccess::profileOwnerOf($parent);
         $parentPostId   = (int) $parent->act_external_id;
         // PeepSo stores act_module_id as SMALLINT. PeepSo's
         // get_activity_data($post_id, $module_id) looks up the parent
@@ -589,6 +630,15 @@ final class CommentService
             return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
         }
         $unreadable = $blocked === null;
+
+        // On somebody's profile: the site-wide switch, and whether its owner
+        // takes what others write.
+        if ($profileOwnerId > 0) {
+            $reason = ProfilePostAccess::commentRefusal($authorId, $profileOwnerId);
+            if ($reason !== null) {
+                return ProfilePostService::refusal($reason, $authorId, $profileOwnerId);
+            }
+        }
 
         // F-274: PeepSo's PERMANENT refusals, answered as what they are and
         // BEFORE the burst seatbelt below, so retrying a "no" never spends a
@@ -645,7 +695,7 @@ final class CommentService
                 return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
             }
             $hidden  = self::hiddenByModeration($parentActId);
-            $blocked = GroupInteractionGate::blockedFrom($authorId, 0, (int) $parentMeta->author_id);
+            $blocked = GroupInteractionGate::blockedFrom($authorId, 0, (int) $parentMeta->author_id, $profileOwnerId);
             if ($hidden === true || $blocked === true) {
                 return ['error' => 'bcc_invalid_request', 'message' => 'The comment you are replying to no longer exists.'];
             }
@@ -737,13 +787,20 @@ final class CommentService
             $media,
             $handleMap[$authorId] ?? null,
             0,
-            helpful: ['helpful_count' => 0, 'viewer_has_marked' => false]
+            helpful: $profileOwnerId > 0 ? null : ['helpful_count' => 0, 'viewer_has_marked' => false]
         );
 
         // §A3 event — single emission per state change. Subscribers
         // (NotificationDispatcher, future analytics) attach independently.
+        // ⚠ A comment on somebody's profile has an event of its own: it rings
+        // the same bells, and it earns nothing, which whatever listens to
+        // bcc_comment_created may assume.
         $newActId = (int) $newRow->act_id;
-        do_action('bcc_comment_created', $authorId, $actId, $newActId, $newCommentPostId);
+        if ($profileOwnerId > 0) {
+            do_action('bcc_profile_post_comment_created', $authorId, $actId, $newActId, $newCommentPostId, $profileOwnerId);
+        } else {
+            do_action('bcc_comment_created', $authorId, $actId, $newActId, $newCommentPostId);
+        }
 
         return [
             'ok'      => true,
@@ -753,10 +810,11 @@ final class CommentService
 
     /**
      * Delete a comment: the viewer's own, or, for a site administrator, any
-     * comment in a thread they can read themselves ({@see openThread()}).
+     * comment in a thread they can read themselves ({@see openThread()}), or,
+     * for the owner of a profile, any comment under a post on it.
      *
      * Nobody else: not the post's author and not a community's owner. A
-     * comment outside the administrator's reach answers as a missing one.
+     * comment outside their reach answers as a missing one.
      *
      * Removing somebody else's comment leaves an audit row, without the text.
      *
@@ -782,7 +840,9 @@ final class CommentService
         }
 
         $isAuthor = (int) $meta->author_id === $viewerId;
-        if (!$isAuthor && self::isSiteAdmin($viewerId)) {
+        $isAdmin  = !$isAuthor && self::isSiteAdmin($viewerId);
+        $parent   = $isAuthor || $isAdmin ? null : PeepSoActivityRepository::getById($parentActId);
+        if ($isAdmin || ProfilePostAccess::profileOwnerOf($parent) === $viewerId) {
             $thread = $this->openThread($parentActId, $viewerId);
             if (is_array($thread) && $thread['error'] === 'bcc_unavailable') {
                 return $thread;
@@ -796,11 +856,10 @@ final class CommentService
             // NOT FOUND, so comment ids cannot be probed for existence. So
             // does one the thread leaves out for this viewer (hidden by
             // moderation, or a block).
-            $parent = PeepSoActivityRepository::getById($parentActId);
             if ($parent === null
                 || (int) $parent->act_external_id !== (int) $meta->parent_post_id
                 || !$this->visibility()->canSee($viewerId, $parent)
-                || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0), (int) $meta->author_id) === true
+                || GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0), (int) $meta->author_id, ProfilePostAccess::profileOwnerOf($parent)) === true
                 || self::hiddenByModeration($commentActId) !== false
             ) {
                 return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
@@ -814,7 +873,7 @@ final class CommentService
         }
 
         if (!$isAuthor) {
-            AuditLogger::log('admin_delete_comment', $commentActId, [
+            AuditLogger::log($isAdmin ? 'admin_delete_comment' : 'profile_owner_delete_comment', $commentActId, [
                 'comment_post_id' => (int) $meta->comment_post_id,
                 'parent_act_id'   => $parentActId,
                 'author_id'       => (int) $meta->author_id,
@@ -827,8 +886,13 @@ final class CommentService
         // (the bcc_comment_created ingest subscriber in Plugin.php
         // ingests $newCommentPostId) — the evidence-reversal subscriber
         // needs the same id to reverse it. The 5th says who deleted it, as
-        // bcc_post_deleted's $mode does: the author ('owner') or an 'admin'.
-        do_action('bcc_comment_deleted', $viewerId, $parentActId, $commentActId, (int) $meta->comment_post_id, $isAuthor ? 'owner' : 'admin');
+        // bcc_post_deleted's $mode does: the author ('owner'), an 'admin', or
+        // the 'profile_owner'.
+        do_action('bcc_comment_deleted', $viewerId, $parentActId, $commentActId, (int) $meta->comment_post_id, match (true) {
+            $isAuthor => 'owner',
+            $isAdmin  => 'admin',
+            default   => 'profile_owner',
+        });
 
         return ['ok' => true, 'comment_id' => $commentId];
     }
@@ -991,8 +1055,9 @@ final class CommentService
      *               The text with its mentions, batched by the list
      *               ({@see MentionOverlayService::forTexts()}). Null → looked
      *               up here, for the one comment of the echo.
-     * @param bool $deletesAny  The viewer is a site administrator, who may
-     *               delete every comment in a thread they can read.
+     * @param bool $deletesAny  The viewer may delete every comment in this
+     *               thread: a site administrator, or the owner of the profile
+     *               it is on.
      * @param array{helpful_count: int, viewer_has_marked: bool}|null $helpful
      *               The "Mark helpful" pair, batched by the list. Null → not
      *               known (the read failed): both fields are left out.
@@ -1049,7 +1114,7 @@ final class CommentService
             'mentions'    => $shown['mentions'],
             'posted_at'   => self::toIso8601((string) $row->posted_at),
             'permissions' => [
-                // The rule of deleteComment(): the author, or a site administrator.
+                // The rule of deleteComment().
                 'can_delete' => [
                     'allowed'     => $viewerId > 0 && ($deletesAny || $viewerId === $authorId),
                     'unlock_hint' => null,

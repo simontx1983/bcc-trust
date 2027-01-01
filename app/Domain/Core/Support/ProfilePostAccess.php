@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Support;
 
+use BCC\Core\Feed\FeedItemNormalizer;
 use BCC\Core\Permissions\Permissions;
 use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\UserMetaRepository;
@@ -21,8 +22,11 @@ if (!defined('ABSPATH')) {
  * owner. The author's level alone, which every other post is judged by, is
  * not enough.
  *
- * ⚠ CURRENT VIEWER ONLY. PeepSo answers for the signed-in member, so a
- * $viewerId that isn't the request's user gets "no".
+ * What hangs on such a post follows the post: its comments, stokes and
+ * reports ask {@see maySee()}, a bell asks {@see wouldShowTo()}.
+ *
+ * ⚠ CURRENT VIEWER ONLY, except wouldShowTo(). PeepSo answers for the
+ * signed-in member, so a $viewerId that isn't the request's user gets "no".
  *
  * ⚠ A read that can't answer never opens anything.
  */
@@ -42,6 +46,21 @@ final class ProfilePostAccess
     public const REFUSED_OWNER_CLOSED   = 'owner_closed';
     public const REFUSED_WRITER_PRIVATE = 'writer_private';
     public const REFUSED_UNKNOWN        = 'unavailable';
+
+    /**
+     * Is this activity a post on somebody's profile? Ask it about the POST's
+     * row: a comment has a kind of its own.
+     */
+    public static function isProfilePost(?object $activity): bool
+    {
+        return (int) ($activity->act_module_id ?? 0) === FeedItemNormalizer::PROFILE_POST_MODULE_ID;
+    }
+
+    /** The member whose profile this post is on; 0 for any other kind of post. */
+    public static function profileOwnerOf(?object $activity): int
+    {
+        return self::isProfilePost($activity) ? (int) ($activity->act_owner_id ?? 0) : 0;
+    }
 
     /** May this viewer open the section on this member's profile at all? */
     public static function mayOpen(int $viewerId, int $ownerId): bool
@@ -83,6 +102,73 @@ final class ProfilePostAccess
     }
 
     /**
+     * Does this viewer see this one post, and so its comments? Whether it is
+     * still there (published, not hidden) is the caller's question.
+     *
+     * @param object $post the post's activity row
+     * @return bool|null null = can't tell
+     */
+    public static function maySee(int $viewerId, object $post): ?bool
+    {
+        $ownerId  = self::profileOwnerOf($post);
+        $authorId = (int) ($post->act_user_id ?? 0);
+        if ($authorId <= 0 || !self::mayOpen($viewerId, $ownerId)) {
+            return false;
+        }
+        $authors = self::visibleAuthors($viewerId, $ownerId, [$authorId]);
+
+        return $authors === null ? null : isset($authors[$authorId]);
+    }
+
+    /**
+     * maySee() for somebody who isn't the request's user: whoever a bell
+     * about this post would go to. Stricter where PeepSo can't be asked
+     * about somebody else (the level "friends", a site administrator's
+     * exception), and a check that can't be read is a no: a missing bell is
+     * the cheap mistake.
+     */
+    public static function wouldShowTo(int $memberId, object $post): bool
+    {
+        $ownerId  = self::profileOwnerOf($post);
+        $authorId = (int) ($post->act_user_id ?? 0);
+        if ($memberId <= 0 || $ownerId <= 0 || $authorId <= 0) {
+            return false;
+        }
+
+        $others = array_diff([$ownerId, $authorId], [$memberId]);
+        foreach ($others as $otherId) {
+            $level = ProfileAccess::canonicalProfileLevelFor($otherId);
+            if ($level === null || $level > self::LEVEL_MEMBERS) {
+                return false;
+            }
+        }
+
+        return PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($authorId, [$ownerId, $memberId]) === []
+            && PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($ownerId, [$memberId]) === []
+            && ProfileAccess::suspendedAuthorsHiddenFrom(array_values($others), $memberId) === [];
+    }
+
+    /**
+     * Why this member may NOT comment under a post on this profile, or null
+     * when they may. The caller has checked that they see the post.
+     *
+     * The owner can always answer on their own profile, also when it takes no
+     * posts. Everybody else follows the owner's choice, the post's author
+     * included.
+     */
+    public static function commentRefusal(int $writerId, int $ownerId): ?string
+    {
+        if (!ProfilePostSettings::isOn()) {
+            return self::REFUSED_OFF;
+        }
+        if (self::isRestricted($writerId)) {
+            return self::REFUSED_RESTRICTED;
+        }
+
+        return $writerId === $ownerId ? null : self::ownerRefusal($writerId, $ownerId, true);
+    }
+
+    /**
      * Why this member may NOT write on this profile, or null when they may.
      * The daily limits are ProfilePostService's.
      *
@@ -94,24 +180,19 @@ final class ProfilePostAccess
         if (!ProfilePostSettings::isOn()) {
             return self::REFUSED_OFF;
         }
+        if (self::isRestricted($writerId)) {
+            return self::REFUSED_RESTRICTED;
+        }
         if ($writerId === $ownerId) {
             return self::REFUSED_OWN_PROFILE;
         }
         if (!self::mayOpen($writerId, $ownerId)) {
             return self::REFUSED_PROFILE_CLOSED;
         }
-        if (self::isRestricted($writerId)) {
-            return self::REFUSED_RESTRICTED;
-        }
 
-        // The owner's own choice, then a block in either direction.
-        $takesPosts = self::ownerTakesPosts($ownerId, $fresh);
-        $blocked    = PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($ownerId, [$writerId]);
-        if ($takesPosts === null || $blocked === null) {
-            return self::REFUSED_UNKNOWN;
-        }
-        if (!$takesPosts || isset($blocked[$writerId])) {
-            return self::REFUSED_OWNER_CLOSED;
+        $refused = self::ownerRefusal($writerId, $ownerId, $fresh);
+        if ($refused !== null) {
+            return $refused;
         }
 
         // A writer whose own profile is closed would write without a name
@@ -122,6 +203,18 @@ final class ProfilePostAccess
         }
 
         return $level > self::LEVEL_MEMBERS ? self::REFUSED_WRITER_PRIVATE : null;
+    }
+
+    /** The owner's own choice, and a block in either direction. */
+    private static function ownerRefusal(int $writerId, int $ownerId, bool $fresh): ?string
+    {
+        $takesPosts = self::ownerTakesPosts($ownerId, $fresh);
+        $blocked    = PeepSoBlockRepository::getMutuallyBlockedSetOrUnknown($ownerId, [$writerId]);
+        if ($takesPosts === null || $blocked === null) {
+            return self::REFUSED_UNKNOWN;
+        }
+
+        return !$takesPosts || isset($blocked[$writerId]) ? self::REFUSED_OWNER_CLOSED : null;
     }
 
     /**

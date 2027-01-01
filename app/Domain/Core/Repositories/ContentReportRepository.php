@@ -215,7 +215,7 @@ final class ContentReportRepository
      *
      * @var list<string>
      */
-    private const ALLOWED_POST_KINDS = ['status', 'blog', 'review', 'photo', 'gif', 'announcement', 'review_reply', 'comment'];
+    private const ALLOWED_POST_KINDS = ['status', 'blog', 'review', 'photo', 'gif', 'announcement', 'review_reply', 'comment', 'profile_post'];
 
     /**
      * Queue kind → numeric `peepso_activities.act_module_id`.
@@ -245,6 +245,8 @@ final class ContentReportRepository
         'announcement' => 205,
         // F-345 — review replies (PeepSoActivityWriter 'review_reply').
         'review_reply' => 206,
+        // A post on another member's profile (PeepSoActivityWriter 'profile_post').
+        'profile_post' => 209,
     ];
 
     /**

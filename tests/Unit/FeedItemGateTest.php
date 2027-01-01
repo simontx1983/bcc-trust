@@ -250,7 +250,7 @@ final class FeedItemGateTest extends TestCase
     {
         $expected = [
             // file => number of FeedItemGate::isFeedModule( call sites
-            'CommentService.php'           => 2, // list + create
+            'CommentService.php'           => 1, // takesComments(), for list + create
             'PostsService.php'             => 1, // DELETE /feed/{feed_id}
             'PostViewRecorder.php'         => 1, // postSeenBy(), for record + recordProfileVisit
             'PostAnalyticsService.php'     => 1, // GET /me/posts/{id}/analytics

@@ -83,6 +83,41 @@ final class ProfilePostRepository
     }
 
     /**
+     * Of these activities, the ones that are a post on somebody's profile,
+     * each with that member. For links: says nothing about who may see them,
+     * nor whether they are still there.
+     *
+     * @param list<int> $actIds
+     * @return array<int, int> act id => the profile's owner
+     * @throws RepositoryReadFailure
+     */
+    public function ownersOf(array $actIds): array
+    {
+        $ids = array_values(array_unique(array_filter($actIds, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+
+        global $wpdb;
+        /** @var list<object{act_id: numeric-string, act_owner_id: numeric-string}> $rows */
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT act_id, act_owner_id
+               FROM {$wpdb->prefix}peepso_activities
+              WHERE act_id IN (" . implode(',', array_fill(0, count($ids), '%d')) . ')
+                AND act_module_id = %d
+                AND act_comment_object_id = 0',
+            ...[...$ids, FeedItemNormalizer::PROFILE_POST_MODULE_ID]
+        ), __FUNCTION__, true);
+
+        $owners = [];
+        foreach ($rows as $row) {
+            $owners[(int) $row->act_id] = (int) $row->act_owner_id;
+        }
+
+        return $owners;
+    }
+
+    /**
      * How many of these posts a member has written since $sinceGmt: on one
      * profile, and on all of them. Deleted ones count, or deleting would
      * give a new one.
