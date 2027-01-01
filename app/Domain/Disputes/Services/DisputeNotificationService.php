@@ -47,12 +47,11 @@ class DisputeNotificationService
             }
         }, 10, 2);
 
-        add_action('bcc_disputes_email_admin_report', function (int $report_id, int $reporter_id, int $reported_user_id, string $reason_key, string $reason_detail) {
-            $reported_user = get_userdata($reported_user_id);
-            if ($reported_user) {
-                self::emailAdminReport($report_id, $reporter_id, $reported_user, $reason_key, $reason_detail);
-            }
-        }, 10, 5);
+        // A job queued by an older version carries four more values; only the
+        // report's number is read.
+        add_action('bcc_disputes_email_admin_report', function (int $report_id) {
+            self::emailAdminReport($report_id);
+        }, 10, 1);
 
         add_action('bcc_disputes_email_reporter_result', function (int $dispute_id, int $reporter_id, string $outcome) {
             self::emailReporterResult($dispute_id, $reporter_id, $outcome);
@@ -352,8 +351,19 @@ class DisputeNotificationService
         }
     }
 
-    public static function emailAdminReport(int $report_id, int $reporter_id, WP_User $reported_user, string $reason_key, string $reason_detail): void
+    /**
+     * Number, reason and link only, as in the mail about a dispute: who is
+     * reported, by whom and what they wrote stays in the staff list. Not sent
+     * when the report is gone.
+     */
+    public static function emailAdminReport(int $report_id): void
     {
+        $report = UserReportRepository::getReportById($report_id);
+        if ($report === null) {
+            \BCC\Core\Log\Logger::warning('[bcc-disputes] admin_report_mail_without_report', ['report_id' => $report_id]);
+            return;
+        }
+
         // Claim-before-send (see emailReporterResult). Duplicate
         // admin emails previously leaked via the check-then-mark TOCTOU and
         // looked like a spam attack to moderators.
@@ -361,11 +371,6 @@ class DisputeNotificationService
         if (!UserReportRepository::markAdminReportNotified($report_id, $ts)) {
             return;
         }
-
-        $admin_email   = get_option('admin_email');
-        $site_name     = get_bloginfo('name');
-        $reporter      = get_userdata($reporter_id);
-        $admin_url     = admin_url('admin.php?page=bcc-reports');
 
         $reason_labels = [
             'spam'            => 'Spam or unsolicited content',
@@ -377,47 +382,20 @@ class DisputeNotificationService
             'other'           => 'Other',
         ];
 
-        $subject = sprintf('[%s Admin] User Report #%d — %s', $site_name, $report_id, $reason_labels[$reason_key] ?? $reason_key);
+        $subject = sprintf('[BCC] Report #%d about a member', $report_id);
         $body    = sprintf(
-            "A new user report has been submitted on %s.\n\n" .
-            "REPORT DETAILS\n" .
-            "--------------\n" .
-            "Report ID:       #%d\n" .
-            "Date/Time:       %s\n\n" .
-            "REPORTED USER\n" .
-            "-------------\n" .
-            "User ID:         %d\n" .
-            "Display Name:    %s\n" .
-            "Email:           %s\n" .
-            "Profile URL:     %s\n\n" .
-            "REPORTER\n" .
-            "--------\n" .
-            "User ID:         %d\n" .
-            "Display Name:    %s\n" .
-            "Email:           %s\n\n" .
-            "REASON\n" .
-            "------\n" .
-            "Category:        %s\n" .
-            "Details:         %s\n\n" .
-            "Review this report in the admin dashboard:\n%s\n",
-            $site_name,
-            $report_id,
-            gmdate('Y-m-d H:i:s'),
-            $reported_user->ID,
-            PlainTextFields::forMail($reported_user->display_name),
-            $reported_user->user_email,
-            get_author_posts_url($reported_user->ID),
-            $reporter_id,
-            $reporter ? PlainTextFields::forMail($reporter->display_name) : 'Unknown',
-            $reporter ? $reporter->user_email   : 'Unknown',
-            $reason_labels[$reason_key] ?? $reason_key,
-            $reason_detail ?: '(none provided)',
-            $admin_url
+            "A member has reported another member.\n\n" .
+            "Reason: %s\n" .
+            "Reported from: %s\n\n" .
+            "Read the report and decide:\n%s\n",
+            $reason_labels[$report->reason_key] ?? $report->reason_key,
+            $report->page_id > 0 ? 'a validator page' : 'a profile',
+            admin_url('admin.php?page=bcc-reports&report_status=open')
         );
 
         $sent = false;
         try {
-            $sent = (bool) wp_mail($admin_email, $subject, $body);
+            $sent = (bool) wp_mail((string) get_option('admin_email'), $subject, $body);
         } finally {
             if (!$sent) {
                 UserReportRepository::clearAdminReportNotified($report_id, $ts);

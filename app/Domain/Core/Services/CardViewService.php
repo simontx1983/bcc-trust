@@ -2425,7 +2425,7 @@ final class CardViewService
      * belongs to somebody else the card shows neither. Who gets its messages
      * is decided apart from this.
      */
-    private static function claimantMaySpeakForPage(int $authorId, ?int $claimantId): bool
+    public static function claimantMaySpeakForPage(int $authorId, ?int $claimantId): bool
     {
         return $authorId === 0 || $authorId === $claimantId;
     }

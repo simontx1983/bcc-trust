@@ -27,11 +27,14 @@ final class UserReportDTO
         public readonly string  $status,
         public readonly string  $created_at,
         public readonly ?string $reviewed_at,
+        /** The validator page it was sent from; 0 = the member's profile. */
+        public readonly int     $page_id = 0,
     ) {
         $dto = 'UserReportDTO';
         DTOAssert::positiveInt($id,          $dto, 'id');
         DTOAssert::positiveInt($reported_id, $dto, 'reported_id');
         DTOAssert::positiveInt($reporter_id, $dto, 'reporter_id');
+        DTOAssert::nonNegativeInt($page_id,  $dto, 'page_id');
         // reason_key is a strict logic field (per class doc) — enforce non-empty.
         // reason_detail is NOT checked: the schema allows empty strings and the
         // class doc marks it as display-tolerant.

@@ -2632,6 +2632,7 @@ class DisputeRepository
             id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             reported_id       BIGINT UNSIGNED NOT NULL,
             reporter_id       BIGINT UNSIGNED NOT NULL,
+            page_id           BIGINT UNSIGNED NOT NULL DEFAULT 0,
             reason_key        VARCHAR(100)    NOT NULL DEFAULT '',
             reason_detail     VARCHAR(1000)   NOT NULL DEFAULT '',
             status            VARCHAR(20)     NOT NULL DEFAULT 'open',
