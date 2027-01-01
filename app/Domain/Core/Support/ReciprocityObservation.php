@@ -45,8 +45,8 @@ final class ReciprocityObservation
      *
      * Not included, because they are not reciprocity signals and still
      * score exactly as before: `uniform_voting`, `multi_account`,
-     * `shared_device_*`, and every behavioural, device, trust-rank and
-     * account-age trigger.
+     * `shared_device_*`, and every device and account-age trigger. The
+     * lists below name the other observations.
      *
      * @var list<string>
      */
@@ -80,6 +80,23 @@ final class ReciprocityObservation
     ];
 
     /**
+     * Signs that honest, loyal members show too: a low place in the trust
+     * ranking, only positive reviews, reviewing each other, a steady weekly
+     * rhythm. Each names the config constant with its points, and is an
+     * observation while that is 0. Every other `behavior_*` trigger is not.
+     *
+     * @var array<string, string>
+     */
+    public const POINTS_IN_CONFIG = [
+        'very_low_trust'                      => 'BCC_TRUST_FRAUD_POINTS_VERY_LOW_RANK',
+        'low_trust'                           => 'BCC_TRUST_FRAUD_POINTS_LOW_RANK',
+        'behavior_extreme_upvoting'           => 'BCC_TRUST_BEHAVIOR_POINTS_ONLY_POSITIVE',
+        'behavior_reciprocal_voting'          => 'BCC_TRUST_BEHAVIOR_POINTS_MUTUAL_REVIEWS',
+        'behavior_perfect_weekly_consistency' => 'BCC_TRUST_BEHAVIOR_POINTS_STEADY_WEEKS',
+        'behavior_minimal_weekly_variance'    => 'BCC_TRUST_BEHAVIOR_POINTS_EQUAL_WEEKS',
+    ];
+
+    /**
      * Short operator-facing qualifier. Rendering is the template's job;
      * this is the wording, held in one place so two surfaces cannot
      * describe the same trigger differently.
@@ -88,8 +105,25 @@ final class ReciprocityObservation
 
     public static function isNonPunitive(string $trigger): bool
     {
-        return in_array($trigger, self::TRIGGERS, true)
-            || in_array($trigger, self::CONSISTENCY_TRIGGERS, true);
+        return in_array($trigger, self::all(), true);
+    }
+
+    /**
+     * The same question about an entry of the analysis history. The points in
+     * the config can change, so the entry's own record decides about those
+     * signs, and an entry without one is shown without the qualifier.
+     *
+     * @param mixed $details the entry's stored details, decoded
+     */
+    public static function wasNonPunitive(string $trigger, mixed $details): bool
+    {
+        if (!isset(self::POINTS_IN_CONFIG[$trigger])) {
+            return self::isNonPunitive($trigger);
+        }
+
+        $recorded = is_array($details) ? ($details['observations'] ?? null) : null;
+
+        return is_array($recorded) && in_array($trigger, $recorded, true);
     }
 
     /**
@@ -99,7 +133,14 @@ final class ReciprocityObservation
      */
     public static function all(): array
     {
-        return array_merge(self::TRIGGERS, self::CONSISTENCY_TRIGGERS);
+        return array_merge(
+            self::TRIGGERS,
+            self::CONSISTENCY_TRIGGERS,
+            array_keys(array_filter(
+                self::POINTS_IN_CONFIG,
+                static fn (string $points): bool => constant($points) === 0
+            ))
+        );
     }
 
     /**

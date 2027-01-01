@@ -476,6 +476,7 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Services\\FlagService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/FlagService.php',
         'BCC\\Trust\\Core\\Services\\FloorLedgerService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/FloorLedgerService.php',
         'BCC\\Trust\\Core\\Services\\FraudDiscountCalculator' => __DIR__ . '/../..' . '/app/Domain/Core/Services/FraudDiscountCalculator.php',
+        'BCC\\Trust\\Core\\Services\\FraudScoreDecay' => __DIR__ . '/../..' . '/app/Domain/Core/Services/FraudScoreDecay.php',
         'BCC\\Trust\\Core\\Services\\GoneHandles' => __DIR__ . '/../..' . '/app/Domain/Core/Services/GoneHandles.php',
         'BCC\\Trust\\Core\\Services\\GroupActivityHeatService' => __DIR__ . '/../..' . '/app/Domain/Core/Services/GroupActivityHeatService.php',
         'BCC\\Trust\\Core\\Services\\GroupContextResolver' => __DIR__ . '/../..' . '/app/Domain/Core/Services/GroupContextResolver.php',
