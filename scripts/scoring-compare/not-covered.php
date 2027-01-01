@@ -31,6 +31,8 @@ return [
     'BCC_TRUST_RATE_*_POST_DELETE'     => 'the same',
     'BCC_TRUST_RATE_*_BLOG_*'          => 'the same',
     'BCC_TRUST_RATE_*_PROFILE_IMAGE_*' => 'the same',
+    'BCC_TRUST_RATE_*_PROFILE_POST'    => 'the same',
+    'BCC_TRUST_PROFILE_POST*'          => 'how many posts on other profiles, and how long: no score',
 
     // About a score, but only the database or a nightly job reads them.
     'BCC_ATTEST_GIVER_JOB_MAX_TARGETS'          => 'how many targets one run of the job takes',

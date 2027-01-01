@@ -73,6 +73,7 @@ use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PageTypeMap;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\ValueObjects\GroupType;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;

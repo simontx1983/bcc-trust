@@ -468,6 +468,21 @@ final class ProfilePostThreadIntegrationTest extends TestCase
         self::assertSame([], $links->invoke($view, $rows), 'the list still answers');
     }
 
+    public function testTheBellAboutANewPostOpensTheReadersOwnProfile(): void
+    {
+        $row = (object) [
+            'not_id'           => '1',
+            'not_type'         => NotificationType::PROFILE_POST,
+            'not_user_id'      => (string) self::OWNER,
+            'not_from_user_id' => (string) self::WRITER,
+            'not_act_id'       => (string) self::POST,
+            'not_message'      => 'posted on your profile',
+        ];
+        $shape = (new \ReflectionMethod(NotificationViewService::class, 'shapeRow'))->invoke(null, $row);
+
+        self::assertSame('/u/m979701?tab=activity&profile_post=979800', $shape['link'] ?? null);
+    }
+
     public function testABellGoesOnlyToWhoWouldSeeThePost(): void
     {
         $post  = \BCC\Core\Repositories\PeepSoActivityRepository::getById(self::POST);

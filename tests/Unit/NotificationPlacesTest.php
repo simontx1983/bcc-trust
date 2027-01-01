@@ -39,6 +39,7 @@ final class NotificationPlacesTest extends TestCase
         NotificationType::MENTION,
         NotificationType::COMMENT_RECEIVED,
         NotificationType::CARD_WATCHED,
+        NotificationType::PROFILE_POST,
         NotificationType::RANK_UP,
         NotificationType::RANK_DEMOTED,
         NotificationType::RANK_RECOVERY_STARTED,
