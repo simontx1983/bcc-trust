@@ -56,10 +56,12 @@ class XController {
             ],
         ]);
 
+        // Open while suspended: the member's own connection, read only.
+        // `/x/auth` is a GET too, but it starts a connection.
         register_rest_route('bcc-trust/v1', '/x/status', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'getStatus'],
-            'permission_callback' => [self::class, 'permission_check'],
+            'permission_callback' => 'is_user_logged_in',
         ]);
 
         register_rest_route('bcc-trust/v1', '/x/disconnect', [

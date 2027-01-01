@@ -360,7 +360,8 @@ final class Plugin
             $this->attestationRepository(),
             $this->reputationRepository(),
             $this->scoreRepository(),
-            $this->memberSelfPageService()
+            $this->memberSelfPageService(),
+            new Services\Vote\VoteWeightCalculator($this->rankScoringConfig())
         );
     }
 
@@ -2103,18 +2104,24 @@ final class Plugin
 
         // ── Suspension fanout ──────────────────────────────────────────
         //
-        // Suspending/unsuspending a user changes their votes' and endorsements'
-        // effective weight (suspended weight → 0). Scheduled async from
-        // UserInfoRepository::suspendUser / unsuspendUser so admin actions
-        // don't block on potentially large fan-outs for high-volume voters.
-        add_action('bcc_trust_async_suspension_fanout', function (int $userId): void {
+        // A suspension or a PeepSo ban, its end included. The member's vouches
+        // and backs stop counting, or count again; their reviews count as
+        // before and are only marked. As a job, so staff don't wait for it.
+        add_action('bcc_user_suspension_changed', static function ($userId): void {
+            Services\SuspendedGiverRecalculation::schedule(is_numeric($userId) ? (int) $userId : 0);
+        });
+        add_action(Services\SuspendedGiverRecalculation::JOB, function (int $userId): void {
             try {
-                $repo = $this->userInfoRepository();
-                $repo->markVotedPagesForRecalculation($userId);
-                $repo->markEndorsedPagesForRecalculation($userId);
+                $this->userInfoRepository()->markVotedPagesForRecalculation($userId);
+                $targets = (new Services\SuspendedGiverRecalculation(
+                    $this->attestationRepository(),
+                    $this->attestationScoreSynthesis(),
+                    $this->eliteEligibilityService(),
+                    $this->memberSelfPageService()
+                ))->run($userId);
                 \BCC\Core\Log\Logger::info('[bcc-trust] suspension_fanout complete', [
                     'user_id' => $userId,
-                ]);
+                ] + $targets);
             } catch (\Throwable $e) {
                 \BCC\Core\Log\Logger::error('[bcc-trust] suspension_fanout failed', [
                     'user_id' => $userId,
@@ -2555,17 +2562,15 @@ final class Plugin
 
         // Comment deletion — same farming loop as posts, same fix. The
         // only BCC deletion chokepoint is CommentService::deleteComment
-        // (author self-delete by authorization check; cross-author
-        // removal still flows through PeepSo's own UI, outside BCC
-        // hooks — hence the fixed 'author_self_delete' reason). The 4th
+        // (the author, or a site administrator; $mode says which). The 4th
         // arg is the comment's wp_post ID, the exact sourceId the
         // bcc_comment_created subscriber above ingests. Reversing an id
         // with no ledger rows (pre-ledger comments) matches zero rows —
         // harmless.
-        add_action('bcc_comment_deleted', function ($viewerId, $parentActId, $commentActId, $commentPostId) use ($rankIngest): void {
+        add_action('bcc_comment_deleted', function ($viewerId, $parentActId, $commentActId, $commentPostId, $mode) use ($rankIngest): void {
             $rankIngest(fn (\BCC\Trust\Rank\Services\RankEvidenceIngestor $i) =>
-                $i->reverse('comment', (int) $commentPostId, 'author_self_delete'));
-        }, 20, 4);
+                $i->reverse('comment', (int) $commentPostId, $mode === 'owner' ? 'author_self_delete' : 'admin_removed'));
+        }, 20, 5);
 
         // A picture stops existing, so do its files: the member's own delete of a
         // photo or blog post or a comment (the two events above), and a permanent
