@@ -953,7 +953,8 @@ final class MemberErasureTest extends TestCase
         }
         self::assertSame(['app/Domain/Core/Services/MemberErasure.php'], $deletes);
         // The endpoint only listens for whose account went, for its audit line.
-        self::assertSame(['app/Domain/Core/REST/MyAccountEndpoint.php', 'app/Domain/Core/Services/UserLifecycleService.php'], $hooks);
+        // The gate only refuses, before anything is removed.
+        self::assertSame(['app/Domain/Core/REST/MyAccountEndpoint.php', 'app/Domain/Core/Security/ContentHandoverGate.php', 'app/Domain/Core/Services/UserLifecycleService.php'], $hooks);
     }
 
     public function testTheJobTheHealthBlockAndTheCommandAreRegistered(): void
