@@ -112,6 +112,26 @@ final class SecretPageEntityReadsTest extends TestCase
         self::assertSame($missing->get_headers(), $hidden->get_headers(), 'the same public cache line for both');
     }
 
+    public function testOnlyAPublishedPagesListCallsItselfComplete(): void
+    {
+        $first = static fn (int $id): bool => (new EntityAttestationsEndpoint())->list(new \WP_REST_Request([
+            'target_kind' => 'validator_card', 'target_id' => $id,
+        ]))->get_data()['data']['complete'];
+
+        self::assertTrue($first(self::PAGE), 'a page nobody has vouched for yet');
+        self::assertFalse($first(self::MISSING), 'a page that does not exist');
+
+        $GLOBALS['__bcc_spc']['posts'][self::PAGE]->post_status = 'draft';
+        self::assertFalse($first(self::PAGE), 'an unpublished page');
+        $GLOBALS['__bcc_spc']['posts'][self::PAGE]->post_status = 'publish';
+        $GLOBALS['__bcc_spc']['posts'][self::PAGE]->post_type   = 'post';
+        self::assertFalse($first(self::PAGE), 'something that is not a page');
+        $GLOBALS['__bcc_spc']['posts'][self::PAGE]->post_type   = 'peepso-page';
+
+        $this->wpdb->secret = true;
+        self::assertFalse($first(self::PAGE), 'a secret page, to a visitor');
+    }
+
     public function testAMemberReadsASecretPagesVouches(): void
     {
         $this->wpdb->secret   = true;
