@@ -128,7 +128,7 @@ final class BlogKeepsActivityRowIntegrationTest extends TestCase
     {
         $post = $this->publishedBlog();
         $act  = $this->actOf($post);
-        PostReachRepository::incrementView($act, '2026-11-12', 'feed', true);
+        PostReachRepository::incrementViews('2026-11-12', [$act => 'feed']);
 
         $this->setStatus($post, 'draft');
         $this->setStatus($post, 'publish');
@@ -317,8 +317,8 @@ final class BlogKeepsActivityRowIntegrationTest extends TestCase
         $neighbour = $this->publishedBlog();
         $act       = $this->actOf($post);
         $kept      = $this->actOf($neighbour);
-        PostReachRepository::incrementView($act, '2026-11-12', 'feed', true);
-        PostReachRepository::incrementView($kept, '2026-11-12', 'feed', true);
+        PostReachRepository::incrementViews('2026-11-12', [$act => 'feed']);
+        PostReachRepository::incrementViews('2026-11-12', [$kept => 'feed']);
         self::assertSame(1, $this->reachRows($act), 'fixture: it has a reach row');
         // Same external id under PeepSo's own module, and a comment on the article.
         $native  = $this->activityRow(['act_module_id' => 1, 'act_external_id' => $post]);

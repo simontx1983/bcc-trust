@@ -657,7 +657,6 @@ class ComposerStaticInit713d41a3a7dbe16aa8cdd972ed759308
         'BCC\\Trust\\Core\\Support\\SiteRequestSignature' => __DIR__ . '/../..' . '/app/Domain/Core/Support/SiteRequestSignature.php',
         'BCC\\Trust\\Core\\Support\\StrictBoolParam' => __DIR__ . '/../..' . '/app/Domain/Core/Support/StrictBoolParam.php',
         'BCC\\Trust\\Core\\Support\\UserSlugResolver' => __DIR__ . '/../..' . '/app/Domain/Core/Support/UserSlugResolver.php',
-        'BCC\\Trust\\Core\\Support\\ViewerFingerprint' => __DIR__ . '/../..' . '/app/Domain/Core/Support/ViewerFingerprint.php',
         'BCC\\Trust\\Core\\Support\\WalletAddressValidator' => __DIR__ . '/../..' . '/app/Domain/Core/Support/WalletAddressValidator.php',
         'BCC\\Trust\\Core\\Support\\WatchPostVisibility' => __DIR__ . '/../..' . '/app/Domain/Core/Support/WatchPostVisibility.php',
         'BCC\\Trust\\Core\\ValueObjects\\BlogCategory' => __DIR__ . '/../..' . '/app/Domain/Core/ValueObjects/BlogCategory.php',

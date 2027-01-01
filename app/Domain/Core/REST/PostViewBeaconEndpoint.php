@@ -1,21 +1,26 @@
 <?php
 /**
- * POST /bcc/v1/posts/{id}/view — the F-324 reach beacon.
+ * POST /bcc/v1/posts/views — the F-324 reach beacon, several posts at once.
  *
- * Fired by the client when a post is actually rendered to a reader, which
- * is why reach is measured here rather than at feed delivery: counting
+ * Sent by the client for the posts that were actually on a reader's screen,
+ * which is why reach is measured here rather than at feed delivery: counting
  * delivery would count posts that scrolled past unseen and make "views" a
- * function of page size. It is also the bot exclusion — a crawler that does
- * not run the beacon never registers a view.
+ * function of page size.
  *
- * ⚠⚠ THIS ENDPOINT ALWAYS ANSWERS 204, whatever happened inside. It is not
- * a query interface and must never become one: a caller that could tell
- * "counted" from "unknown post" from "that's your own post" could use the
- * beacon to probe which post ids exist and who wrote them. The outcome is
- * logged server-side and returned to tests, never to the client.
+ *     views[feed][]=4821&views[feed][]=4822&views[tag][]=4790
  *
- * Anonymous is allowed on purpose — signed-out views count, per the product
- * decision — so there is no auth gate, only a throttle.
+ * or the same as JSON. Form fields need no extra browser check (preflight)
+ * from a signed-out reader.
+ *
+ * ⚠⚠ A WELL-FORMED REQUEST ALWAYS GETS 204, whatever happened inside. It is
+ * not a query interface: a caller who could tell "counted" from "no such
+ * post" from "that's your own post" could ask which posts exist and who wrote
+ * them. A malformed one (no post, more than 50, an unknown place, an id that
+ * is no number) is 400, which says nothing about any post.
+ *
+ * Anonymous is allowed on purpose, as signed-out views count, so there is no
+ * auth gate, only a throttle. ⛔ Nothing about the reader is kept
+ * ({@see PostViewRecorder}).
  *
  * @package BCC\Trust\Core\REST
  * @since F-324 post analytics V1 (2026-11-12)
@@ -38,23 +43,20 @@ if (!defined('ABSPATH')) {
 final class PostViewBeaconEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
-    private const ROUTE_PATH      = '/posts/(?P<id>\d+)/view';
+    private const ROUTE_PATH      = '/posts/views';
 
     /**
-     * Beacon throttle.
+     * Requests in the window: per member, or per network when signed out.
+     * The client sends at most one every 30 seconds (10 in this window). A
+     * network gets more, because several readers can share it. Repeats are not
+     * recognised, so this is also the most one member can add to a post.
      *
-     * ⚠ Deliberately generous: one beacon fires per rendered post, so a
-     * reader scrolling a long feed legitimately sends dozens in a minute. A
-     * tight limit here would silently drop real views — which is
-     * indistinguishable from "nobody read it" — so this is sized to stop
-     * scripted abuse, not to shape normal reading.
+     * ⛔ The key names no post, and must never do so: it would then say who
+     * read what.
      */
-    private const RATE_LIMIT  = 240;
-    private const RATE_WINDOW = 300;
-
-    /** The two things a beacon can report. */
-    private const KIND_VIEW          = 'view';
-    private const KIND_PROFILE_VISIT = 'profile_visit';
+    private const MEMBER_LIMIT  = 12;
+    private const NETWORK_LIMIT = 30;
+    private const RATE_WINDOW   = 300;
 
     public static function register(): void
     {
@@ -64,19 +66,9 @@ final class PostViewBeaconEndpoint
             // Anonymous permitted: signed-out views count.
             'permission_callback' => '__return_true',
             'args'                => [
-                'id' => [
+                'views' => [
                     'required'          => true,
-                    'validate_callback' => static fn ($value): bool => is_numeric($value),
-                ],
-                'source' => [
-                    'required'          => true,
-                    'validate_callback' => static fn ($value): bool =>
-                        is_string($value) && in_array($value, PostReachRepository::SOURCES, true),
-                ],
-                'kind' => [
-                    'required'          => false,
-                    'validate_callback' => static fn ($value): bool =>
-                        is_string($value) && in_array($value, [self::KIND_VIEW, self::KIND_PROFILE_VISIT], true),
+                    'validate_callback' => static fn ($value): bool => self::parse($value) !== null,
                 ],
             ],
         ]);
@@ -84,56 +76,57 @@ final class PostViewBeaconEndpoint
 
     public function handle(WP_REST_Request $request): WP_REST_Response
     {
+        $views    = self::parse($request->get_param('views'));
         $viewerId = get_current_user_id();
+        $limit    = $viewerId > 0 ? self::MEMBER_LIMIT : self::NETWORK_LIMIT;
 
-        // Throttle key: the member when signed in, else the coarsened
-        // network. Reusing the limiter's own subnet normalisation so a
-        // signed-out reader is bucketed the same way everywhere else in the
-        // system buckets them.
-        $throttleKey = $viewerId > 0
-            ? 'post_view_beacon_u' . $viewerId
-            : 'post_view_beacon_a' . \BCC\Trust\Core\Security\RateLimiter::normalizeIpToSubnet(
-                \BCC\Trust\Core\Security\IpResolver::getClientIp()
-            );
-
-        if (!\BCC\Core\Security\Throttle::allow($throttleKey, self::RATE_LIMIT, self::RATE_WINDOW)) {
-            // ⚠ Still 204, not 429. A distinguishable response would leak
-            // that the caller is being counted at all, and the client has
-            // nothing useful to do with a rejection — the view is simply
-            // lost, which is the documented fail-open behaviour.
-            return $this->noContent();
+        if ($views !== null
+            && PostViewRecorder::enabled()
+            // ⚠ Over the limit is still 204, not 429: the client has nothing
+            // useful to do with a refusal, the views are simply lost.
+            && \BCC\Core\Security\Throttle::allow('post_views', $limit, self::RATE_WINDOW)
+        ) {
+            PostViewRecorder::record($views, $viewerId);
         }
 
-        $actId  = (int) $request->get_param('id');
-        $source = (string) $request->get_param('source');
-        $kind   = (string) ($request->get_param('kind') ?? self::KIND_VIEW);
-
-        $outcome = $kind === self::KIND_PROFILE_VISIT
-            ? PostViewRecorder::recordProfileVisit($actId, $source, $viewerId)
-            : PostViewRecorder::record($actId, $source, $viewerId);
-
-        // Server-side only. Deliberately not in the response.
-        if (str_starts_with($outcome, 'ignored_write_failed')) {
-            \BCC\Core\Log\Logger::error('[bcc-trust] beacon could not record', [
-                'kind'   => $kind,
-                'source' => $source,
-            ]);
-        }
-
-        return $this->noContent();
-    }
-
-    /**
-     * 204 with no body and no caching.
-     *
-     * `private, no-store` because a cached beacon response is meaningless
-     * and an intermediary must not treat this as a cacheable GET-alike.
-     */
-    private function noContent(): WP_REST_Response
-    {
+        // `private, no-store`: an intermediary must not keep this answer.
         $response = new WP_REST_Response(null, 204);
         $response->header('Cache-Control', 'private, no-store');
 
         return $response;
+    }
+
+    /**
+     * The posts of a request by place, or null when it is malformed. An id
+     * comes as a number (JSON) or as digits (a form field).
+     *
+     * @return array<string, list<int>>|null
+     */
+    private static function parse(mixed $raw): ?array
+    {
+        if (!is_array($raw)) {
+            return null;
+        }
+
+        $views = [];
+        $posts = [];
+        foreach ($raw as $source => $ids) {
+            if (!is_string($source) || !in_array($source, PostReachRepository::SOURCES, true) || !is_array($ids)) {
+                return null;
+            }
+            foreach ($ids as $id) {
+                $actId = is_int($id) || (is_string($id) && ctype_digit($id)) ? (int) $id : 0;
+                if ($actId <= 0) {
+                    return null;
+                }
+                $views[$source][] = $actId;
+                $posts[$actId]    = true;
+                if (count($posts) > PostViewRecorder::MAX_POSTS) {
+                    return null;
+                }
+            }
+        }
+
+        return $views === [] ? null : $views;
     }
 }

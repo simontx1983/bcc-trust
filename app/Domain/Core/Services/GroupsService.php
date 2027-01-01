@@ -445,6 +445,39 @@ final class GroupsService
     }
 
     /**
+     * Read what {@see gateGroupFeed()} asks about these groups, for all of
+     * them at once. It decides nothing: each later call finds its group and
+     * the viewer's membership already read.
+     *
+     * A membership read that did not run counts as "not a member" for every
+     * group, as {@see PeepSoGroupRepository::getMembershipStatus()} answers
+     * for one.
+     *
+     * @param list<int> $groupIds at most 200, the bound of the membership read; the rest are asked one by one
+     */
+    public function primeGroupGates(int $viewerId, array $groupIds): void
+    {
+        $groupIds = array_slice(
+            array_values(array_unique(array_filter($groupIds, static fn (int $id): bool => $id > 0))),
+            0,
+            200
+        );
+        $this->groupContextResolver->forManyGroups($groupIds);
+
+        $ask = array_values(array_filter(
+            $groupIds,
+            fn (int $id): bool => !array_key_exists($viewerId . ':' . $id, $this->membershipStatusCache)
+        ));
+        if ($viewerId <= 0 || $ask === []) {
+            return;
+        }
+        $statuses = PeepSoGroupRepository::findUserMembershipStatuses($viewerId, $ask);
+        foreach ($ask as $id) {
+            $this->membershipStatusCache[$viewerId . ':' . $id] = $statuses[$id] ?? null;
+        }
+    }
+
+    /**
      * Resolve the (group context, viewer membership) pair both gate
      * paths need: detail-page read AND members/feed sub-routes. Returns
      * `null` for "missing group OR secret + non-member" — callers map

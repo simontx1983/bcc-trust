@@ -13,6 +13,8 @@
  * then skips the double, so the suite would quietly reach `$wpdb`.
  *
  * Fixture ($GLOBALS['__bcc_views']):
+ *   enabled => bool                 the switch `bcc_post_views_enabled`; absent
+ *                                   = the option is not there, which is OFF
  *   views  => array<int, int>|null  act_id => total views; NULL = the read
  *                                   could not answer (what the real method
  *                                   returns on a failure or past its cap)
@@ -21,6 +23,16 @@
  */
 
 declare(strict_types=1);
+
+namespace {
+    // Global: the bootstrap's own shim in BCC\Trust\Core\Services asks this one.
+    if (!\function_exists('get_option')) {
+        function get_option(string $name, mixed $default = false): mixed
+        {
+            return $name === 'bcc_post_views_enabled' ? ($GLOBALS['__bcc_views']['enabled'] ?? $default) : $default;
+        }
+    }
+}
 
 namespace BCC\Trust\Core\Repositories {
     if (!\class_exists(__NAMESPACE__ . '\\PostReachRepository', false)) {

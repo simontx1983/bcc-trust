@@ -23,12 +23,9 @@ if (!defined('ABSPATH')) {
  * service returns three independent sections, each with its own
  * `available` flag, and computes no overall number of any kind.
  *
- * ⚠ The ONE place they touch: `engagement_rate` divides engagement by
- * reach's daily-unique-viewer total. That is the approved design — the rate
- * lives inside Engagement and is reported there — but it means a Reach
- * outage makes the RATE unavailable while the engagement COUNTS stay
- * available. Nothing else crosses: Reach never feeds Trust, and Trust feeds
- * nothing.
+ * Nothing crosses: Reach never feeds Engagement or Trust, and Trust feeds
+ * nothing. There is no engagement rate: it needs a number of different
+ * readers, and none is kept (owner decision, 2027-01-01).
  *
  * ── TRUST IS NOT PER-POST, BY DECISION ───────────────────────────────
  * `trust` always returns `available: false`. Attestations target
@@ -49,9 +46,7 @@ if (!defined('ABSPATH')) {
  *
  * @phpstan-type ReachTotals array{
  *     views: int,
- *     daily_unique_viewers: int,
- *     profile_visits: int,
- *     by_source: array<string, array{views: int, daily_unique_viewers: int, profile_visits: int}>
+ *     by_source: array<string, array{views: int}>
  * }
  *
  * @package BCC_Trust
@@ -144,15 +139,10 @@ final class PostAnalyticsService
         // Resolved ONCE, from the activity row — see the ID DISCIPLINE note.
         $wpPostId = (int) ($activity->act_external_id ?? 0);
 
-        // Read reach ONCE. engagement_rate needs the same figure, and an
-        // earlier revision of this method queried it a second time —
-        // two identical queries per request for one number.
-        $reach = PostReachRepository::reachForPost($actId);
-
         return [
             'act_id'     => $actId,
-            'reach'      => $this->reachSection($reach),
-            'engagement' => $this->engagementSection($actId, $wpPostId, $reach),
+            'reach'      => $this->reachSection(PostReachRepository::reachForPost($actId)),
+            'engagement' => $this->engagementSection($actId, $wpPostId),
             'trust'      => [
                 'available' => false,
                 'reason'    => 'trust_is_profile_scoped',
@@ -179,11 +169,10 @@ final class PostAnalyticsService
      * REACH. `available: false` when the read failed — never zeros, because
      * "nobody read it" and "the query broke" must not look the same.
      *
-     * The totals are exact. Each source row goes through the author's
+     * The total is exact. Each source row goes through the author's
      * per-source floor (PostReachDisclosure::ownerBySource, owner decision
      * 2026-12-08): a figure under 5 is `null` and named in the row's
-     * `below_floor`, and the rows come in display order. The engagement
-     * rate reads the exact total, never a floored row.
+     * `below_floor`, and the rows come in display order.
      *
      * @phpstan-param ReachTotals|null $reach
      * @return array<string, mixed>
@@ -195,29 +184,25 @@ final class PostAnalyticsService
         }
 
         return [
-            'available'            => true,
-            'views'                => $reach['views'],
-            'daily_unique_viewers' => $reach['daily_unique_viewers'],
-            'profile_visits'       => $reach['profile_visits'],
-            'by_source'            => PostReachDisclosure::ownerBySource($reach['by_source']),
+            'available' => true,
+            'views'     => $reach['views'],
+            'by_source' => PostReachDisclosure::ownerBySource($reach['by_source']),
         ];
     }
 
     /**
-     * ENGAGEMENT: reactions + comments + reposts + saves, and the rate.
+     * ENGAGEMENT: reactions + comments + reposts + saves.
      *
      * Reactions and comments come from the existing readers rather than new
      * queries (§11); only reposts and saves needed a new one.
      *
      * ⚠ Each count can be null (unknown) independently — a missing PeepSo
-     * table, a failed read. A null count is reported as null and EXCLUDED
-     * from the rate's numerator rather than silently treated as zero, and
-     * the section says which counts it could not read.
+     * table, a failed read. A null count is reported as null, and the section
+     * says which counts it could not read.
      *
-     * @phpstan-param ReachTotals|null $reach
      * @return array<string, mixed>
      */
-    private function engagementSection(int $actId, int $wpPostId, ?array $reach): array
+    private function engagementSection(int $actId, int $wpPostId): array
     {
         $reactions = $this->reactionCount($actId);
         $comments  = $this->commentCount($wpPostId);
@@ -237,13 +222,12 @@ final class PostAnalyticsService
         // compared a list of keys against the count map — two shapes that
         // can never be equal, so it always said "available".)
         return [
-            'available'       => count($unreadable) < count($counts),
-            'unreadable'      => $unreadable,
-            'reactions'       => $reactions,
-            'comments'        => $comments,
-            'reposts'         => $reposts,
-            'saves'           => $saves,
-            'engagement_rate' => $this->engagementRate($counts, $reach),
+            'available'  => count($unreadable) < count($counts),
+            'unreadable' => $unreadable,
+            'reactions'  => $reactions,
+            'comments'   => $comments,
+            'reposts'    => $reposts,
+            'saves'      => $saves,
         ];
     }
 
@@ -282,47 +266,5 @@ final class PostAnalyticsService
 
         // Absent key means zero by that reader's documented contract.
         return (int) ($map[$wpPostId] ?? 0);
-    }
-
-    /**
-     * `(reactions + comments + reposts + saves) / daily unique viewers`.
-     *
-     * ⚠⚠ A CONSERVATIVE LOWER BOUND, and the API docs and panel copy must
-     * say so. The denominator is the SUM of daily unique viewers, which
-     * over-counts a reader who returns on two days, so the true rate is
-     * greater than or equal to the number reported. There is no lifetime
-     * unique count to divide by, on purpose: the dedupe hash is salted per
-     * day precisely so no durable per-reader identity exists.
-     *
-     * ⚠ Returns null — never 0 — when there are no measured viewers. A post
-     * with no viewers has an UNDEFINED rate, not a 0% one, and rendering
-     * "0%" would read as "nobody engaged" when the truth is "nothing to
-     * divide by".
-     *
-     * @param array<string, int|null> $counts
-     * @phpstan-param ReachTotals|null $reach Read once by the caller; null
-     *        means Reach was unavailable, so there is no denominator and the
-     *        rate is unknown rather than zero.
-     */
-    private function engagementRate(array $counts, ?array $reach): ?float
-    {
-        if ($reach === null) {
-            return null; // Reach unavailable → no denominator.
-        }
-
-        $viewers = (int) $reach['daily_unique_viewers'];
-        if ($viewers <= 0) {
-            return null;
-        }
-
-        // Unknown counts are excluded rather than counted as zero.
-        $numerator = 0;
-        foreach ($counts as $value) {
-            if ($value !== null) {
-                $numerator += (int) $value;
-            }
-        }
-
-        return round($numerator / $viewers, 4);
     }
 }

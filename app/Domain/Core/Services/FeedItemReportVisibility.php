@@ -65,6 +65,13 @@ if (!defined('ABSPATH')) {
 
 /**
  * @phpstan-import-type PostGroupFacts from PostGroupFactsRepository
+ * @phpstan-type RowAnswers array{
+ *   hidden: bool,
+ *   notice_hidden: bool,
+ *   watch_hidden: bool,
+ *   group_facts: PostGroupFacts|null,
+ *   audience: bool
+ * }
  */
 class FeedItemReportVisibility
 {
@@ -128,12 +135,13 @@ class FeedItemReportVisibility
      */
     public static function isLiveWith(object $activity, HiddenActivityRepository $hidden): bool
     {
-        $actId = (int) ($activity->act_id ?? 0);
-        if ($actId <= 0 || (string) ($activity->act_status ?? '') !== 'publish') {
-            return false;
-        }
+        return self::isPublished($activity) && !$hidden->exists((int) ($activity->act_id ?? 0));
+    }
 
-        return !$hidden->exists($actId);
+    /** The half of {@see isLiveWith()} the row itself answers. */
+    private static function isPublished(object $activity): bool
+    {
+        return (int) ($activity->act_id ?? 0) > 0 && (string) ($activity->act_status ?? '') === 'publish';
     }
 
     /**
@@ -144,57 +152,126 @@ class FeedItemReportVisibility
      */
     public function canSee(int $viewerId, object $activity): bool
     {
-        return $this->decide($viewerId, $activity, false);
+        return $this->decide($viewerId, $activity);
     }
 
     /**
-     * {@see canSee()} for a caller that holds only the act id: the post's
-     * row when `$viewerId` may see it, else null (no such post, a comment,
-     * a post they may not see, or a check that could not run).
+     * {@see canSee()} for several posts at once, for a caller that holds only
+     * their act ids (the view count): the rows of the FEED ITEMS among them
+     * that `$viewerId` may see. An id that is not a key names no post, a
+     * comment, something no feed shows (a review reply too, which canSee()
+     * admits), a post they may not see, or one a check could not be run for.
      *
-     * The same rule at a lower cost, for a path that runs once per rendered
-     * post (the view beacon). The row is read once, with the post's audience
-     * (§F-02) and "not a comment" asked in that same statement, so the two
-     * reads canSee() spends on them are not repeated. An ordinary public
-     * post outside a community takes three reads in all: the row, the hidden
+     * ONE RULE, NOT A SECOND COPY: every row goes through {@see decide()},
+     * the rule behind canSee(). Only the reading differs: what decide() asks
+     * of the database is read here for all rows first, in a number of
+     * statements that does not grow with the number of posts. For ordinary
+     * public posts outside a community that is three: the rows, the hidden
      * list, the group facts.
      *
-     * A row the audience withholds is looked up once more without it and
-     * handed to canSee(): inside a community the community's rule decides,
-     * not the author's profile level ({@see audienceAllows()}).
+     * The rows are read with the audience (§F-02) and "not a comment" asked
+     * in that same statement. A row the audience withholds is looked up once
+     * more without it: inside a community the community's rule decides, not
+     * the author's profile level ({@see audienceAllows()}).
+     *
+     * FAILS CLOSED: a read that did not run leaves out every post it was for.
+     * So does a list longer than bcc-core's and the group facts' bounds.
      *
      * ⚠ $viewerId must be the request's user, as for canSee(): the admin
      * exemption is read for the current user.
+     *
+     * @param list<int> $actIds
+     * @return array<int, object> act id => the activity's row
      */
-    public function visibleRow(int $viewerId, int $actId): ?object
+    public function visibleRows(int $viewerId, array $actIds): array
     {
-        if ($actId <= 0) {
-            return null;
-        }
-
         [$friendIds, $enforce] = ProfileAccess::postVisibilityArgs($viewerId);
 
-        $activity = PeepSoActivityRepository::getById($actId, null, $friendIds, $enforce, $viewerId, topLevelOnly: true);
-        if ($activity !== null) {
-            return $this->decide($viewerId, $activity, true) ? $activity : null;
+        $admitted = PeepSoActivityRepository::getByIds($actIds, null, $friendIds, $enforce, $viewerId, true);
+        if ($admitted === null) {
+            return [];
         }
-        if (!$enforce) {
-            return null; // nothing was withheld by an audience: no such post
+        $rest     = array_values(array_diff($actIds, array_keys($admitted)));
+        $withheld = $enforce && $rest !== []
+            ? PeepSoActivityRepository::getByIds($rest, null, null, false, 0, true) ?? []
+            : []; // nothing was withheld by an audience: no such post
+
+        $rows = array_filter(
+            $admitted + $withheld,
+            static fn (object $row): bool => FeedItemGate::isFeedModule($row->act_module_id ?? null)
+        );
+        if ($rows === []) {
+            return [];
         }
 
-        $activity = PeepSoActivityRepository::getById($actId);
+        $hidden = $this->hidden->hiddenAmong(array_keys($rows));
+        $facts  = PostGroupFactsRepository::forPosts(array_values(array_map(
+            static fn (object $row): int => (int) ($row->act_external_id ?? 0),
+            $rows
+        )));
+        if ($hidden === null || $facts === null) {
+            return [];
+        }
+        $hidden  = array_fill_keys($hidden, true);
+        $notices = AnnouncementPageAccess::hiddenAmongRows(array_values($rows), $viewerId);
+        $watches = WatchPostVisibility::hiddenAmongRows(array_values($rows), $viewerId);
+        $this->primeGroupRule($viewerId, $facts);
 
-        return $activity !== null && $this->canSee($viewerId, $activity) ? $activity : null;
+        return array_filter($rows, fn (object $row, int $actId): bool => $this->decide($viewerId, $row, [
+            'hidden'        => isset($hidden[$actId]),
+            'notice_hidden' => isset($notices[$actId]),
+            'watch_hidden'  => isset($watches[$actId]),
+            'group_facts'   => $facts[(int) ($row->act_external_id ?? 0)] ?? null,
+            'audience'      => isset($admitted[$actId]),
+        ]), ARRAY_FILTER_USE_BOTH);
     }
 
     /**
-     * The rule behind canSee() and visibleRow().
+     * Read what {@see groupRuleAllows()} will ask about these posts'
+     * communities, for all of them at once. It decides nothing: the rule asks
+     * the same questions afterwards and finds them answered.
      *
-     * @param bool $askedInRead true ONLY for a row that came back from a
-     *        read which itself left out comments and enforced the audience
-     *        for this viewer: those two questions are then answered.
+     * @param array<int, array<string, mixed>|null> $facts
+     * @phpstan-param array<int, PostGroupFacts|null> $facts
      */
-    private function decide(int $viewerId, object $activity, bool $askedInRead): bool
+    private function primeGroupRule(int $viewerId, array $facts): void
+    {
+        $tagged = array_filter($facts, static fn (?array $f): bool => $f !== null && $f['group_raw'] !== '');
+        $shared = [];
+        foreach ($tagged as $f) {
+            if ($f['visibility'] === self::GLOBAL_VISIBILITY) {
+                $shared += array_fill_keys($f['group_ids'], true);
+            }
+        }
+        // 50 is the most bcc-core answers at once.
+        foreach (array_chunk(array_keys($shared), 50) as $groupIds) {
+            PeepSoGroupRepository::allPublishedOrUnknown($groupIds);
+        }
+
+        $asked = [];
+        foreach ($tagged as $f) {
+            if (!self::isShownOutsideItsGroup($f)) {
+                $asked[] = (int) $f['group_raw'];
+            }
+        }
+        if ($asked !== []) {
+            $this->groups->primeGroupGates($viewerId, $asked);
+        }
+    }
+
+    /**
+     * The rule behind canSee() and visibleRows().
+     *
+     * @param array<string, mixed>|null $read what visibleRows() has already
+     *        read about this row; null asks each question here, one by one.
+     *        `hidden`, `notice_hidden`, `watch_hidden`: the moderation list,
+     *        the announcement's page and the watchlist switch leave it out.
+     *        `group_facts`: null = could not be read, which refuses.
+     *        `audience`: the row came back from a read that enforced the
+     *        audience for this viewer. Such a read also leaves out comments.
+     * @phpstan-param RowAnswers|null $read
+     */
+    private function decide(int $viewerId, object $activity, ?array $read = null): bool
     {
         $actId  = (int) ($activity->act_id ?? 0);
         $postId = (int) ($activity->act_external_id ?? 0);
@@ -238,10 +315,10 @@ class FeedItemReportVisibility
         // a missing id gets 404. Refused here, so no caller of canSee() can be
         // handed one. (bcc-core #140's top-level-only read would do the same,
         // but is not in production yet; this works on any core.)
-        if (!$askedInRead && FeedItemGate::isCommentAct($actId, $this->comments())) {
+        if ($read === null && FeedItemGate::isCommentAct($actId, $this->comments())) {
             return false;
         }
-        if (!$this->isLive($activity)) {
+        if ($read === null ? !$this->isLive($activity) : ($read['hidden'] || !self::isPublished($activity))) {
             return false; // trashed/unpublished or moderation-hidden: no feed shows it
         }
         // A SECRET page's announcement (§4.32.8 writes it as the operator's
@@ -249,20 +326,20 @@ class FeedItemReportVisibility
         // post gets, so the delete and comment refusals and a `feed_item`
         // report cannot tell them it exists. The feeds and the permalink
         // apply the same rule (FeedRankingService::pageFilters()).
-        if (!AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId)) {
+        if ($read === null ? !AnnouncementPageAccess::mayViewerSeeRow($activity, $viewerId) : $read['notice_hidden']) {
             return false;
         }
         // An automatic watch post while its author hides their watchlist: the
         // feeds and the permalink leave it out, so it answers as missing here
         // too, a report and a counted view included.
-        if (WatchPostVisibility::hiddenFromRow($activity, $viewerId)) {
+        if ($read === null ? WatchPostVisibility::hiddenFromRow($activity, $viewerId) : $read['watch_hidden']) {
             return false;
         }
 
         // F-461: the post's group facts, read ONCE for both rules below,
         // through PostGroupFactsRepository, never get_post_meta(): a read
         // that cannot be trusted refuses.
-        $groupFacts = PostGroupFactsRepository::forPost($postId);
+        $groupFacts = $read === null ? PostGroupFactsRepository::forPost($postId) : $read['group_facts'];
         if ($groupFacts === null) {
             return false;
         }
@@ -271,7 +348,9 @@ class FeedItemReportVisibility
             return false;
         }
 
-        return $askedInRead || self::audienceAllows($viewerId, $actId, $postId, $groupFacts);
+        return $read === null
+            ? self::audienceAllows($viewerId, $actId, $postId, $groupFacts)
+            : $read['audience'] || self::groupGovernsAudience($groupFacts);
     }
 
     /**
@@ -423,7 +502,7 @@ class FeedItemReportVisibility
         // fail-closed posture as `isVisibleGlobally()`. A refusal is not
         // final: it falls through to the group's own gate below, so a
         // MEMBER of the now-secret group still reads their own post.
-        if ($visibility === self::GLOBAL_VISIBILITY && self::syndicationAllows($groupFacts)) {
+        if (self::isShownOutsideItsGroup($groupFacts)) {
             return true;
         }
 
@@ -435,6 +514,29 @@ class FeedItemReportVisibility
             return true; // member — sees every post in the group
         }
         return in_array($visibility, self::TEASER_VISIBILITIES, true);
+    }
+
+    /**
+     * Marked `public_all`, and its community lets it out right now.
+     *
+     * @phpstan-param PostGroupFacts $groupFacts
+     */
+    private static function isShownOutsideItsGroup(array $groupFacts): bool
+    {
+        return $groupFacts['visibility'] === self::GLOBAL_VISIBILITY && self::syndicationAllows($groupFacts);
+    }
+
+    /**
+     * Group-tagged: the group's rule governs, not the post's own audience.
+     * `(int) > 0` matches the test CommentService::gateForParent uses, so a
+     * stored '0' is treated as NOT group-tagged by both and gets the stricter
+     * path.
+     *
+     * @phpstan-param PostGroupFacts $groupFacts
+     */
+    private static function groupGovernsAudience(array $groupFacts): bool
+    {
+        return (int) $groupFacts['group_raw'] > 0;
     }
 
     /**
@@ -490,10 +592,7 @@ class FeedItemReportVisibility
             return false;
         }
 
-        // Group-tagged: the group's rule governs. `(int) > 0` matches the
-        // test CommentService::gateForParent uses, so a stored '0' is
-        // treated as NOT group-tagged by both and gets the stricter path.
-        if ((int) $groupFacts['group_raw'] > 0) {
+        if (self::groupGovernsAudience($groupFacts)) {
             return true;
         }
 

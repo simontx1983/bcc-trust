@@ -23,7 +23,7 @@
  *     no announcement on it costs nothing.
  *   - {@see mayViewerSeeRow()}: one activity row by id
  *     (FeedItemReportVisibility::canSee(), the gate behind the delete,
- *     comment and report refusals).
+ *     comment and report refusals); {@see hiddenAmongRows()}: several rows.
  *
  * A feed item is an announcement by its `post_kind`; an activity ROW by its
  * module, the one {@see ActivityStreamWriter::handleAnnouncementPublished()}
@@ -106,14 +106,32 @@ final class AnnouncementPageAccess
      */
     public static function mayViewerSeeRow(object $activity, int $viewerId): bool
     {
-        if (!self::isAnnouncementModule($activity->act_module_id ?? null)) {
-            return true;
+        return self::hiddenAmongRows([$activity], $viewerId) === [];
+    }
+
+    /**
+     * {@see mayViewerSeeRow()} for several rows: the act ids of the
+     * announcements among them that $viewerId may NOT see. Read together, as
+     * {@see keepVisible()} does for a page of feed items.
+     *
+     * @param list<object> $activities
+     * @return array<int, true>
+     */
+    public static function hiddenAmongRows(array $activities, int $viewerId): array
+    {
+        $announcementOf = [];
+        foreach ($activities as $activity) {
+            if (self::isAnnouncementModule($activity->act_module_id ?? null)) {
+                $announcementOf[(int) ($activity->act_id ?? 0)] = (int) ($activity->act_external_id ?? 0);
+            }
         }
+        $asked   = array_values(array_filter($announcementOf, static fn (int $id): bool => $id > 0));
+        $visible = $asked === [] ? [] : self::visibleAnnouncementIds($asked, $viewerId);
 
-        $announcementId = (int) ($activity->act_external_id ?? 0);
-
-        return $announcementId > 0
-            && isset(self::visibleAnnouncementIds([$announcementId], $viewerId)[$announcementId]);
+        return array_fill_keys(
+            array_keys(array_filter($announcementOf, static fn (int $id): bool => !isset($visible[$id]))),
+            true
+        );
     }
 
     /**

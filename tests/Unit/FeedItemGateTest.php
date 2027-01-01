@@ -245,9 +245,8 @@ final class FeedItemGateTest extends TestCase
             // file => number of FeedItemGate::isFeedModule( call sites
             'CommentService.php'           => 2, // list + create
             'PostsService.php'             => 1, // DELETE /feed/{feed_id}
-            'PostViewRecorder.php'         => 1, // postSeenBy(), for record + recordProfileVisit
             'PostAnalyticsService.php'     => 1, // GET /me/posts/{id}/analytics
-            'FeedItemReportVisibility.php' => 1, // the report check: one rule, not a copy
+            'FeedItemReportVisibility.php' => 2, // visibleRows() leaves a review reply out; decide() is the rule
         ];
         foreach ($expected as $file => $want) {
             $src = (string) file_get_contents(dirname(__DIR__, 2) . '/app/Domain/Core/Services/' . $file);

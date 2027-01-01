@@ -9,14 +9,10 @@
  *
  * The row IS the decision, not a note about it: {@see claimOrUnknown()}
  * performs an `INSERT IGNORE` whose PK collision is the "already sent"
- * answer, in one round-trip with no read-then-write race. Modelled on
- * `PostReachRepository::claimDailyViewer()`, which solves the same
- * problem with the same primitive.
+ * answer, in one round-trip with no read-then-write race.
  *
- * ⚠⚠ THE SAFE DIRECTION IS THE OPPOSITE OF POST-REACH'S, so do not copy
- * a caller across. There, an undecidable claim counts the view as
- * non-unique, because under-counting a metric beats over-counting it.
- * Here an undecidable claim means DO NOT SEND: a missed digest is one
+ * ⚠⚠ THE SAFE DIRECTION IS NOT TO SEND.
+ * An undecidable claim means DO NOT SEND: a missed digest is one
  * quiet week, a duplicated digest is a second email in a real person's
  * inbox and the defect this ledger exists to stop. That matches the
  * stance `DigestService::isExcluded()` already takes in as many words —

@@ -47,6 +47,7 @@ use BCC\Trust\Core\Services\CommentService;
 use BCC\Trust\Core\Services\GroupContextResolver;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Services\PostAnalyticsService;
+use BCC\Trust\Core\Services\PostViewRecorder;
 use BCC\Trust\Core\Services\UserViewService;
 use BCC\Trust\Core\Support\AuthoredPostKinds;
 use BCC\Trust\Core\Support\CardUrlMap;
@@ -1831,6 +1832,10 @@ final class FeedHydrationPipeline
      * `page_claim` carrying "12 views" would read as a metric about a
      * system event rather than about something a person wrote.
      *
+     * ⚠ Only while view counting is switched on
+     * ({@see PostViewRecorder::enabled()}): off, no item carries the key and
+     * nothing is asked for it.
+     *
      * ## N+1 and cache
      *
      * ⚠ ONE query per page, never per item: the act_ids come from
@@ -1851,8 +1856,8 @@ final class FeedHydrationPipeline
      */
     private function hydrateViewCounts(array $items, int $viewerId): array
     {
-        if ($items === []) {
-            return [];
+        if ($items === [] || !PostViewRecorder::enabled()) {
+            return $items;
         }
 
         $gatedSkip = $this->unreadableGroupExternalIds($items, $viewerId);
