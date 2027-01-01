@@ -158,6 +158,7 @@ final class MemberBanIntegrationTest extends TestCase
             self::assertSame(in_array($id, self::BANNED, true), $repo->isBanned($id), (string) $id);
         }
         self::assertSame([], $repo->bannedAmong([]));
+        self::assertSame(self::BANNED, array_values(array_intersect($repo->allBanned(), self::ALL)), 'the whole site, by the same rule');
     }
 
     /**
@@ -196,6 +197,7 @@ final class MemberBanIntegrationTest extends TestCase
         $expected = [...self::BANNED, self::SUSPENDED];
 
         self::assertEqualsCanonicalizing($expected, (new UserInfoRepository())->suspendedAmongOrUnknown(self::ALL));
+        self::assertEqualsCanonicalizing($expected, array_intersect((new UserInfoRepository())->allSuspendedOrUnknown() ?? [], self::ALL), 'the whole site');
         self::assertEqualsCanonicalizing($expected, (new UserInfoRepository())->getSuspendedUserIds(self::ALL), 'the daily fraud refresh skips them');
         foreach (self::ALL as $id) {
             self::assertSame(in_array($id, $expected, true), Permissions::suspensionState($id), (string) $id);

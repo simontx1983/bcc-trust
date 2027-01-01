@@ -2513,6 +2513,33 @@ class ClaimRepository {
     }
 
     /**
+     * Is the user the author of a page they own, or owned, through a claim?
+     * After the claim has ended they still are, until PageOwnershipAligner
+     * frees the page, so the row counts whatever its status. Read fail-closed.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function isAuthorOfAPageTheyOwned(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = self::table();
+
+        /** @var list<object{id: numeric-string}> $rows */
+        $rows = self::runRead($wpdb->prepare(
+            "SELECT c.id FROM {$table} c
+               JOIN {$wpdb->posts} p ON p.ID = c.entity_id AND p.post_author = c.user_id
+              WHERE c.user_id = %d AND c.entity_type = 'page' AND c.claim_role IN ('operator', 'creator')
+              LIMIT 1",
+            $userId
+        ), __FUNCTION__, true);
+
+        return $rows !== [];
+    }
+
+    /**
      * Did the user once own the page through a claim that is now REVOKED
      * (an owner-role page row in status revoked)? Separates an owner who
      * lost their claim from an author set some other way. Read fail-closed.
