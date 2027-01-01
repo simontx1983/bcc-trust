@@ -505,6 +505,10 @@ final class MemberErasureIntegrationTest extends TestCase
         self::assertFalse(DisputeRepository::cleanupForDeletedUser(self::ALICE)['committed']);
         self::assertSame('2', $open());
 
+        $wpdb->failQueriesMatching = '/SET review_deleted_at = NULL/';
+        self::assertFalse(DisputeRepository::cleanupForDeletedUser(self::ALICE)['committed']);
+        self::assertSame('2', $open());
+
         $wpdb->failQueriesMatching = '/^DELETE FROM `' . $reports . '` WHERE `reported_id`/';
         self::assertFalse(DisputeRepository::deleteForUser(self::ALICE));
         $wpdb->clearFaultInjection();

@@ -48,6 +48,7 @@ final class MemberDataRulesIntegrationTest extends TestCase
         'chains'                        => [],
         'collection_signals'            => ['user_id' => self::NOW],
         'content_reports'               => ['reporter_user_id' => self::KEPT, 'comment' => self::PLANNED, 'resolved_by' => self::KEPT, 'target_id' => self::WITH_ROW],
+        'dispute_decisions'             => ['decided_by' => self::KEPT, 'reason' => self::KEPT, 'counted_voters' => self::NO_MEMBER],
         'disputes'                      => ['reporter_id' => self::KEPT, 'voter_id' => self::KEPT, 'reason' => self::PLANNED, 'evidence_url' => self::PLANNED],
         'gone_handles'                  => ['fingerprint' => self::KEPT],
         'helius_seen_signatures'        => [],
@@ -55,10 +56,12 @@ final class MemberDataRulesIntegrationTest extends TestCase
         'member_erasures'               => ['user_id' => self::PLANNED],
         'nft_holdings'                  => ['wallet_link_id' => self::NOW],
         'nft_spam_contracts'            => [],
+        'onchain_claim_holds'           => ['set_by' => self::KEPT, 'last_try_by' => self::PLANNED, 'ended_by' => self::KEPT],
         'onchain_claims'                => ['user_id' => self::NOW, 'invited_by' => self::PLANNED, 'verified_by' => self::KEPT],
         'onchain_collection_pieces'     => [],
         'onchain_collections'           => ['wallet_link_id' => self::PLANNED, 'provisioning_requested_by' => self::KEPT],
         'onchain_delegations'           => ['wallet_link_id' => self::PLANNED],
+        'onchain_former_addresses'      => [],
         'onchain_signals'               => ['user_id' => self::NOW],
         'onchain_solana_votes'          => [],
         'onchain_validators'            => ['wallet_link_id' => self::PLANNED],
@@ -217,7 +220,7 @@ final class MemberDataRulesIntegrationTest extends TestCase
         }
 
         // By name in the registry, and in the schema files below: some tables are only in one of them.
-        $names = ['disputes', 'user_reports', 'onchain_signals'];
+        $names = ['disputes', 'dispute_decisions', 'user_reports', 'onchain_signals'];
         foreach ((new \ReflectionClass(TableRegistry::class))->getMethods(\ReflectionMethod::IS_STATIC) as $method) {
             if ($method->isPublic() && $method->getNumberOfParameters() === 0 && (string) $method->getReturnType() === 'string') {
                 $names[] = self::short((string) $method->invoke(null));
@@ -244,7 +247,7 @@ final class MemberDataRulesIntegrationTest extends TestCase
                 }
             }
         }
-        $exists('disputes') && $exists('user_reports') || DisputeRepository::install();
+        $exists('disputes') && $exists('dispute_decisions') && $exists('user_reports') || DisputeRepository::install();
         $exists('onchain_signals') || SignalRepository::install_own_table();
         \bcc_onchain_add_collections_provisioning_state();
 
