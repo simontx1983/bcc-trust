@@ -70,7 +70,12 @@ final class CardsEndpoint
     // that page while the ROUTE still refused it, so it stayed unreachable.
     // The binding 200-character check is applied to the resolved candidate in
     // CardViewService::canonicalSlugFor(); this is only the outer bound.
-    private const ID_PATTERN      = '[A-Za-z0-9%][A-Za-z0-9_%-]{0,599}';
+    //
+    // A stored slug may also START with an underscore (`_name` keeps it).
+    //
+    // Public: `/groups/:slug`, `/halls/:slug` and `/creators/:slug/gallery`
+    // take the same addresses.
+    public const ID_PATTERN       = '[A-Za-z0-9%_][A-Za-z0-9_%-]{0,599}';
 
     public static function register(): void
     {

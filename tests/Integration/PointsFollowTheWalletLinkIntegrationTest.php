@@ -67,7 +67,7 @@ final class PointsFollowTheWalletLinkIntegrationTest extends TestCase
         // pass-through apply_filters would otherwise resolve bcc-core's null one.
         $services = new \ReflectionProperty(\BCC\Core\ServiceLocator::class, 'cache');
         $services->setValue(null, ['bcc.resolve.page_owner_resolver' => new PageOwnerResolver()] + (array) $services->getValue());
-        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [self::PAGE => self::FIRST]);
+        (new \ReflectionProperty(PageOwnerResolver::class, 'ownerCache'))->setValue(null, [self::PAGE => [self::FIRST]]);
     }
 
     protected function tearDown(): void

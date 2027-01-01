@@ -15,6 +15,8 @@
  *  - Downvote reputation gate (trusted/elite only)
  *  - Activity gate (email-verified + at least one content action)
  *  - Duplicate vote check
+ *  - No new downvote after an accepted dispute (page-specific, always live)
+ *  - Enough points earned on BCC for a downvote (VotingPoints, always live)
  *  - Rate limiting
  *
  * Caching:
@@ -38,13 +40,17 @@
 namespace BCC\Trust\Core\Services\Vote;
 
 use BCC\Trust\Core\DTO\VoteEligibilityCacheEntry;
+use BCC\Trust\Core\DTO\VotingPointsDTO;
 use BCC\Trust\Core\Exceptions\VoteEligibilityException;
 use BCC\Trust\Core\Repositories\ReputationRepository;
 use BCC\Trust\Core\Repositories\UserInfoRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
 use BCC\Trust\Core\Security\RateLimiter;
+use BCC\Trust\Core\Services\VotingPoints;
 use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageAccess;
+use BCC\Trust\Core\Support\Permission;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -68,6 +74,7 @@ class VoteEligibilityChecker {
         private readonly VoteRepository       $voteRepo,
         private readonly ReputationRepository $reputationRepo,
         private readonly UserInfoRepository   $userInfoRepo,
+        private readonly VotingPoints         $votingPoints,
     ) {}
 
     /**
@@ -111,17 +118,125 @@ class VoteEligibilityChecker {
         // --- User-level checks: served from cache when available ---
         $this->assertUserLevelEligibility($voterId, $voteType);
 
+        // Before the duplicate check and every counter: a refusal here must
+        // not use up a downvote.
+        self::assertNoDisputeAgainst($voterId, $pageId, $voteType, false);
+
         // --- Vote-specific checks: always live (depend on current vote state) ---
         $existing = $this->voteRepo->get($voterId, $pageId);
         $this->assertNotDuplicate($existing, $voteType);
 
         // --- Counters: always live, never cached ---
         if ($voteType === -1) {
+            // Before the cap: this refusal must not use up a downvote.
+            $this->assertEnoughPoints($voterId);
             $this->enforceDownvoteCap();
         }
         $this->enforceRateLimit();
 
         return $existing;
+    }
+
+    /**
+     * What disputes about the member's own review of this page stop:
+     *   - after one that staff accepted, a new downvote, for good;
+     *   - after deleting a disputed review, every review, for a while;
+     *   - while one is open, every change, whatever the grade.
+     *
+     * Asked for an early answer, and by VoteWriter inside the vote's
+     * transaction ($lock = true), before and after it locks the vote row.
+     * The last one decides. A read that did not run throws past all of them,
+     * and the member is told to try again.
+     *
+     * @return array{accepted: bool, members_only: bool, open: bool, next_review_at: string|null} what was read
+     * @throws VoteEligibilityException
+     * @throws RepositoryReadFailure
+     */
+    public static function assertNoDisputeAgainst(int $voterId, int $pageId, int $voteType, bool $lock): array {
+        $about   = DisputeRepository::aboutReviewOf($voterId, $pageId, $lock);
+        $refusal = self::disputeRefusal($about, $voteType);
+        if ($refusal !== null) {
+            throw $refusal;
+        }
+
+        return $about;
+    }
+
+    /** @param array{accepted: bool, members_only: bool, open: bool, next_review_at: string|null} $about */
+    private static function disputeRefusal(array $about, int $voteType): ?VoteEligibilityException {
+        return match (true) {
+            $voteType === -1 && $about['accepted'] => VoteEligibilityException::downvoteAfterDispute(),
+            $about['next_review_at'] !== null      => VoteEligibilityException::reviewWait((int) strtotime($about['next_review_at'] . ' UTC')),
+            $about['open']                         => VoteEligibilityException::reviewDisputed(),
+            default                                => null,
+        };
+    }
+
+    /**
+     * For the page's card: is the member's own review disputed, and what
+     * would refuse a review of any grade now? Null when it could not be read.
+     *
+     * @return array{disputed: bool, refusal: VoteEligibilityException|null}|null
+     */
+    public function ownReviewState(int $voterId, int $pageId): ?array {
+        try {
+            $about = DisputeRepository::aboutReviewOf($voterId, $pageId, false);
+        } catch (RepositoryReadFailure) {
+            return null; // Logged by the read.
+        }
+
+        return ['disputed' => $about['open'], 'refusal' => self::disputeRefusal($about, 1)];
+    }
+
+    /**
+     * A downvote needs points earned on BCC. Asked live on every downvote:
+     * the 120 s cache keeps only a shortened text, so the reason and the
+     * numbers would be lost on a second try, and a changed minimum would
+     * arrive late.
+     *
+     * @return VotingPointsDTO|null null in test mode, where nobody asks
+     * @throws VoteEligibilityException
+     * @throws RepositoryReadFailure
+     */
+    private function assertEnoughPoints(int $voterId): ?VotingPointsDTO {
+        // Parity with the other user-level gates: only test mode bypasses.
+        if (defined('BCC_TRUST_TEST_MODE') && \BCC_TRUST_TEST_MODE) {
+            return null;
+        }
+
+        $points = $this->votingPoints->forMember($voterId);
+        if (!$points->enough) {
+            throw VoteEligibilityException::pointsRequired($points);
+        }
+        return $points;
+    }
+
+    /**
+     * What a downvote on this page would be told, without trying it: the
+     * same guards as check(), but no counter is used and nothing is cached.
+     *
+     * Only the rules a downvote has on top of any review. The caller asks
+     * `can_review` first. The daily limit is not part of the answer.
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null, points: float|null, minimum: float|null}
+     */
+    public function downvotePermission(int $voterId, int $pageId): array {
+        $points = null;
+        try {
+            if (!defined('BCC_TRUST_TEST_MODE') || !\BCC_TRUST_TEST_MODE) {
+                $this->assertDownvoteEligibility($voterId);
+            }
+            self::assertNoDisputeAgainst($voterId, $pageId, -1, false);
+            $points = $this->assertEnoughPoints($voterId);
+            $entry  = Permission::allow();
+        } catch (VoteEligibilityException $refusal) {
+            $points = $refusal->points;
+            $entry  = Permission::deny($refusal->reason() ?? 'not_allowed', $refusal->getMessage());
+        } catch (RepositoryReadFailure) {
+            $entry = Permission::deny('unavailable', 'Your standing could not be checked right now. Please try again.');
+        }
+
+        return VotingPointsDTO::onEntry($entry, $points);
     }
 
     // -------------------------------------------------------------------------
@@ -316,6 +431,10 @@ class VoteEligibilityChecker {
         }
     }
 
+    /**
+     * @throws VoteEligibilityException
+     * @throws RepositoryReadFailure
+     */
     private function assertNotSelfVote(int $voterId, int $pageId): void {
         // Only BCC_TRUST_TEST_MODE may bypass self-vote. The previous
         // manage_options exemption allowed any admin account to inflate
@@ -324,18 +443,15 @@ class VoteEligibilityChecker {
             return;
         }
 
-        $ownerId = $this->resolvePageOwner($pageId);
+        // Everyone with an owner row counts. A read that failed throws, and
+        // the member is told to try again.
+        $owners = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->ownersOrFail($pageId);
 
-        // Fail CLOSED if the owner resolver returned 0. That means either:
-        //  - PeepSo is inactive and the ServiceLocator returned a NullObject,
-        //  - the page has no owner yet (race with page creation), or
-        //  - the resolver threw and was silently swallowed upstream.
-        // In all three cases we cannot distinguish "not self" from "we
-        // don't know" — the only safe choice is to refuse the vote rather
-        // than let a self-vote slip through a degraded resolver.
-        if ($ownerId <= 0) {
+        // Nobody owns it, for example while it is being created: a review
+        // waits until the page has an owner.
+        if ($owners === []) {
             if (class_exists('\\BCC\\Core\\Log\\Logger')) {
-                \BCC\Core\Log\Logger::warning('[bcc-trust] assertNotSelfVote: resolver returned 0 — failing closed', [
+                \BCC\Core\Log\Logger::warning('[bcc-trust] assertNotSelfVote: the page has no owner — failing closed', [
                     'page_id'  => $pageId,
                     'voter_id' => $voterId,
                 ]);
@@ -343,7 +459,7 @@ class VoteEligibilityChecker {
             throw new VoteEligibilityException('This page is not ready to receive votes.');
         }
 
-        if ($ownerId === $voterId) {
+        if (in_array($voterId, $owners, true)) {
             throw new VoteEligibilityException('Page owner cannot vote on their own page.');
         }
     }
@@ -422,7 +538,8 @@ class VoteEligibilityChecker {
 
         if (!in_array($tier, self::DOWNVOTE_TIERS, true)) {
             throw new VoteEligibilityException(
-                'Only trusted or elite members can downvote.'
+                'Only trusted or elite members can downvote.',
+                VoteEligibilityException::TIER_REQUIRED
             );
         }
 
@@ -433,7 +550,8 @@ class VoteEligibilityChecker {
 
         if (!$hasGithub && !$hasWallet) {
             throw new VoteEligibilityException(
-                'Identity verification required for downvoting.'
+                'Identity verification required for downvoting.',
+                VoteEligibilityException::VERIFICATION_REQUIRED
             );
         }
     }
@@ -547,9 +665,5 @@ class VoteEligibilityChecker {
             BCC_TRUST_RATE_WINDOW_DEFAULT,
             'Too many reviews. Please wait a moment and try again.'
         );
-    }
-
-    private function resolvePageOwner(int $pageId): int {
-        return \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->getPageOwner($pageId);
     }
 }

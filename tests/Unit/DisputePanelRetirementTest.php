@@ -11,7 +11,9 @@ use BCC\Trust\Rank\Support\RankScoringConfig;
 use BCC\Trust\Tests\Stubs\InMemoryBallotRepository;
 use BCC\Trust\Tests\Stubs\InMemoryPollRepository;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
+use BCC\Trust\Tests\Stubs\StoredPointsRepository;
 use BCC\Trust\Tests\Stubs\StubClusterFindingsRepository;
+use BCC\Trust\Tests\Stubs\StubSuspensions;
 use BCC\Trust\Tests\Stubs\TestableDisputeVoteService;
 use BCC\Trust\Tests\Stubs\TestPollService;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -19,6 +21,7 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
 require_once __DIR__ . '/../Stubs/poll-engine-stubs.php';
+require_once __DIR__ . '/../Stubs/voting-points-stubs.php';
 require_once __DIR__ . '/../Stubs/dispute-vote-stubs.php';
 
 /**
@@ -40,12 +43,10 @@ require_once __DIR__ . '/../Stubs/dispute-vote-stubs.php';
  *   - Apprentice+ (missing rank row) and Neutral+ (tier below neutral)
  *     fail closed; fraud hard-block fails closed;
  *   - choice vocabulary maps uphold→for / reject→against;
- *   - poll outcomes map passed→accepted, failed→rejected, and
- *     inconclusive→timeout_no_quorum (the no-consequence terminal —
- *     DisputeResolverTest pins that executeAdjudication never invokes
- *     the adjudicator for it);
+ *   - a closed poll, whatever its outcome, only hands the dispute to
+ *     staff (reviewing → awaiting_staff);
  *   - C10: the viewer state for an OPEN dispute vote carries no tally
- *     keys.
+ *     keys, and a closed one shows no result before staff decided.
  */
 final class DisputePanelRetirementTest extends TestCase
 {
@@ -77,7 +78,9 @@ final class DisputePanelRetirementTest extends TestCase
                 $this->polls,
                 $this->ballots,
                 new StubClusterFindingsRepository(),
-                $config
+                $config,
+                StoredPointsRepository::enoughForAll()->points(),
+                new StubSuspensions()
             ),
             $this->polls,
             $config
@@ -316,46 +319,199 @@ final class DisputePanelRetirementTest extends TestCase
 
     // ── outcome mapping (single resolution path) ─────────────────────
 
-    public function testPassedPollEnqueuesAcceptedThroughExistingMachinery(): void
+    /** @return list<array{0: string}> */
+    public static function pollOutcomes(): array
     {
-        $this->openDisputePoll();
-
-        $this->service->onPollClosed(9, 'passed', 'dispute', 'dispute', self::DISPUTE_ID);
-
-        self::assertSame(
-            [[self::DISPUTE_ID, self::VOTE_ID, self::PAGE_ID, self::VOTER_ID, self::REPORTER_ID, 'accepted']],
-            $this->service->enqueued,
-            'passed → accepted through the existing async-resolve args'
-        );
+        return [['passed'], ['failed'], ['inconclusive']];
     }
 
-    public function testFailedPollEnqueuesRejected(): void
+    #[DataProvider('pollOutcomes')]
+    public function testAClosedPollOnlyHandsTheDisputeToStaff(string $outcome): void
     {
-        $this->openDisputePoll();
+        $pollId = $this->closedDisputePoll($outcome);
 
-        $this->service->onPollClosed(9, 'failed', 'dispute', 'dispute', self::DISPUTE_ID);
+        $this->service->onPollClosed($pollId, $outcome, 'dispute', 'dispute', self::DISPUTE_ID);
 
-        self::assertSame('rejected', $this->service->enqueued[0][5]);
+        self::assertSame([self::DISPUTE_ID], $this->service->moved);
+        self::assertSame([self::DISPUTE_ID], $this->service->staffTold);
     }
 
-    public function testInconclusivePollAppliesNoConsequence(): void
+    public function testAPollThatIsStillOpenInTheDatabaseHandsNothingOver(): void
+    {
+        $pollId = $this->openDisputePoll();
+
+        $this->service->onPollClosed($pollId, 'passed', 'dispute', 'dispute', self::DISPUTE_ID);
+
+        self::assertSame([], $this->service->moved);
+    }
+
+    public function testAnUnreadablePollHandsNothingOver(): void
+    {
+        $pollId = $this->closedDisputePoll('passed');
+        $this->polls->latestReadFails = true;
+
+        $this->service->onPollClosed($pollId, 'passed', 'dispute', 'dispute', self::DISPUTE_ID);
+
+        self::assertSame([], $this->service->moved);
+    }
+
+    public function testStaffAreToldOnlyByTheCallThatMovedTheDispute(): void
+    {
+        $pollId = $this->closedDisputePoll('passed');
+        $this->service->moveResult = false;
+
+        $this->service->onPollClosed($pollId, 'passed', 'dispute', 'dispute', self::DISPUTE_ID);
+
+        self::assertSame([self::DISPUTE_ID], $this->service->moved);
+        self::assertSame([], $this->service->staffTold);
+    }
+
+    public function testTheBackstopHandsAClosedPollToStaff(): void
+    {
+        $this->closedDisputePoll('passed');
+
+        $this->service->reconcileReviewingDispute(self::DISPUTE_ID);
+
+        self::assertSame([self::DISPUTE_ID], $this->service->moved);
+        self::assertSame([self::DISPUTE_ID], $this->service->staffTold);
+    }
+
+    public function testTheBackstopLeavesAnOpenPollAlone(): void
     {
         $this->openDisputePoll();
 
-        $this->service->onPollClosed(9, 'inconclusive', 'dispute', 'dispute', self::DISPUTE_ID);
+        $this->service->reconcileReviewingDispute(self::DISPUTE_ID);
 
-        // timeout_no_quorum is the no-consequence terminal:
-        // DisputeResolver::executeAdjudication early-returns on it (no
-        // adjudicator call, no reporter penalty) — pinned by
-        // DisputeResolverTest::testTimeoutNoQuorumDoesNotCallAdjudicator.
-        self::assertSame('timeout_no_quorum', $this->service->enqueued[0][5]);
+        self::assertSame([], $this->service->moved);
+        self::assertCount(1, $this->polls->rows);
+    }
+
+    public function testTheBackstopOpensAMissingPoll(): void
+    {
+        $this->service->reconcileReviewingDispute(self::DISPUTE_ID);
+
+        self::assertSame([], $this->service->moved);
+        self::assertCount(1, $this->polls->rows);
+    }
+
+    public function testTheBackstopOpensNoSecondPollWhenTheReadFails(): void
+    {
+        $this->closedDisputePoll('passed');
+        $this->polls->latestReadFails = true;
+
+        try {
+            $this->service->reconcileReviewingDispute(self::DISPUTE_ID);
+            self::fail('a failed read must not pass as "no poll"');
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        }
+
+        self::assertSame([], $this->service->moved);
+        self::assertCount(1, $this->polls->rows);
     }
 
     public function testForeignPollTypesAreIgnored(): void
     {
         $this->service->onPollClosed(9, 'passed', 'hall', 'page', self::PAGE_ID);
 
-        self::assertSame([], $this->service->enqueued);
+        self::assertSame([], $this->service->moved);
+    }
+
+    // ── a closed vote shows a result only after the staff decision ───
+
+    /** @return array<string, array{0: string}> */
+    public static function openStatuses(): array
+    {
+        return ['not moved yet' => ['reviewing'], 'waiting for staff' => ['awaiting_staff']];
+    }
+
+    #[DataProvider('openStatuses')]
+    public function testNoResultAndNoCountsBeforeStaffDecided(string $status): void
+    {
+        $this->closedDisputePoll('passed');
+        $this->service->databaseStatus = $status;
+
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+
+        self::assertSame('closed', $state['status']);
+        self::assertTrue($state['awaiting_staff']);
+        self::assertArrayNotHasKey('outcome', $state);
+        self::assertArrayNotHasKey('tally', $state);
+    }
+
+    public function testNoResultWhenTheStatusCannotBeRead(): void
+    {
+        $this->closedDisputePoll('passed');
+        $this->service->statusReadFails = true;
+
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+
+        self::assertFalse($state['awaiting_staff']);
+        self::assertArrayNotHasKey('outcome', $state);
+        self::assertArrayNotHasKey('tally', $state);
+    }
+
+    /** @return array<string, array{0: string, 1: string}> */
+    public static function decisions(): array
+    {
+        return [
+            'accepted'    => ['accepted', 'upheld'],
+            'rejected'    => ['rejected', 'rejected'],
+            'no decision' => ['timeout_no_quorum', 'inconclusive'],
+        ];
+    }
+
+    #[DataProvider('decisions')]
+    public function testTheOutcomeIsTheStaffDecisionNotTheVote(string $status, string $shown): void
+    {
+        // Members voted "failed"; the shown outcome follows the dispute.
+        $this->closedDisputePoll('failed');
+        $this->service->databaseStatus = $status;
+
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+
+        self::assertFalse($state['awaiting_staff']);
+        self::assertSame($shown, $state['outcome']);
+        self::assertFalse($state['downvote_gone']);
+        self::assertSame(['counted_voters', 'weight_uphold', 'weight_reject'], array_keys($state['tally']));
+    }
+
+    public function testTheAnswerSaysWhenTheDownvoteWasAlreadyGone(): void
+    {
+        $this->closedDisputePoll('passed');
+        $this->service->databaseStatus = 'accepted';
+        $this->service->downvoteGone   = true;
+
+        self::assertTrue($this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID)['downvote_gone']);
+
+        // Not known: then no result either, rather than a wrong one.
+        $this->service->downvoteGone = null;
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+        self::assertSame([], array_intersect(['outcome', 'tally', 'downvote_gone'], array_keys($state)));
+    }
+
+    public function testADismissedDisputeShowsNoResult(): void
+    {
+        $this->closedDisputePoll('passed');
+        $this->service->databaseStatus = 'dismissed';
+
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+
+        self::assertFalse($state['awaiting_staff']);
+        self::assertNull($state['outcome']);
+        self::assertFalse($state['review_deleted']);
+    }
+
+    public function testTheAnswerSaysWhenTheReviewWasDeleted(): void
+    {
+        $this->closedDisputePoll('inconclusive');
+        $this->service->databaseStatus  = 'dismissed';
+        $this->service->endedByDeletion = true;
+
+        $state = $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID);
+        self::assertSame([null, true], [$state['outcome'], $state['review_deleted']]);
+
+        $this->service->endedByDeletion = null;
+        self::assertArrayNotHasKey('review_deleted', $this->service->viewerState(self::DISPUTE_ID, self::RANKED_ID));
     }
 
     // ── C10: open vote exposes no tallies ────────────────────────────
@@ -371,17 +527,32 @@ final class DisputePanelRetirementTest extends TestCase
         self::assertArrayNotHasKey('tally', $state);
         self::assertArrayNotHasKey('outcome', $state);
         self::assertSame(
-            ['dispute_id', 'status', 'opened_at', 'binding_earliest_at', 'expires_at', 'viewer'],
+            ['dispute_id', 'status', 'opened_at', 'binding_earliest_at', 'expires_at', 'viewer', 'case'],
             array_keys($state),
             'C10: an open vote exposes windows + own ballot facts ONLY'
         );
         self::assertSame(
-            ['my_choice', 'my_effective_weight', 'can_change', 'can_withdraw'],
+            ['my_choice', 'my_effective_weight', 'can_change', 'can_withdraw', 'changes_left', 'next_action_at', 'can_vote'],
             array_keys($state['viewer'])
         );
     }
 
     // ── helpers ──────────────────────────────────────────────────────
+
+    /** Ten counted voters, RANKED_ID one of them: a result they may see, counts included. */
+    private function closedDisputePoll(string $outcome): int
+    {
+        $pollId = $this->openDisputePoll();
+        for ($i = 0; $i < 10; $i++) {
+            $id = $this->ballots->insert($pollId, self::RANKED_ID + $i, 'against', [
+                'rank_slug' => 'apprentice', 'maturity' => 1.0, 'rank_multiplier' => 1.0, 'trust_multiplier' => 1.0,
+                'trust_score' => 50.0, 'fraud_discount' => 1.0, 'effective_weight' => 1.0,
+            ], 0, '2026-11-01 12:00:00', '2026-11-01 12:00:00');
+            $this->ballots->recordClosureAudit($pollId, $id, null, null, 1.0, true);
+        }
+        self::assertTrue($this->polls->close($pollId, $outcome, '2026-12-01 12:00:00'));
+        return $pollId;
+    }
 
     private function openDisputePoll(): int
     {

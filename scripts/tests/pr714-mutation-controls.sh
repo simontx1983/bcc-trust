@@ -243,7 +243,7 @@ control 8 "ERC-1155 absent index row treated as zero" "$HOLDINGS" \
   -
 
 control 9 "EVM unsupported list cached as complete empty" "$HOLDINGS" \
-  "s = s.replace(\"            return ['items' => [], 'truncated' => false, 'complete' => false];\n        }\", \"            \$empty = ['items' => [], 'truncated' => false, 'complete' => true];\n            set_transient(\$cacheKey, \$empty, self::CACHE_TTL);\n            return \$empty;\n        }\")" \
+  "s = s.replace(\"            return ['items' => [], 'truncated' => false, 'complete' => false, 'read_failed' => false];\n        }\", \"            \$empty = ['items' => [], 'truncated' => false, 'complete' => true, 'read_failed' => false];\n            set_transient(\$cacheKey, \$empty, self::CACHE_TTL);\n            return \$empty;\n        }\")" \
   "testADriverWithoutAHoldingsListNeverCachesACompleteEmptyWalk" \
   -
 
@@ -375,6 +375,23 @@ control 32 "A holding seen between the zeros does not start over" "$REVOKE" \
 control 33 "The ERC-1155 provider zero is not marked as lagging" "$HOLDINGS" \
   "s = s.replace('?->fromLaggingSource()', '')" \
   "testAnErc1155SellerTheProviderShowsHoldingNoneIsIneligible|testAFirstProviderZeroKeepsTheMemberAndBooksTheSecondLook" \
+  -
+
+# ── No verified wallet on the chain is proof by itself ──────────────────
+
+control 34 "A failed wallet read counts as nobody having one" "$REVOKE" \
+  "s = s.replace('            return []; // Logged where it failed.', '            return \$userIds;')" \
+  "testNobodyGoesWhenTheChainItselfIsInDoubt|testTheSweepNeverRemovesAMemberOnAWalletReadFailure" \
+  -
+
+control 35 "The gate's chain id is trusted against its collection's" "$REVOKE" \
+  "s = s.replace('        return \$collection === null || (int) (\$collection->chain_id ?? 0) === \$config->chainId', '        return true')" \
+  "testNobodyGoesWhenTheChainItselfIsInDoubt" \
+  -
+
+control 36 "No second look right before the removal" "$REVOKE" \
+  "s = s.replace('            if (self::membersWithoutWallet([\$userId], \$chainId) === []) {', '            if (false) {')" \
+  "testAWalletLinkedWhileThePageIsWorkedOnKeepsItsMember" \
   -
 
 echo "──────────────────────────────────────────────────────────────"

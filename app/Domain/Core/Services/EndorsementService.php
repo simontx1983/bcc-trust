@@ -40,12 +40,12 @@
 namespace BCC\Trust\Core\Services;
 
 use BCC\Trust\Core\Repositories\AttestationRepository;
+use BCC\Trust\Core\Support\MemberTargetAccess;
 use BCC\Trust\Core\Support\PageAccess;
 use BCC\Trust\Core\Support\PrivacySettings;
 use BCC\Trust\Core\Support\ProfileAccess;
 use BCC\Trust\Core\Support\PublicIdentity;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
-use BCC\Trust\Core\Services\PeepSoPageResolver;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -93,13 +93,9 @@ class EndorsementService {
             return ['allowed' => false, 'unlock_hint' => 'Sign in to vouch.', 'reason_code' => 'auth_required'];
         }
 
-        // Self-endorse blocked except in BCC_TRUST_TEST_MODE.
-        $testMode = defined('BCC_TRUST_TEST_MODE') && \BCC_TRUST_TEST_MODE;
-        if (!$testMode) {
-            $pageOwnerId = PeepSoPageResolver::getOwnerId($pageId);
-            if ($pageOwnerId === $viewerId) {
-                return ['allowed' => false, 'unlock_hint' => "You can't vouch for your own page.", 'reason_code' => 'self_action_blocked'];
-            }
+        $ownPage = self::ownPageGate($viewerId, $pageId);
+        if ($ownPage !== null) {
+            return $ownPage;
         }
 
         // Viewer-level gate: the vouch tier gate (Neutral standing), shared
@@ -111,6 +107,25 @@ class EndorsementService {
         }
 
         return ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
+    }
+
+    /**
+     * Nobody vouches for their own page: the answer of the write
+     * (AttestationService::assertNotSelfTarget()). Null when it isn't theirs,
+     * and under BCC_TRUST_TEST_MODE.
+     *
+     * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null}|null
+     */
+    private static function ownPageGate(int $viewerId, int $pageId): ?array {
+        if (defined('BCC_TRUST_TEST_MODE') && \BCC_TRUST_TEST_MODE) {
+            return null;
+        }
+
+        return match (\BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->isOwnPage($pageId, $viewerId)) {
+            true  => ['allowed' => false, 'unlock_hint' => "You can't vouch for your own page.", 'reason_code' => 'self_action_blocked'],
+            null  => ['allowed' => false, 'unlock_hint' => MemberTargetAccess::UNAVAILABLE_MESSAGE, 'reason_code' => 'unavailable'],
+            false => null,
+        };
     }
 
     /**
@@ -153,12 +168,6 @@ class EndorsementService {
      * Per-page gate order is unchanged relative to getEndorseEligibility:
      * self-check first, then the memoized viewer-gate result.
      *
-     * The self-check resolves owners through PageOwnerResolver — the
-     * same canonical source getEndorseEligibility reaches via
-     * PeepSoPageResolver::getOwnerId (PeepSo member_owner first,
-     * post_author fallback) — batched once via primeOwnerCache so the
-     * per-page lookups are cache hits.
-     *
      * Anon viewers get an empty map (per the PageCardPrefetcher bundle
      * contract); the per-card consumer falls back to
      * getEndorseEligibility, which short-circuits to the auth_required
@@ -173,17 +182,12 @@ class EndorsementService {
             return [];
         }
 
-        $testMode = defined('BCC_TRUST_TEST_MODE') && \BCC_TRUST_TEST_MODE;
         $viewerGate = $this->resolveViewerVouchGate($viewerId);
         $allowed = ['allowed' => true, 'unlock_hint' => null, 'reason_code' => null];
 
-        // Canonical owner resolution, batched (1-3 queries for the whole
-        // page) — keeps the self-check on the same PeepSo-first source
-        // getEndorseEligibility uses via PeepSoPageResolver::getOwnerId.
-        $ownerResolver = \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver();
-        if (!$testMode) {
-            $ownerResolver->primeOwnerCache($pageIds);
-        }
+        // The own-page check asks for each page's author and owners: read once.
+        _prime_post_caches($pageIds, false, false);
+        \BCC\Trust\Core\Plugin::instance()->pageOwnerResolver()->primeOwnerCache($pageIds);
 
         $out = [];
         foreach ($pageIds as $pageId) {
@@ -192,21 +196,8 @@ class EndorsementService {
                 continue;
             }
 
-            // Self-endorse blocked except in BCC_TRUST_TEST_MODE —
-            // same first position it holds in getEndorseEligibility.
-            if (!$testMode) {
-                $ownerId = $ownerResolver->getPageOwner($pageId);
-                if ($ownerId === $viewerId) {
-                    $out[$pageId] = [
-                        'allowed' => false,
-                        'unlock_hint' => "You can't vouch for your own page.",
-                        'reason_code' => 'self_action_blocked',
-                    ];
-                    continue;
-                }
-            }
-
-            $out[$pageId] = $viewerGate ?? $allowed;
+            // The own-page check first, as in getEndorseEligibility().
+            $out[$pageId] = self::ownPageGate($viewerId, $pageId) ?? $viewerGate ?? $allowed;
         }
 
         return $out;

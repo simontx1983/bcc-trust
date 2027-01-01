@@ -81,6 +81,28 @@ namespace {
             /** @var list<string> every fetcher method actually called */
             public static array $fetcherCalls = [];
 
+            /** @var list<object> the member's verified wallets */
+            public static array $wallets = [];
+
+            /** True when the wallet read should fail. */
+            public static bool $walletReadFails = false;
+
+            /** False for a driver that cannot list a wallet at all. */
+            public static bool $canList = true;
+
+            /**
+             * Builds the fetcher for a chain; null = the scripted one.
+             *
+             * @var null|callable(object): object
+             */
+            public static $fetcherFor = null;
+
+            /** @var list<object> the verified collections of every chain */
+            public static array $verified = [];
+
+            /** @var array<string, int> how often each limit was asked */
+            public static array $throttled = [];
+
             public static function reset(): void
             {
                 self::$transients      = [];
@@ -90,6 +112,12 @@ namespace {
                 self::$countAnswer     = null;
                 self::$countIsUnknown  = false;
                 self::$fetcherCalls    = [];
+                self::$wallets         = [];
+                self::$walletReadFails = false;
+                self::$canList         = true;
+                self::$fetcherFor      = null;
+                self::$verified        = [];
+                self::$throttled       = [];
             }
         }
     }
@@ -127,6 +155,62 @@ namespace {
         function is_wp_error($thing): bool
         {
             return $thing instanceof \WP_Error;
+        }
+    }
+
+    if (!function_exists('apply_filters')) {
+        /**
+         * @param mixed $value
+         * @return mixed
+         */
+        function apply_filters(string $hook, $value, ...$args)
+        {
+            return $value;
+        }
+    }
+
+    if (!class_exists('WP_REST_Request', false)) {
+        class WP_REST_Request
+        {
+            /** @param array<string, mixed> $params */
+            public function __construct(private array $params = [])
+            {
+            }
+
+            /** @return mixed */
+            public function get_param(string $key)
+            {
+                return $this->params[$key] ?? null;
+            }
+        }
+    }
+
+    if (!class_exists('WP_REST_Response', false)) {
+        class WP_REST_Response
+        {
+            /** @var array<string, string> */
+            public array $headers = [];
+
+            /** @param mixed $data */
+            public function __construct(public $data = null, public int $status = 200)
+            {
+            }
+
+            /** @return mixed */
+            public function get_data()
+            {
+                return $this->data;
+            }
+
+            public function get_status(): int
+            {
+                return $this->status;
+            }
+
+            public function header(string $key, string $value, bool $replace = true): void
+            {
+                $this->headers[$key] = $value;
+            }
         }
     }
 
@@ -246,7 +330,8 @@ namespace BCC\Trust\Onchain\Fetchers {
             {
                 \BccHoldingsWorld::$fetcherCalls[] = 'supports_feature:' . $feature;
 
-                return $feature === 'holdings_list';
+                return $feature === 'holdings_count'
+                    || ($feature === 'holdings_list' && \BccHoldingsWorld::$canList);
             }
 
             /** @return array<string, mixed> */
@@ -282,7 +367,9 @@ namespace BCC\Trust\Onchain\Factories {
 
             public static function make_for_chain(object $chain): object
             {
-                return new \BCC\Trust\Onchain\Fetchers\BccScriptedFetcher();
+                return \BccHoldingsWorld::$fetcherFor !== null
+                    ? (\BccHoldingsWorld::$fetcherFor)($chain)
+                    : new \BCC\Trust\Onchain\Fetchers\BccScriptedFetcher();
             }
         }
     }
@@ -293,7 +380,17 @@ namespace BCC\Trust\Onchain\Repositories {
         final class WalletRepository
         {
             /** @return list<object> */
-            public static function getForUser(int $userId, ?string $slug = null, bool $verifiedOnly = false): array
+            public static function getForUserOrThrow(int $userId, ?string $slug = null, bool $verifiedOnly = false): array
+            {
+                if (\BccHoldingsWorld::$walletReadFails) {
+                    throw new RepositoryReadFailure('WalletRepository', 'getForUserOrThrow', 'scripted');
+                }
+
+                return \BccHoldingsWorld::$wallets;
+            }
+
+            /** @return array<int, string> */
+            public static function getHoldingsRefreshForUser(int $userId): array
             {
                 return [];
             }
@@ -323,13 +420,14 @@ namespace BCC\Trust\Onchain\Repositories {
                 self::$chains = [];
             }
 
-            public static function seed(int $id, string $slug, string $chainType): void
+            public static function seed(int $id, string $slug, string $chainType, bool $active = true): void
             {
                 self::$chains[$id] = (object) [
                     'id'         => $id,
                     'slug'       => $slug,
                     'chain_type' => $chainType,
                     'rest_url'   => 'https://cosmos-api.polkachu.com',
+                    'is_active'  => $active ? '1' : '0',
                 ];
             }
 
@@ -364,6 +462,95 @@ namespace BCC\Trust\Onchain\Repositories {
             public static function countVisibleByContract(int $chainId, string $contract, array $walletLinkIds): array
             {
                 return self::$byWallet;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Repositories {
+    if (!class_exists(ChainCheckpointRepository::class, false)) {
+        final class ChainCheckpointRepository
+        {
+            public const STATE_HEALTHY      = 'healthy';
+            public const STATE_DEGRADED     = 'degraded';
+            public const STATE_BREAKER_OPEN = 'breaker_open';
+
+            public static function get(int $chainId): ?object
+            {
+                return null;
+            }
+        }
+    }
+
+    if (!class_exists(CollectionRepository::class, false)) {
+        final class CollectionRepository
+        {
+            /**
+             * @param  list<string> $contracts
+             * @return array<string, bool>
+             */
+            public static function verifiedMapForContracts(int $chainId, array $contracts): array
+            {
+                return array_fill_keys($contracts, true);
+            }
+
+            /** @return array<int, object> */
+            public static function listVerifiedByChainOrThrow(int $chainId, int $limit): array
+            {
+                return array_slice(\BccHoldingsWorld::$verified, 0, $limit);
+            }
+
+            public static function findTokenStandardOrThrow(int $chainId, string $contract): ?string
+            {
+                return null;
+            }
+        }
+    }
+
+    if (!class_exists(NftSelectionRepository::class, false)) {
+        final class NftSelectionRepository
+        {
+            /** @return array<string, bool> */
+            public static function selectedKeysForUser(int $userId): array
+            {
+                return [];
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Onchain\Controllers {
+    if (!function_exists(__NAMESPACE__ . '\\get_current_user_id')) {
+        function get_current_user_id(): int
+        {
+            return 7;
+        }
+    }
+}
+
+namespace BCC\Core\Security {
+    if (!class_exists(__NAMESPACE__ . '\\Throttle', false)) {
+        final class Throttle
+        {
+            public static function allow(string $action, int $limit = 10, int $window = 60, ?string $key = null): bool
+            {
+                \BccHoldingsWorld::$throttled[$action] = (\BccHoldingsWorld::$throttled[$action] ?? 0) + 1;
+
+                return \BccHoldingsWorld::$throttled[$action] <= $limit;
+            }
+        }
+    }
+}
+
+namespace BCC\Trust\Core\Support {
+    // ApiResponse::ok() reads this; keep it DB-free.
+    if (!class_exists(__NAMESPACE__ . '\\ReactionTypeRegistry', false)) {
+        class ReactionTypeRegistry
+        {
+            /** @return array<string, int|null> */
+            public static function all(): array
+            {
+                return [];
             }
         }
     }

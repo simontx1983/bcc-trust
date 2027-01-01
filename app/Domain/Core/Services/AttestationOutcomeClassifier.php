@@ -22,23 +22,26 @@
  *   - disputed-and-upheld (NEGATIVE) → the target's score-row page had a
  *     vote-dispute that resolved 'rejected' after the cast. goodness = 0.0.
  *   - disputed-and-dismissed (VINDICATED) → a dispute resolved
- *     accepted / dismissed / timeout_no_quorum after the cast. goodness = 1.0.
+ *     'accepted' after the cast. goodness = 1.0.
  *   - further attestations (POSITIVE) → no upheld dispute AND ≥1 DISTINCT
  *     OTHER attestor cast on the target after the cast. goodness = 1.0.
  *   - clean & active (MILD POSITIVE) → no dispute, no further attestors.
  *     goodness = 0.5.
  *
+ * A dispute that ended without anybody judging it is IGNORED, as if there
+ * had been none: 'timeout_no_quorum' ("No decision") and 'dismissed' (one of
+ * the accounts was deleted).
+ *
  * ── DISPUTE DIRECTION IS LOAD-BEARING ───────────────────────────────────────
  * A vote-dispute contests a DOWNVOTE against the target. Per the
- * DisputeStatus enum (community poll since Rank Phase 6), 'accepted'
- * means the community ACCEPTED the dispute → the downvote is removed →
- * the target is VINDICATED; 'rejected' means the community REJECTED the
- * dispute → the downvote STANDS → the target's negative mark is UPHELD.
+ * DisputeStatus enum (members vote, staff confirm), 'accepted' means the
+ * dispute was ACCEPTED → the downvote is removed → the target is
+ * VINDICATED; 'rejected' means the dispute was REJECTED → the downvote STANDS → the target's negative mark is UPHELD.
  * So for an attestor who BACKED that target:
  *
  *      dispute 'rejected'  ⇒  target's negative mark UPHELD  ⇒  NEGATIVE
  *      dispute 'accepted'  ⇒  target VINDICATED              ⇒  POSITIVE
- *      'dismissed' / 'timeout_no_quorum'                     ⇒  POSITIVE (vindicated)
+ *      'dismissed' / 'timeout_no_quorum'                     ⇒  ignored
  *
  * This mapping is isolated to the single documented, filterable spot
  * {@see disputeOutcomeFor} so the direction can never silently flip.
@@ -179,6 +182,11 @@ final class AttestationOutcomeClassifier
      *      protection from step 1's chronological order);
      *   5. weighted-average via {@see computeReliability} + tally track_record.
      *
+     * With $throwOnReadFailure a failed read in steps 1, 3 or 4 throws instead
+     * of counting as "nothing there". The nightly sweep sets it because it
+     * SAVES the result; the live reads don't, so a page still loads.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      * @return array{
      *   reliability: float,
      *   counted: int,
@@ -195,14 +203,14 @@ final class AttestationOutcomeClassifier
      *   }
      * }
      */
-    public function classifyForAttestor(int $userId): array
+    public function classifyForAttestor(int $userId, bool $throwOnReadFailure = false): array
     {
         $empty = self::emptyResult();
         if ($userId <= 0) {
             return $empty;
         }
 
-        $attestations = $this->attestationRepo->listActiveByAttestor($userId);
+        $attestations = $this->attestationRepo->listActiveByAttestor($userId, 5000, $throwOnReadFailure);
         if ($attestations === []) {
             return $empty;
         }
@@ -240,7 +248,7 @@ final class AttestationOutcomeClassifier
         }
         $disputesByPage = $pageIdSet === []
             ? []
-            : DisputeRepository::listResolvedForPages(array_keys($pageIdSet));
+            : DisputeRepository::listResolvedForPages(array_keys($pageIdSet), $throwOnReadFailure);
 
         $rows     = [];
         // Slice 4 sub-track row subsets, same row shape as $rows so they feed
@@ -277,7 +285,8 @@ final class AttestationOutcomeClassifier
                 $att->target_kind,
                 $att->target_id,
                 $userId,
-                $this->attestationRepo
+                $this->attestationRepo,
+                $throwOnReadFailure
             );
 
             switch ($outcome) {
@@ -359,7 +368,8 @@ final class AttestationOutcomeClassifier
         string $targetKind,
         int $targetId,
         int $attestorUserId,
-        AttestationRepository $attestationRepo
+        AttestationRepository $attestationRepo,
+        bool $throwOnReadFailure
     ): string {
         $disputeOutcome = self::disputeOutcomeFor($disputes, $castCreatedAt);
         if ($disputeOutcome !== null) {
@@ -371,7 +381,8 @@ final class AttestationOutcomeClassifier
             $targetKind,
             $targetId,
             $attestorUserId,
-            $castCreatedAt
+            $castCreatedAt,
+            $throwOnReadFailure
         );
         return $others > 0 ? self::OUTCOME_FURTHER_ATTEST : self::OUTCOME_CLEAN_ACTIVE;
     }
@@ -388,8 +399,9 @@ final class AttestationOutcomeClassifier
      *
      * Direction (LOAD-BEARING — see class docblock):
      *   - 'rejected'  → target's negative mark UPHELD → OUTCOME_DISPUTED_UPHELD
-     *   - 'accepted' / 'dismissed' / 'timeout_no_quorum'
-     *                 → target VINDICATED → OUTCOME_DISPUTED_DISMISSED
+     *   - 'accepted'  → target VINDICATED → OUTCOME_DISPUTED_DISMISSED
+     *   - 'dismissed' / 'timeout_no_quorum' → nobody judged it, so it counts
+     *                 for or against nobody
      *
      * @param list<object{status: string, resolved_at: string}> $disputes
      */
@@ -405,11 +417,7 @@ final class AttestationOutcomeClassifier
                 // Negative mark upheld — dominates immediately.
                 return self::OUTCOME_DISPUTED_UPHELD;
             }
-            if (
-                $d->status === DisputeStatus::ACCEPTED
-                || $d->status === DisputeStatus::DISMISSED
-                || $d->status === DisputeStatus::TIMEOUT_NO_QUORUM
-            ) {
+            if ($d->status === DisputeStatus::ACCEPTED) {
                 $sawVindicating = true;
             }
         }

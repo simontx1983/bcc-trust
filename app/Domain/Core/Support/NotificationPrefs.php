@@ -88,6 +88,7 @@ final class NotificationPrefs
         NotificationType::VALIDATOR_TEAM_INVITED,
         NotificationType::VALIDATOR_TEAM_ENDED,
         NotificationType::REVIEW_REPLY,
+        NotificationType::CONTENT_REPORT_FILED,
     ];
 
     /**
@@ -165,6 +166,7 @@ final class NotificationPrefs
         'bell_bcc_validator_team_invited'                    => true,
         'bell_bcc_validator_team_ended'                      => true,
         'bell_bcc_review_reply'                              => true,
+        'bell_bcc_content_report_filed'                      => true,
         'push_master'                                        => false,
         'push_event_review'                                  => true,
         'push_event_dispute_outcome'                         => true,

@@ -9,7 +9,9 @@ use BCC\Trust\Core\Services\BlogCoverImageWriter;
 use BCC\Trust\Core\Support\ApiResponse;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\OperatorProfileRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Services\ValidatorPageOperatorAuthority;
+use BCC\Trust\Onchain\Support\OperatorLinkRules;
 use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use WP_REST_Request;
 use WP_REST_Response;
@@ -102,7 +104,11 @@ final class OperatorProfileEndpoint
         }
 
         $repository = new OperatorProfileRepository();
-        $profile    = $repository->findProfileForUser($userId);
+        try {
+            $profile = $repository->findProfileForUser($userId);
+        } catch (RepositoryReadFailure) {
+            return self::unreadable();
+        }
         $claims     = ClaimRepository::listVerifiedValidatorPagesForUser($userId, self::MAX_PAGES);
         $pageIds    = [];
         foreach ($claims as $claim) {
@@ -111,8 +117,12 @@ final class OperatorProfileEndpoint
                 $pageIds[] = $pageId;
             }
         }
-        $overrides = $repository->findOverridesForUser($userId, $pageIds);
-        $items     = [];
+        try {
+            $overrides = $repository->findOverridesForUser($userId, $pageIds);
+        } catch (RepositoryReadFailure) {
+            return self::unreadable();
+        }
+        $items = [];
 
         foreach ($claims as $claim) {
             $pageId = isset($claim->page_id) && (int) $claim->page_id > 0
@@ -133,7 +143,7 @@ final class OperatorProfileEndpoint
                     'id'      => (int) $claim->validator_id,
                     'moniker' => ValidatorDisplayName::shown($claim->moniker ?? null, (string) $claim->operator_address, (string) ($claim->page_title ?? '')),
                 ],
-                'overrides' => $pageOverrides,
+                'overrides' => self::withLinkList($pageOverrides),
                 'effective' => self::effectiveProfile($profile, $pageOverrides),
             ];
         }
@@ -143,6 +153,12 @@ final class OperatorProfileEndpoint
             'pages'       => $items,
             'total'       => count($items),
             'limit'       => self::MAX_PAGES,
+            // The website's form counts with these, so they have one home.
+            'link_limits' => [
+                'max'       => OperatorLinkRules::MAX_LINKS,
+                'label_max' => OperatorLinkRules::LABEL_MAX,
+                'url_max'   => OperatorLinkRules::URL_MAX,
+            ],
             // Set only while staff have the operator's profile hidden.
             'hidden_at'   => self::isoUtc($profile['hidden_at'] ?? null),
             'permissions' => ['can_edit' => self::canEdit($userId, $claims !== [])],
@@ -305,7 +321,12 @@ final class OperatorProfileEndpoint
         $attachmentId = (int) $result['attachment_id'];
         // Read the outgoing id BEFORE the write; after it, the row no
         // longer remembers what this upload replaced.
-        $previousId = self::currentLogoAttachmentId($userId);
+        try {
+            $previousId = self::currentLogoAttachmentId($userId);
+        } catch (RepositoryReadFailure) {
+            wp_delete_attachment($attachmentId, true);
+            return self::unreadable();
+        }
 
         if (!(new OperatorProfileRepository())->setLogoAttachment($userId, $attachmentId)) {
             wp_delete_attachment($attachmentId, true);
@@ -344,7 +365,11 @@ final class OperatorProfileEndpoint
             return self::privateError('bcc_forbidden', 'A verified validator operator claim is required to manage this profile.', 403);
         }
 
-        $previousId = self::currentLogoAttachmentId($userId);
+        try {
+            $previousId = self::currentLogoAttachmentId($userId);
+        } catch (RepositoryReadFailure) {
+            return self::unreadable();
+        }
 
         if (!(new OperatorProfileRepository())->setLogoAttachment($userId, null)) {
             return self::privateError('bcc_profile_save_failed', 'The operator logo could not be removed.', 503);
@@ -386,54 +411,65 @@ final class OperatorProfileEndpoint
                 $fields[$field] = null;
                 continue;
             }
+            if ($field === 'links') {
+                $read = OperatorLinkRules::links($value);
+                if (isset($read['refused'])) {
+                    return ['response' => self::refusedField('Send up to five links, each with a short name and an https address.', $read['refused'])];
+                }
+                $fields[$field] = OperatorLinkRules::toStore($read['links']);
+                continue;
+            }
             if (!is_string($value)) {
-                return ['response' => self::privateError('bcc_invalid_request', 'Profile fields must be strings; null is allowed only to inherit a shared field.', 400)];
+                return ['response' => self::refusedField('This profile field must be text; null is allowed only to inherit a shared field.', $field)];
             }
 
-            $sanitized = self::sanitizeField($field, $value);
-            if ($sanitized === null) {
-                return ['response' => self::privateError('bcc_invalid_request', 'One or more profile fields are invalid or too long.', 400)];
+            $isAddress = isset(OperatorLinkRules::FIELDS[$field]);
+            $clean     = $isAddress ? OperatorLinkRules::address($field, $value) : self::sanitizeText($field, $value);
+            if ($clean === null) {
+                return ['response' => self::refusedField(
+                    $isAddress
+                        ? 'This address must start with https and lead to the site the field is for.'
+                        : 'This profile field is invalid or too long.',
+                    $field
+                )];
             }
-            $fields[$field] = $sanitized;
+            $fields[$field] = $clean;
         }
 
         return ['fields' => $fields];
     }
 
-    private static function sanitizeField(string $field, string $value): ?string
+    /** The 400 for one value: `data.field` names it, so the website can mark that box. */
+    private static function refusedField(string $message, string $field): WP_REST_Response
     {
-        $limits = [
-            'brand_name'  => 100,
-            'bio'         => 1000,
-            'website_url' => 255,
-            'x_url'       => 255,
-            'discord_url' => 255,
-            'telegram_url' => 255,
-        ];
-        $max = $limits[$field] ?? 0;
+        return self::privateError('bcc_invalid_request', $message, 400, ['field' => $field]);
+    }
+
+    /**
+     * The stored text of `links` as the list the website gets; null stays null.
+     *
+     * @param  array<string, mixed> $fields
+     * @return array<string, mixed>
+     */
+    private static function withLinkList(array $fields): array
+    {
+        if (is_string($fields['links'] ?? null)) {
+            $fields['links'] = OperatorLinkRules::fromStored($fields['links']);
+        }
+
+        return $fields;
+    }
+
+    private static function sanitizeText(string $field, string $value): ?string
+    {
+        $max = ['brand_name' => 100, 'bio' => 1000][$field] ?? 0;
         if ($max <= 0 || strlen($value) > $max * 4) {
             return null;
         }
 
-        if ($field === 'bio') {
-            $sanitized = trim(sanitize_textarea_field($value));
-        } elseif (str_ends_with($field, '_url')) {
-            $sanitized = esc_url_raw(trim($value), ['http', 'https']);
-            if ($sanitized !== '') {
-                $parts  = wp_parse_url($sanitized);
-                $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : '';
-                $host   = is_array($parts) ? (string) ($parts['host'] ?? '') : '';
-                if (!in_array($scheme, ['http', 'https'], true)
-                    || $host === ''
-                    || isset($parts['user'])
-                    || isset($parts['pass'])
-                ) {
-                    return null;
-                }
-            }
-        } else {
-            $sanitized = trim(sanitize_text_field($value));
-        }
+        $sanitized = $field === 'bio'
+            ? trim(sanitize_textarea_field($value))
+            : trim(sanitize_text_field($value));
 
         if (function_exists('mb_strlen')) {
             $length = mb_strlen($sanitized, 'UTF-8');
@@ -480,7 +516,7 @@ final class OperatorProfileEndpoint
     /**
      * @param array<string, mixed>|null      $profile
      * @param array<string, string|null>     $overrides
-     * @return array<string, string|null>
+     * @return array<string, mixed>
      */
     private static function effectiveProfile(?array $profile, array $overrides): array
     {
@@ -493,12 +529,12 @@ final class OperatorProfileEndpoint
                 : (is_string($shared) ? $shared : '');
         }
         $effective['logo_url'] = self::profileLogoUrl($profile);
-        return $effective;
+        return self::withLinkList($effective);
     }
 
     /**
      * @param array<string, mixed>|null $profile
-     * @return array<string, string|null>|null
+     * @return array<string, mixed>|null
      */
     private static function profileForWire(?array $profile): ?array
     {
@@ -509,7 +545,7 @@ final class OperatorProfileEndpoint
         $logoUrl = self::profileLogoUrl($profile);
         unset($profile['user_id'], $profile['logo_attachment_id'], $profile['hidden_at']);
         $profile['logo_url'] = is_string($logoUrl) && $logoUrl !== '' ? $logoUrl : null;
-        return $profile;
+        return self::withLinkList($profile);
     }
 
     /** @param array<string, mixed>|null $profile */
@@ -575,6 +611,8 @@ final class OperatorProfileEndpoint
     /**
      * The attachment id this profile currently points at, if any.
      * Read BEFORE a write so the superseded file can be collected after.
+     *
+     * @throws RepositoryReadFailure when it cannot be read
      */
     private static function currentLogoAttachmentId(int $userId): ?int
     {
@@ -620,6 +658,12 @@ final class OperatorProfileEndpoint
     private static function unauthorized(): WP_REST_Response
     {
         return self::privateError('bcc_unauthorized', 'Sign in to manage your operator profile.', 401);
+    }
+
+    /** What is saved can't be read: an empty form here would be saved over it. */
+    private static function unreadable(): WP_REST_Response
+    {
+        return self::privateError('bcc_unavailable', 'Your profile can\'t be read right now. Try again.', 503);
     }
 
     /** Per-ACCOUNT limit on cheap self-scoped writes (F-134). The logo upload has its own limit. */

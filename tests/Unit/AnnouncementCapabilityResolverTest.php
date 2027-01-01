@@ -784,20 +784,19 @@ final class AnnouncementCapabilityResolverTest extends TestCase
             ['authenticated' => true, 'suspended' => false, 'fraud_locked' => false, 'good_standing' => false, 'standing_known' => false],
             true, Caps::REASON_STANDING_UNREADABLE,
         ];
-        yield 'standing is reported as suspended' => [
+        yield 'a standing below Neutral has its own reason' => [
             ['author_user_id' => self::OWN_AUTHOR, 'status' => 'published', 'moderation_hidden' => false, 'is_archived' => false, 'comments_enabled' => true],
             ['authenticated' => true, 'suspended' => false, 'fraud_locked' => false, 'good_standing' => false, 'standing_known' => true],
-            true, Caps::REASON_SUSPENDED,
+            true, Caps::REASON_BELOW_NEUTRAL,
         ];
     }
 
     /**
-     * ⚠ The ONLY two denials carrying an unlock hint. Signing in is the one
-     * thing a signed-out viewer can do about it, and trying again is the one
-     * thing a viewer whose standing could not be read can do (F-469).
+     * ⚠ The ONLY three denials carrying an unlock hint: sign in, try again
+     * (a standing that could not be read, F-469), and reach Neutral.
      * Every other comment denial carries none.
      */
-    public function testOnlyTheAuthAndUnreadableStandingDenialsCarryAHint(): void
+    public function testOnlyADenialTheViewerCanDoSomethingAboutCarriesAHint(): void
     {
         $caps = Caps::forRow(
             self::denied(),
@@ -823,8 +822,14 @@ final class AnnouncementCapabilityResolverTest extends TestCase
             ['good_standing' => false] + self::goodMember(),
             true
         );
-        self::assertSame(Caps::REASON_SUSPENDED, $below['can_comment']['reason_code']);
-        self::assertNull($below['can_comment']['unlock_hint'], 'a known refusal carries no hint');
+        self::assertSame('below_neutral', $below['can_comment']['reason_code']);
+        self::assertSame('Reach Neutral standing to comment.', $below['can_comment']['unlock_hint']);
+
+        foreach (['suspended' => Caps::REASON_SUSPENDED, 'fraud_locked' => Caps::REASON_FRAUD_LOCKED] as $flag => $reason) {
+            $refused = Caps::forRow(self::denied(), self::publishedRow(), [$flag => true] + self::goodMember(), true);
+            self::assertSame($reason, $refused['can_comment']['reason_code']);
+            self::assertNull($refused['can_comment']['unlock_hint'], $flag);
+        }
     }
 
     /** MUST-NOT-HAPPEN #6 — an absent viewer flag takes the restrictive reading. */
@@ -853,7 +858,7 @@ final class AnnouncementCapabilityResolverTest extends TestCase
         ];
         yield 'standing known, no good_standing key' => [
             ['authenticated' => true, 'suspended' => false, 'fraud_locked' => false, 'standing_known' => true],
-            Caps::REASON_SUSPENDED,
+            Caps::REASON_BELOW_NEUTRAL,
         ];
     }
 

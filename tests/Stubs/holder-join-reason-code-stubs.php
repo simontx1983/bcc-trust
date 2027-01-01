@@ -46,6 +46,11 @@ namespace BCC\Core\DB {
 namespace {
     final class BccHolderJoinFakeWpdb
     {
+        public string $last_error = '';
+
+        /** @var list<object> */
+        public array $last_result = [];
+
         /** @param mixed ...$args */
         public function prepare(string $sql, ...$args): string
         {
@@ -53,11 +58,13 @@ namespace {
             return $sql;
         }
 
-        /** @return list<object> */
-        public function get_results(string $sql): array
+        /** The collection read: runs the statement, then takes its rows. */
+        public function query(string $sql): int
         {
             unset($sql);
-            return $GLOBALS['__bcc_hj_rows'] ?? [];
+            $this->last_result = $GLOBALS['__bcc_hj_rows'] ?? [];
+
+            return count($this->last_result);
         }
     }
 

@@ -180,6 +180,7 @@ final class DisputeRepositorySupport
             page_title:    RowAssert::optString($row, 'page_title'),
             reporter_name: RowAssert::optString($row, 'reporter_name'),
             voter_name:    RowAssert::optString($row, 'voter_name'),
+            review_deleted: (int) ($row['review_deleted'] ?? 0) === 1,
         );
     }
 }

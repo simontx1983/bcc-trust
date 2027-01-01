@@ -202,7 +202,7 @@ final class WalletRemovalKeepsAWayInTest extends TestCase
 
         self::assertSame([200, true], self::remove(501));
         self::assertSame(
-            ['job:bcc_wallet_removal_cleanup:[30,501,[77],0]', 'revoke:wallet_unlinked:cosmos1example501:4', 'delete:501'],
+            ['job:bcc_wallet_removal_cleanup:[30,501,[77],0,4]', 'revoke:wallet_unlinked:cosmos1example501:4', 'delete:501'],
             array_slice($GLOBALS['__bcc_wu']['side_effects'], 0, 3)
         );
     }

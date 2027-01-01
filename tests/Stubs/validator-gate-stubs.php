@@ -18,6 +18,8 @@
  *   join_result   bool                            PeepSoGroupWriter::join return
  *   join_calls    list<array{int,int}>            recorded join call sites
  *   cleared       list<array{int,int}>            recorded clearOptOut calls
+ *   still_there   bool                            the wallets are still linked after the chain was asked (default)
+ *   wallet_looks  list<mixed>                     the two looks at the wallets and the question between them
  */
 
 declare(strict_types=1);
@@ -97,6 +99,7 @@ namespace BCC\Trust\Onchain\Services {
                 int $userId,
                 \BCC\Trust\Onchain\ValueObjects\ValidatorGatedGroupConfig $config
             ): \BCC\Trust\Onchain\ValueObjects\DelegationVerdict {
+                $GLOBALS['__bcc_valgate_fixture']['wallet_looks'][] = 'asked';
                 $verdict = $GLOBALS['__bcc_valgate_fixture']['verdict'] ?? null;
                 if ($verdict === null) {
                     return \BCC\Trust\Onchain\ValueObjects\DelegationVerdict::unknown($config->minStake, null);
@@ -138,6 +141,20 @@ namespace BCC\Trust\Onchain\Services {
             public function clearOptOut(int $userId, int $groupId): void
             {
                 $GLOBALS['__bcc_valgate_fixture']['cleared'][] = [$userId, $groupId];
+            }
+
+            /** @return array<int, int> */
+            public function walletsNow(int $userId): ?array
+            {
+                $GLOBALS['__bcc_valgate_fixture']['wallet_looks'][] = 'before';
+                return [501 => 8];
+            }
+
+            /** @param array<int, int>|null $before */
+            public function walletsAreStillThere(?array $before, int $userId, int $chainId): bool
+            {
+                $GLOBALS['__bcc_valgate_fixture']['wallet_looks'][] = [$before, $userId, $chainId];
+                return $GLOBALS['__bcc_valgate_fixture']['still_there'] ?? true;
             }
 
             /** Fixture `published`: null = the group could not be read. */

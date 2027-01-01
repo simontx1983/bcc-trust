@@ -17,6 +17,7 @@
 namespace BCC\Trust\Onchain\Services;
 
 use BCC\Trust\Core\Services\wallet\BlockchainQueryService;
+use BCC\Trust\Onchain\Repositories\ClaimHoldRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
@@ -25,12 +26,12 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Fetchers\SolanaFetcher;
+use BCC\Trust\Onchain\Support\ClaimKey;
 use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\Support\ValidatorDisplayName;
 use BCC\Trust\Onchain\Support\VoteCreditHistory;
 use BCC\Core\Security\Throttle;
-use BCC\Core\Crypto\Bech32;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -233,15 +234,20 @@ class ClaimService {
             if (StoppedNetworks::isStoppedRow($entity)) {
                 $support = ValidatorClaimSupport::onStoppedNetwork((string) ($entity->chain_name ?? ''));
             } else {
-                $support = ValidatorClaimSupport::assess(
-                    (string) ($entity->chain_type ?? ''),
-                    (string) $entityChainSlug,
-                    (string) ($entity->chain_name ?? ''),
-                    (string) ($entity->operator_address ?? ''),
-                    (string) ($entity->vote_account ?? '')
-                );
+                try {
+                    $support = ValidatorClaimSupport::assess(
+                        (string) ($entity->chain_type ?? ''),
+                        (string) $entityChainSlug,
+                        (string) ($entity->chain_name ?? ''),
+                        (string) ($entity->operator_address ?? ''),
+                        (string) ($entity->vote_account ?? '')
+                    );
+                } catch (RepositoryReadFailure) {
+                    return ['success' => false, 'error' => 'transient', 'message' => 'Could not complete the claim right now. Please try again.'];
+                }
             }
             if (!$support['claimable']) {
+                self::noteTryOnHold($userId, $pageId, $entity);
                 if ($alreadyOwner) {
                     return $alreadyVerified;
                 }
@@ -317,7 +323,7 @@ class ClaimService {
                 );
 
             if (!$result['success']) {
-                return $alreadyOwner && ($result['error'] ?? '') === 'already_claimed' ? $alreadyVerified : $result;
+                return $alreadyOwner && in_array($result['error'] ?? '', ['already_claimed', 'not_claimable'], true) ? $alreadyVerified : $result;
             }
 
             $claimId = $result['claim_id'];
@@ -370,6 +376,28 @@ class ClaimService {
             'error'   => 'holder_not_owner',
             'message' => "Holding an NFT doesn't make you this collection's creator.",
         ];
+    }
+
+    /**
+     * Refused up front: when that is because of a hold and the member has the
+     * held key connected, staff should see it.
+     *
+     * @param EntityForClaim $entity
+     */
+    private static function noteTryOnHold(int $userId, int $pageId, object $entity): void
+    {
+        try {
+            $hold = ClaimHolds::covering(ClaimHoldRepository::active(), ClaimKey::ofValidator(
+                (string) ($entity->chain_type ?? ''),
+                (string) ($entity->operator_address ?? ''),
+                (string) ($entity->vote_account ?? '')
+            ));
+        } catch (RepositoryReadFailure) {
+            return; // the refusal stands; only the note is missing
+        }
+        if ($hold !== null && ClaimHolds::connected($hold, WalletRepository::getForUser($userId, null, true))) {
+            ClaimHolds::noteTry($hold, $userId, $pageId, (int) $entity->id);
+        }
     }
 
     /**
@@ -716,10 +744,10 @@ class ClaimService {
 
             // Cosmos: same 20 bytes under a different bech32 HRP.
             if ($chainType === 'cosmos') {
-                $walletBytes  = self::cosmosAddressBytes($walletRaw);
-                $valoperBytes = self::cosmosAddressBytes($operatorRaw);
-                if ($walletBytes !== null && $valoperBytes !== null
-                    && hash_equals($valoperBytes, $walletBytes)) {
+                $walletKey  = ClaimKey::ofWallet('cosmos', $walletRaw);
+                $valoperKey = ClaimKey::ofWallet('cosmos', $operatorRaw);
+                if ($walletKey !== null && $valoperKey !== null
+                    && hash_equals($valoperKey, $walletKey)) {
                     return [
                         'wallet_address' => $wallet->wallet_address,
                         'chain_id'       => (int) $wallet->chain_id,
@@ -872,29 +900,6 @@ class ClaimService {
         return BlockchainQueryService::getEthRole($wallet, $contract) === BlockchainQueryService::ROLE_HOLDER
             ? BlockchainQueryService::ROLE_HOLDER
             : BlockchainQueryService::ROLE_NONE;
-    }
-
-    /**
-     * Decode a bech32 address to its raw address bytes (binary string).
-     * Returns null on invalid input (including failed checksum). Pure function — no instance state.
-     *
-     * Delegates to bcc-core's strict Crypto\Bech32 decoder: checksum, case,
-     * length and padding are all verified, so only one spelling of an
-     * address decodes (a non-canonical spelling no encoder writes does not).
-     */
-    private static function bech32DecodeToBytes(string $bech32): ?string {
-        return Bech32::decode($bech32)['bytes'] ?? null;
-    }
-
-    /**
-     * The 20 address bytes of a Cosmos bech32 address (account or valoper),
-     * or null when it does not decode to exactly 20 bytes. bech32 is
-     * canonically lower-case, so the decode is fed the folded form. The one
-     * Cosmos rule matchValidator() and operatorAddressDecodes() share.
-     */
-    private static function cosmosAddressBytes(string $address): ?string {
-        $bytes = self::bech32DecodeToBytes(strtolower(trim($address)));
-        return $bytes !== null && strlen($bytes) === 20 ? $bytes : null;
     }
 
     /**
@@ -1252,6 +1257,6 @@ class ClaimService {
      */
     public static function operatorAddressDecodes(string $operatorAddress, string $chainType): bool
     {
-        return $chainType !== 'cosmos' || self::cosmosAddressBytes($operatorAddress) !== null;
+        return $chainType !== 'cosmos' || ClaimKey::ofWallet('cosmos', $operatorAddress) !== null;
     }
 }

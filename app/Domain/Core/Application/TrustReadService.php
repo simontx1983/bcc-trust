@@ -122,7 +122,8 @@ final class TrustReadService implements TrustReadServiceInterface
     }
 
     /**
-     * Lock the vote row FOR UPDATE and report whether it is still active.
+     * Lock the vote row FOR UPDATE and report whether it is still an active
+     * downvote.
      *
      * Must be called from inside the caller's open transaction on the shared
      * $wpdb connection; the row lock is released on that transaction's
@@ -131,6 +132,6 @@ final class TrustReadService implements TrustReadServiceInterface
      */
     public function lockActiveVoteForDispute(int $voteId): bool
     {
-        return $this->voteRepository->lockActiveForDispute($voteId);
+        return $this->voteRepository->lockActiveForDispute($voteId, downvote: true);
     }
 }

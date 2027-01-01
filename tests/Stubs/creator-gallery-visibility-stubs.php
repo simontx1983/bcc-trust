@@ -39,6 +39,8 @@ namespace {
 
     if (!function_exists('get_posts')) {
         /**
+         * As in WordPress, an empty name asks for no name at all: any page fits.
+         *
          * @param array<string, mixed> $args
          * @return list<int>
          */
@@ -46,7 +48,7 @@ namespace {
         {
             $ids = [];
             foreach ($GLOBALS['__bcc_spl']['posts'] ?? [] as $id => $post) {
-                if ($post->post_name === $args['name'] && $post->post_type === $args['post_type'] && $post->post_status === $args['post_status']) {
+                if (in_array($args['name'], [null, '', $post->post_name], true) && $post->post_type === $args['post_type'] && $post->post_status === $args['post_status']) {
                     $ids[] = (int) $id;
                 }
             }

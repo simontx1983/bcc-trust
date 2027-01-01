@@ -7,7 +7,9 @@
  *
  *   $GLOBALS['__ncl_claims'] = claim id => ['entity_type' => …, 'entity_id' => …]
  *   $GLOBALS['__ncl_pages']  = 'type:entity id' => list of page ids
- *   $GLOBALS['__ncl_posts']  = page id => ['name' => …, 'type' => …]
+ *   $GLOBALS['__ncl_posts']  = page id => ['name' => …, 'type' => …], and for an
+ *                              announcement 'post_type' and 'parent'
+ *   $GLOBALS['__ncl_primed'] = the id lists _prime_post_caches() was asked for
  *   $GLOBALS['__ncl_privacy'] = group id => stored privacy, 0 unless given;
  *                              null = it could not be read
  *   $GLOBALS['__ncl_status'] = post id => status, 'publish' unless given
@@ -25,6 +27,9 @@ namespace {
             public int $ID = 0;
             public string $post_name = '';
             public int $post_author = 0;
+            public string $post_type = '';
+            public string $post_status = '';
+            public int $post_parent = 0;
         }
     }
     if (!function_exists('get_post')) {
@@ -37,7 +42,18 @@ namespace {
             $post->ID        = $id;
             $post->post_name = $GLOBALS['__ncl_posts'][$id]['name'];
 
+            $post->post_type   = $GLOBALS['__ncl_posts'][$id]['post_type'] ?? 'peepso-page';
+            $post->post_status = get_post_status($id);
+            $post->post_parent = $GLOBALS['__ncl_posts'][$id]['parent'] ?? 0;
+
             return $post;
+        }
+    }
+    if (!function_exists('_prime_post_caches')) {
+        /** @param list<int> $ids */
+        function _prime_post_caches(array $ids, bool $terms = true, bool $meta = true): void
+        {
+            $GLOBALS['__ncl_primed'][] = $ids;
         }
     }
     if (!function_exists('get_post_status')) {

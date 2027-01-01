@@ -25,6 +25,9 @@
 
 namespace BCC\Trust\Core\Repositories;
 
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -45,6 +48,8 @@ if (!defined('ABSPATH')) {
  */
 final class NotificationRepository
 {
+    use GuardsReadFailures;
+
     /** Per direction; the bcc-core readers' own default bound. */
     private const BLOCK_READ_LIMIT = 500;
 
@@ -211,6 +216,81 @@ final class NotificationRepository
             $wpdb->prepare($sql, $userId, BCC_NOTIFICATION_MODULE_ID, ...array_merge($types, $blockedIds))
         );
         return $count !== null ? (int) $count : 0;
+    }
+
+    /**
+     * "One bell per thing until it is read": which of $userIds still have an
+     * UNREAD bell of $type about this thing. The thing is what the bell was
+     * written with, both ids: callers whose ids come from two number ranges
+     * keep them apart that way.
+     *
+     * One read for the whole list, through the index on `not_external_id`.
+     *
+     * @param list<int> $userIds a bounded list (the caller's)
+     * @return list<int>
+     * @throws RepositoryReadFailure when the read did not run
+     */
+    public function recipientsWithUnreadBell(array $userIds, string $type, int $externalId, int $actId): array
+    {
+        $ids = array_values(array_unique(array_filter($userIds, static fn (int $id): bool => $id > 0)));
+        if ($ids === [] || $externalId <= 0) {
+            return [];
+        }
+        global $wpdb;
+        $table        = $this->table();
+        $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT DISTINCT not_user_id FROM `{$table}`
+              WHERE not_external_id = %d
+                AND not_act_id      = %d
+                AND not_module_id   = %d
+                AND not_type        = %s
+                AND not_read        = 0
+                AND not_user_id IN ({$placeholders})
+              LIMIT %d",
+            $externalId,
+            $actId,
+            BCC_NOTIFICATION_MODULE_ID,
+            $type,
+            ...[...$ids, count($ids)]
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): int => (int) ($row->not_user_id ?? 0), $rows);
+    }
+
+    /**
+     * Is there an unread bell of this type about this subject
+     * (`not_external_id`) that the member can still see? One from a member on
+     * the other side of a block doesn't count: the list leaves it out, so
+     * nobody could ever read it, and it would silence the subject for good.
+     *
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when a read did not run
+     */
+    public function hasUnreadAbout(int $userId, string $type, int $externalId): bool
+    {
+        if ($userId <= 0 || $externalId <= 0) {
+            return false;
+        }
+        global $wpdb;
+        $table = $this->table();
+        [$blockedSql, $blockedIds] = self::blockedActorClause($userId);
+
+        $sql = "SELECT `not_id` FROM `{$table}`"
+            . " WHERE `not_user_id` = %d"
+            . " AND `not_module_id` = %d"
+            . " AND `not_read` = 0"
+            . " AND `not_type` = %s"
+            . " AND `not_external_id` = %d"
+            . $blockedSql
+            . " LIMIT 1";
+        $wpdb->last_error = '';
+        $id = $wpdb->get_var($wpdb->prepare($sql, $userId, BCC_NOTIFICATION_MODULE_ID, $type, $externalId, ...$blockedIds));
+        if (strlen((string) $wpdb->last_error) > 0) {
+            throw new \BCC\Trust\Onchain\Repositories\RepositoryReadFailure(self::class, __FUNCTION__, 'unread bell read failed');
+        }
+
+        return $id !== null;
     }
 
     /**

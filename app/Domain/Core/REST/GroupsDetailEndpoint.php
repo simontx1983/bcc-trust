@@ -27,8 +27,11 @@ namespace BCC\Trust\Core\REST;
 
 use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Trust\Core\Plugin;
+use BCC\Trust\Core\Services\CardViewService;
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Core\Support\BoundedIntParam;
 use BCC\Trust\Core\Support\FeedUnavailable;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -41,9 +44,6 @@ final class GroupsDetailEndpoint
 {
     private const ROUTE_NAMESPACE = 'bcc/v1';
 
-    /** Slug pattern — matches HallsEndpoint's bound. PeepSo post_name. */
-    private const SLUG_PATTERN = '[a-z0-9][a-z0-9-]{0,99}';
-
     private const DEFAULT_FEED_LIMIT = 20;
     private const MAX_FEED_LIMIT     = 50;
 
@@ -53,7 +53,7 @@ final class GroupsDetailEndpoint
 
         register_rest_route(
             self::ROUTE_NAMESPACE,
-            '/groups/(?P<slug>' . self::SLUG_PATTERN . ')',
+            '/groups/(?P<slug>' . CardsEndpoint::ID_PATTERN . ')',
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [$instance, 'show'],
@@ -62,7 +62,8 @@ final class GroupsDetailEndpoint
                     'slug' => [
                         'required'          => true,
                         'type'              => 'string',
-                        'sanitize_callback' => 'sanitize_text_field',
+                        // Keeps the percent octets, as on /cards/:type/:id.
+                        'sanitize_callback' => [BoundedIntParam::class, 'keepScalar'],
                     ],
                 ],
             ]
@@ -121,7 +122,13 @@ final class GroupsDetailEndpoint
         }
 
         $viewerId = get_current_user_id();
-        $payload  = Plugin::instance()->groupsService()->getGroup($viewerId, $slug);
+        $stored   = CardViewService::canonicalSlugFor($slug);
+        try {
+            $payload = $stored === null ? null : Plugin::instance()->groupsService()->getGroup($viewerId, $stored);
+        } catch (RepositoryReadFailure) {
+            // The same for every slug: nothing had been found yet.
+            return FeedUnavailable::response('This community is temporarily unavailable. Please try again.');
+        }
 
         if ($payload === null) {
             // Per §S defense-in-depth: secret-non-member returns 404 too,

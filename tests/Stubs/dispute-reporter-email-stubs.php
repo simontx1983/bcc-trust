@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Suite-only stubs for DisputeReporterEmailSendIntegrationTest.
+ * Stubs for DisputeReporterEmailSendIntegrationTest and MemberDisputeTitleTest.
  *
  * get_userdata() and wp_mail() are shared WordPress functions, so they are
  * defined HERE and required from the suite's setUp(), never from the shared
@@ -23,7 +23,7 @@ if (!function_exists('get_userdata')) {
             return false;
         }
 
-        return (object) ['ID' => (int) $id, 'user_email' => (string) $users[(int) $id]];
+        return (object) ['ID' => (int) $id, 'display_name' => 'Name ' . $id, 'user_email' => (string) $users[(int) $id]];
     }
 }
 
@@ -34,5 +34,13 @@ if (!function_exists('wp_mail')) {
         $GLOBALS['__bcc_mail'][] = ['to' => $to, 'subject' => $subject, 'message' => $message];
 
         return (bool) ($GLOBALS['__bcc_mail_ok'] ?? true);
+    }
+}
+
+if (!function_exists('add_query_arg')) {
+    /** @param array<string, string|int> $args */
+    function add_query_arg(array $args, string $url): string
+    {
+        return $url . '?' . http_build_query($args);
     }
 }

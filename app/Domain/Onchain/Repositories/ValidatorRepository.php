@@ -1302,6 +1302,10 @@ final class ValidatorRepository
             // A list that carries no fee (NEAR) leaves the key out; the fee
             // enrichment stored is then kept.
             $ownsCommission = array_key_exists('commission_rate', $data);
+            // No status means "could not be told this run": the stored one
+            // stays, as in upsert() and enrichByOperator(). A NEW row starts
+            // at 'unknown'.
+            $ownsStatus  = isset($data['status']);
             $ownsVote    = array_key_exists('vote_account', $data);
             $voteAccount = $ownsVote && is_string($data['vote_account'])
                 && preg_match('/^[1-9A-HJ-NP-Za-km-z]{32,44}$/', $data['vote_account']) === 1
@@ -1366,7 +1370,7 @@ final class ValidatorRepository
 
             // ── EXISTING: check if anything the indexer owns has changed ─
             $changed = (!$keepMoniker && ($data['moniker'] ?? null) !== ($prev->moniker ?? null))
-                || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
+                || ($ownsStatus && $data['status']          !== ($prev->status ?? 'unknown'))
                 || ($ownsCommission && round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2))
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
@@ -1409,6 +1413,7 @@ final class ValidatorRepository
 
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
+            $sqlStatus   = $ownsStatus ? $wpdb->prepare('%s', $data['status']) : 'status';
             // Only the row this was decided on: see the method's note.
             $sqlStillIt  = $ownsVote
                 ? $wpdb->prepare(' AND operator_address = %s', $addr)
@@ -1424,7 +1429,7 @@ final class ValidatorRepository
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$table}
                  SET moniker             = %s,
-                     status              = %s,
+                     status              = {$sqlStatus},
                      commission_rate     = {$sqlCommission},
                      total_stake         = {$sqlStake},
                      jailed_count        = %d,
@@ -1436,7 +1441,6 @@ final class ValidatorRepository
                      retry_after         = NULL
                  WHERE id = %d{$sqlStillIt}",
                 $monikerToWrite,
-                $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
                 $now,
                 $expiresAt,
@@ -1622,6 +1626,32 @@ final class ValidatorRepository
              LIMIT 1",
             $postId
         ));
+    }
+
+    /**
+     * Is this exact address the operator address or vote account of a
+     * validator other than $validatorId? The columns ignore case, so the
+     * rows are compared again here. For staff only: no index covers it.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function isAnotherValidatorsAddress(string $address, int $validatorId): bool
+    {
+        global $wpdb;
+        $rows = self::runRead($wpdb->prepare(
+            'SELECT operator_address, vote_account FROM ' . self::table() . '
+              WHERE (operator_address = %s OR vote_account = %s) AND id <> %d LIMIT 50',
+            $address,
+            $address,
+            $validatorId
+        ), __FUNCTION__, true);
+        foreach ($rows as $row) {
+            if (in_array($address, get_object_vars($row), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -2669,8 +2699,10 @@ final class ValidatorRepository
      * Stamp a fetch that stored nothing. A validator with no picture also
      * records what was tried, which is what makes it wait for the next check;
      * one that has a picture keeps the source of that picture.
+     *
+     * @param string|null $checkedAt UTC; earlier than now makes it due sooner.
      */
-    public static function markLogoTried(int $validatorId, string $sourceRef): bool
+    public static function markLogoTried(int $validatorId, string $sourceRef, ?string $checkedAt = null): bool
     {
         if ($validatorId <= 0) {
             return false;
@@ -2686,7 +2718,7 @@ final class ValidatorRepository
               WHERE id = %d
                 AND (logo_source_ref IS NULL OR logo_source_ref <> %s)",
             $sourceRef,
-            current_time('mysql', true),
+            $checkedAt ?? current_time('mysql', true),
             $validatorId,
             self::LOGO_REMOVED_REF
         ));

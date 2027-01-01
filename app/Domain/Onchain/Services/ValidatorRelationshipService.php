@@ -85,7 +85,12 @@ final class ValidatorRelationshipService
     /**
      * A staff member links $userId as the owner of $pageId.
      *
-     * @return array{ok: true, link_id: int}|array{ok: false, reason: string, status: int}
+     * While a claiming hold matters here, whoever set it needs $ownerYes, the
+     * recorded yes of BCC's owner ({@see ClaimHoldService::linkNeedsYes()}),
+     * and every administrator is emailed; mail_sent then says whether an email
+     * went out.
+     *
+     * @return array{ok: true, link_id: int, mail_sent?: bool}|array{ok: false, reason: string, status: int}
      */
     public static function linkOwnerByStaff(
         int $staffId,
@@ -95,8 +100,10 @@ final class ValidatorRelationshipService
         string $evidenceNote,
         ?string $evidenceRef,
         string $stepUpId,
-        ?string $code
+        ?string $code,
+        string $ownerYes = ''
     ): array {
+        $ownerYes = trim($ownerYes);
         if ($staffId <= 0 || $userId <= 0 || $pageId <= 0) {
             return self::refused('invalid_request', 400);
         }
@@ -119,7 +126,7 @@ final class ValidatorRelationshipService
             return self::refused('unavailable', 503);
         }
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $userId, $validatorId, $evidenceType, $evidenceNote, $evidenceRef, $stepUpId, $lockedPages): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($staffId, $pageId, $userId, $validatorId, $evidenceType, $evidenceNote, $evidenceRef, $stepUpId, $lockedPages, $ownerYes): array {
             // The member staff are about to make an owner must be a real,
             // known-not-suspended account with member powers (fail-closed).
             if (!ValidatorLinkTargetCheck::eligible($userId)) {
@@ -137,6 +144,12 @@ final class ValidatorRelationshipService
             if ($owners !== []) {
                 throw new RelationshipRefusal('owner_exists', 409);
             }
+            $holds = ClaimHoldService::forLinkNow($pageId);
+            if ($ownerYes === '' && ClaimHoldService::linkNeedsYes($holds, $staffId)) {
+                throw new RelationshipRefusal('second_person_needed', 409);
+            }
+
+            $holdIds = array_column([...$holds['here'], ...$holds['elsewhere']], 'id');
 
             // Mirrors only on pages still bound now AND locked by this run.
             $write = ClaimRepository::writeRelationshipClaim(
@@ -164,7 +177,7 @@ final class ValidatorRelationshipService
                     'validator_id'  => $validatorId,
                     'evidence_type' => $evidenceType,
                     'step_up'       => 'password+code',
-                ],
+                ] + ($holdIds === [] ? [] : ['claim_hold_ids' => $holdIds, 'owner_yes' => $ownerYes]),
                 'evidence_note'   => $evidenceNote,
                 'evidence_ref'    => $evidenceRef,
             ]);
@@ -175,21 +188,26 @@ final class ValidatorRelationshipService
                 'appended' => $appended,
                 'pages'    => $write['mirror_page_ids'],
                 'cleared_team' => $clearedTeams,
+                'on_hold'  => $holdIds === [] ? null : ($holds['here'] === [] ? 'elsewhere' : 'here'),
             ];
-        }, static function (array $done) use ($staffId, $pageId, $userId): array {
+        }, static function (array $done) use ($staffId, $pageId, $userId, $ownerYes): array {
             self::safely('audit', static fn () => AuditLogger::log('validator_owner_linked', $pageId, ['user_id' => $userId, 'link_id' => $done['link_id']], 'page', $staffId));
             self::afterOwnerGained($userId, $done['pages']);
             self::announceTeamEnds($done['cleared_team'], 'owner_changed');
             self::changed('owner_linked', $pageId, $userId, $staffId, (int) $done['link_id']);
+            $mail = $done['on_hold'] === null ? [] : [
+                'mail_sent' => \BCC\Trust\Core\Services\ClaimHoldMailer::linked($pageId, $staffId, $userId, $ownerYes, $done['on_hold'] === 'here'),
+            ];
 
-            return ['ok' => true, 'link_id' => (int) $done['link_id']];
+            return ['ok' => true, 'link_id' => (int) $done['link_id']] + $mail;
         }, $lockedPages);
 
         if (($result['ok'] ?? false) !== true) {
             return self::refused((string) ($result['reason'] ?? 'unavailable'), (int) ($result['status'] ?? 503));
         }
 
-        return ['ok' => true, 'link_id' => (int) ($result['link_id'] ?? 0)];
+        return ['ok' => true, 'link_id' => (int) ($result['link_id'] ?? 0)]
+            + (isset($result['mail_sent']) ? ['mail_sent' => $result['mail_sent'] === true] : []);
     }
 
     /**
@@ -267,8 +285,12 @@ final class ValidatorRelationshipService
      * locked, and must still have that vote account and identity, and no open
      * question about its history. Otherwise `transient` too.
      *
+     * A key on hold ({@see ClaimHolds}) proves nothing: `not_claimable`, in
+     * the words of the card, and the try is recorded for staff. An owner by
+     * wallet proof is not touched by it.
+     *
      * @param array{vote_account: string, identity: string}|null $proven
-     * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string}
+     * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string, reason_code?: string}
      */
     public static function claimByWallet(int $userId, int $validatorId, string $walletAddress, int $chainId, int $pageId, bool $ownerKey = false, ?array $proven = null): array
     {
@@ -287,8 +309,9 @@ final class ValidatorRelationshipService
             $lockedPages[] = $pageId;
         }
         sort($lockedPages);
+        $hold = null;
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey, $proven): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey, $proven, &$hold): array {
             // First, before any claim row is locked.
             $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
             // Belt: the page is mirrored (and named in the log) only when it
@@ -322,6 +345,10 @@ final class ValidatorRelationshipService
             }
             if (!$walletLinked) {
                 throw new RelationshipRefusal('transient', 503); // removed since it was matched
+            }
+            $hold = ClaimHolds::onProof($validatorId, $walletAddress);
+            if ($hold !== null) {
+                throw new RelationshipRefusal('claim_on_hold', 409);
             }
             if ($proven !== null) {
                 $now = SolanaVoteRepository::find($validatorId, true);
@@ -492,6 +519,12 @@ final class ValidatorRelationshipService
             $reason = (string) ($result['reason'] ?? 'unavailable');
             if ($reason === 'already_claimed') {
                 return ['success' => false, 'error' => 'already_claimed', 'message' => 'This project already has a verified Operator.'];
+            }
+            if ($reason === 'claim_on_hold' && $hold !== null) {
+                ClaimHolds::noteTry($hold, $userId, $pageId, $validatorId);
+                $support = ValidatorClaimSupport::onHold();
+
+                return ['success' => false, 'error' => 'not_claimable', 'reason_code' => (string) $support['reason_code'], 'message' => (string) $support['hint']];
             }
 
             return ['success' => false, 'error' => 'transient', 'message' => 'Could not complete the claim right now. Please try again.'];

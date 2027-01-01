@@ -14,7 +14,8 @@
  *     rather than emitting it with everything denied, because presence of
  *     the block IS the gate and an emitted block would make the client
  *     mount the surface and issue requests that all 404;
- *   - module-205 feed activities are suppressed at READ time;
+ *   - module-205 feed activities are suppressed at READ time
+ *     ({@see AnnouncementPageAccess}, which every feed and by-id gate asks);
  *   - stored announcements, comments and activity rows are **untouched**.
  *     Re-enabling restores visibility without rebuilding or duplicating
  *     anything — suppression is a filter, never a delete.

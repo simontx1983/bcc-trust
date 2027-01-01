@@ -242,24 +242,24 @@ final class IndependentFraudSignalsTest extends TestCase
 
     // ══ 4. trust-rank signals ═════════════════════════════════════════
 
-    public function testVeryLowTrustScoresThirty(): void
+    public function testAVeryLowTrustRankIsAnObservationAndScoresNothing(): void
     {
         W::$userInfo->trust_rank = 0.1;
 
         $r = $this->analyse();
 
-        self::assertSame(30, $r['score']);
-        self::assertContains('very_low_trust', $r['triggers']);
+        self::assertSame(0, $r['score']);
+        self::assertContains('very_low_trust', $r['triggers'], 'staff still see it');
     }
 
-    public function testLowTrustScoresFifteen(): void
+    public function testALowTrustRankIsAnObservationAndScoresNothing(): void
     {
         W::$userInfo->trust_rank = 0.3;
 
         $r = $this->analyse();
 
-        self::assertSame(15, $r['score']);
-        self::assertContains('low_trust', $r['triggers']);
+        self::assertSame(0, $r['score']);
+        self::assertContains('low_trust', $r['triggers'], 'staff still see it');
     }
 
     public function testATrustRankOfZeroIsNotPenalisedAsLowTrust(): void
@@ -345,12 +345,11 @@ final class IndependentFraudSignalsTest extends TestCase
         W::$rapidVotes                      = 21;  // 30
         W::$behavior['behavior_score']      = 71;  // 40
         W::$deviceData['fraud_probability'] = 0.9; // 30
-        W::$userInfo->trust_rank            = 0.1; // 30
         W::$userInfo->is_verified           = 0;   // 15
 
         $r = $this->analyse();
 
-        self::assertSame(100, $r['score'], '145 raw must clamp to 100');
+        self::assertSame(100, $r['score'], '115 raw must clamp to 100');
         self::assertSame('critical', $r['risk_level']);
     }
 
@@ -408,18 +407,22 @@ final class IndependentFraudSignalsTest extends TestCase
             ['device exactly 0.4 is nothing', static function (): void {
                 W::$deviceData['fraud_probability'] = 0.4;
             }, 0],
-            ['trust exactly 0.2 is low, not very-low', static function (): void {
-                W::$userInfo->trust_rank = 0.2;
-            }, 15],
-            ['trust exactly 0.4 is nothing', static function (): void {
-                W::$userInfo->trust_rank = 0.4;
-            }, 0],
         ];
 
         foreach ($cases as [$label, $setup, $expected]) {
             W::reset();
             $setup();
             self::assertSame($expected, $this->analyse()['score'], $label);
+        }
+    }
+
+    public function testTheTrustRankBandsAreExclusiveToo(): void
+    {
+        foreach ([[0.19, 'very_low_trust'], [0.2, 'low_trust'], [0.39, 'low_trust'], [0.4, null]] as [$rank, $expected]) {
+            W::reset();
+            W::$userInfo->trust_rank = $rank;
+            $seen = array_values(array_intersect($this->analyse()['triggers'], ['very_low_trust', 'low_trust']));
+            self::assertSame($expected === null ? [] : [$expected], $seen, 'rank ' . $rank);
         }
     }
 
@@ -498,30 +501,31 @@ final class IndependentFraudSignalsTest extends TestCase
         self::assertNotSame([], $r['signals'], 'the signals list must be populated by production code');
     }
 
-    public function testFifteenPunitiveSignalNamesAreCovered(): void
+    public function testThirteenPunitiveSignalNamesAreCovered(): void
     {
         // A roll-call, so dropping a case cannot quietly shrink the guard.
         //
         // ⚠ WAS SEVENTEEN. `uniform_voting` moved to the observation set
         // and is rolled-called separately below, and `vote_changing` was
         // removed: one member has one review per page, so it could never
-        // fire. The punitive count is now fifteen. The two lists together
-        // still cover every trigger this file asserts, and the split is the
-        // point: a reader can see at a glance which signals carry points.
+        // fire. The two trust ranks are observations too, so the punitive
+        // count is now thirteen. The two lists together still cover every
+        // trigger this file asserts, and the split is the point: a reader
+        // can see at a glance which signals carry points.
         $punitive = [
             'rapid_voting', 'multi_account',
             'high_device_fraud', 'medium_device_fraud', 'shared_device_4_users',
             'critical_behavior', 'high_risk_behavior', 'suspicious_behavior',
-            'behavior_odd_hours', 'very_low_trust', 'low_trust',
+            'behavior_odd_hours',
             'brand_new_account', 'new_account', 'unverified_email',
             'user_info_missing',
         ];
         $observations = [
-            'uniform_voting',
+            'uniform_voting', 'very_low_trust', 'low_trust',
         ];
 
-        self::assertCount(15, $punitive);
-        self::assertCount(1, $observations);
+        self::assertCount(13, $punitive);
+        self::assertCount(3, $observations);
 
         $source = file_get_contents(__FILE__);
         self::assertIsString($source);

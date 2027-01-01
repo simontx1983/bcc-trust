@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BCC\Trust\Onchain\Services;
 
 use BCC\Core\Log\Logger;
+use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorPageTitleRepository as Titles;
 
 if (!defined('ABSPATH')) {
@@ -22,12 +23,16 @@ if (!defined('ABSPATH')) {
  *
  * ── WHICH TITLES ARE OURS TO CHANGE ─────────────────────────────────────
  * Never a claimed page's. On an unclaimed page, a title that is one of:
- *   - the operator address, in full or in a fetcher's shortened form;
+ *   - the operator address, the present or a former one, in full or in a
+ *     fetcher's shortened form;
  *   - the last title this class wrote;
  *   - the title of a page nobody has saved since it was created. The name a
  *     validator had before an earlier rename is stored nowhere, so "never
  *     saved since" is what says the title is still the creation-time one.
  * Any other title was written by a person and stays.
+ *
+ * One case reaches claimed pages too: {@see followAddress()}, when the
+ * validator itself has a new address.
  *
  * The web address is never touched.
  *
@@ -180,16 +185,51 @@ final class ValidatorPageTitleSync
      */
     public static function isAddressForm(string $text, string $operatorAddress): bool
     {
-        if ($text === '' || $operatorAddress === '') {
-            return false;
-        }
-        $tail = '...' . substr($operatorAddress, -4);
+        return $text !== '' && $operatorAddress !== '' && in_array($text, self::addressForms($operatorAddress), true);
+    }
 
-        return in_array($text, [$operatorAddress, substr($operatorAddress, 0, 6) . $tail, substr($operatorAddress, 0, 8) . $tail], true);
+    /** @return array{string, string, string} in full, 6 + 4 characters, 8 + 4 characters */
+    private static function addressForms(string $address): array
+    {
+        $tail = '...' . substr($address, -4);
+
+        return [$address, substr($address, 0, 6) . $tail, substr($address, 0, 8) . $tail];
     }
 
     /**
-     * @param array{page_id: int, title: string, untouched: bool, claimed: bool, moniker: string, operator_address: string, saved: string|null} $row
+     * The validator's address changed from $from to $to. A page whose title is
+     * exactly a form of $from gets the same form of $to, with an owner or
+     * without: such a title is no name anybody chose. Any other title stays,
+     * and so does the page's web address.
+     *
+     * Runs in the caller's transaction. The caller clears the post cache of
+     * the returned pages once that is committed.
+     *
+     * @return list<int> the pages with a new title
+     * @throws \RuntimeException when the pages could not be read or a title not be written
+     */
+    public static function followAddress(int $validatorId, string $from, string $to): array
+    {
+        $changed = [];
+        $new     = self::addressForms($to);
+        foreach (ClaimRepository::boundPagesFor('validator', $validatorId) as $pageId) {
+            foreach (self::addressForms($from) as $i => $old) {
+                $written = Titles::compareAndSetTitle($pageId, $old, $new[$i], true);
+                if ($written === null) {
+                    throw new \RuntimeException('The page title could not be written; the address was not changed.');
+                }
+                if ($written) {
+                    $changed[] = $pageId;
+                    break;
+                }
+            }
+        }
+
+        return $changed;
+    }
+
+    /**
+     * @param array{page_id: int, title: string, untouched: bool, claimed: bool, moniker: string, operator_address: string, former_addresses: list<string>, saved: string|null} $row
      * @param SyncResult $result
      */
     private static function follow(array $row, bool $dryRun, array &$result): void
@@ -204,7 +244,10 @@ final class ValidatorPageTitleSync
         }
 
         $saved       = $row['saved'] === null ? null : self::decodeSaved($row['saved']);
-        $fromAddress = self::isAddressForm($row['title'], $row['operator_address']);
+        $fromAddress = false;
+        foreach ([$row['operator_address'], ...$row['former_addresses']] as $address) {
+            $fromAddress = $fromAddress || self::isAddressForm($row['title'], $address);
+        }
         if (!$fromAddress && !$row['untouched'] && ($saved['last'] ?? null) !== $row['title']) {
             $result['edited']++;
             return;

@@ -2930,7 +2930,7 @@ class ClaimRepository {
      * — unlike ValidatorRepository::getByIdWithChain(), which reads a DB
      * error as null too.
      *
-     * @return list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, vote_account: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}>
+     * @return list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, vote_account: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}>
      * @throws RepositoryReadFailure
      */
     public static function listVerifiedEntityClaimsAfter(int $afterId, int $limit): array
@@ -2941,10 +2941,10 @@ class ClaimRepository {
         $collections = \BCC\Core\DB\DB::table('onchain_collections');
         $chains      = \BCC\Core\DB\DB::table('chains');
 
-        /** @var list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, vote_account: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}> $rows */
+        /** @var list<object{id: numeric-string, user_id: numeric-string, entity_type: string, entity_id: numeric-string, wallet_address: string, chain_id: numeric-string, claim_role: string, verified_at: string|null, verification_method: string, entity_row_id: numeric-string|null, operator_address: string|null, vote_account: string|null, contract_address: string|null, entity_name: string|null, chain_slug: string|null, chain_type: string|null}> $rows */
         $rows = self::runRead($wpdb->prepare(
             "SELECT cl.id, cl.user_id, cl.entity_type, cl.entity_id, cl.wallet_address, cl.chain_id, cl.claim_role,
-                    cl.verification_method,
+                    cl.verified_at, cl.verification_method,
                     COALESCE(v.id, c.id)                 AS entity_row_id,
                     v.operator_address                   AS operator_address,
                     v.vote_account                       AS vote_account,

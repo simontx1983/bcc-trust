@@ -11,7 +11,7 @@
  * Composition (verbatim from the HallsService recipe, generalized
  * across kinds):
  *
- *   1. PeepSoGroupRepository::findGroupBySlug → display row
+ *   1. PeepSoGroupRepository::findGroupBySlugOrUnknown → display row
  *   2. GroupContextResolver::forGroup → type / privacy / verification
  *   3. PRIVACY GATE (defense-in-depth):
  *       - secret + viewer not member → null (endpoint maps to 404,
@@ -56,6 +56,7 @@ use BCC\Trust\Core\ValueObjects\GroupType;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\GatedGroupRepository;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -109,6 +110,13 @@ final class GroupsService
      *
      * The endpoint maps a null return to a 404 envelope.
      *
+     * Only the look-up of the slug can answer "could not be read", because
+     * it fails alike for a group that exists and one that doesn't. From
+     * there on a group whose kind can't be read stays null: any other answer
+     * would tell a non-member that a secret group is there.
+     *
+     * @throws RepositoryReadFailure when the look-up did not run
+     *
      * @return array{
      *   id: int,
      *   slug: string,
@@ -133,6 +141,7 @@ final class GroupsService
      *   can_use_public_all: bool,
      *   can_manage_public_all_policy: bool,
      *   public_all_members_enabled: bool,
+     *   can_edit: bool,
      *   chain_tag: string|null,
      *   trust_min: int|null,
      *   links: array{self: string},
@@ -145,7 +154,10 @@ final class GroupsService
             return null;
         }
 
-        $row = PeepSoGroupRepository::findGroupBySlug($slug);
+        $row = PeepSoGroupRepository::findGroupBySlugOrUnknown($slug);
+        if ($row === false) {
+            throw new RepositoryReadFailure(self::class, __FUNCTION__, 'the group could not be looked up');
+        }
         if ($row === null) {
             return null;
         }
@@ -366,6 +378,8 @@ final class GroupsService
             'public_all_members_enabled'   => $publicAllMembersEnabled,
             'pending_request_count'        => $pendingRequestCount,
             'can_manage_membership'        => $canManageMembership,
+            // Staff only: opens the edit form (GET /me/groups/{id}/settings).
+            'can_edit'                     => CommunitySettingsService::canEdit($viewerId, $ctx),
             // Same key vocabulary as the create-response on POST /me/groups
             // (MyGroupsEndpoint::postCreate) — `trust_min` is the canonical
             // signal that the group is reputation-gated (privacy === "open"

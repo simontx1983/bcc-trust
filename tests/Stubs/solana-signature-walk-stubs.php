@@ -14,6 +14,10 @@ namespace {
         define('DAY_IN_SECONDS', 86400);
     }
 
+    if (!defined('HOUR_IN_SECONDS')) {
+        define('HOUR_IN_SECONDS', 3600);
+    }
+
     if (!class_exists('WP_Error', false)) {
         class WP_Error
         {
@@ -100,6 +104,21 @@ namespace BCC\Trust\Onchain\Support {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    // No stored answer in these tests: every fetch() reaches the provider.
+    if (!function_exists(__NAMESPACE__ . '\\get_transient')) {
+        function get_transient(string $key): mixed
+        {
+            return false;
+        }
+    }
+
+    if (!function_exists(__NAMESPACE__ . '\\set_transient')) {
+        function set_transient(string $key, mixed $value, int $ttl = 0): bool
+        {
+            return true;
+        }
+    }
+
     if (!function_exists(__NAMESPACE__ . '\\wp_json_encode')) {
         function wp_json_encode(mixed $data): string|false
         {

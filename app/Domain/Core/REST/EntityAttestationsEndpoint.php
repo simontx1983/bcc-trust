@@ -217,6 +217,13 @@ final class EntityAttestationsEndpoint
                 ]
             );
 
+        // `complete` vouches for the list of a page that is there. A page that
+        // does not exist reads as one nobody has vouched for, so it says false,
+        // which is what a secret page says above: the two stay the same answer.
+        if ($targetKind !== 'user_profile' && $data['complete'] && !self::isPublishedPage($targetId)) {
+            $data['complete'] = false;
+        }
+
         $response = ApiResponse::ok($data);
 
         // §J.4 cache: private, max-age=30 — generation-counter invalidated
@@ -233,11 +240,12 @@ final class EntityAttestationsEndpoint
     }
 
     /**
-     * What AttestationService::getForTarget() answers for a target with no
-     * attestations, for the same (already clamped) page and per_page. A unit
-     * test compares the two, so this cannot drift from the real answer.
+     * What this route answers for a page that does not exist, for the same
+     * (already clamped) page and per_page: no attestations, and not
+     * `complete`. A unit test compares the two, so this cannot drift from the
+     * real answer.
      *
-     * @return array{items: array{}, summary: array{vouch_count: int, stand_behind_count: int}, pagination: array{page: int, per_page: int, total_pages: int, has_more: bool}}
+     * @return array{items: array{}, summary: array{vouch_count: int, stand_behind_count: int}, pagination: array{page: int, per_page: int, total_pages: int, has_more: bool}, complete: false}
      */
     private static function rosterOfAnUnattestedTarget(int $page, int $perPage): array
     {
@@ -250,7 +258,16 @@ final class EntityAttestationsEndpoint
                 'total_pages' => 0,
                 'has_more'    => false,
             ],
+            'complete'   => false,
         ];
+    }
+
+    /** The post is already loaded: PageAccess::viewerMaySeeId() read it. */
+    private static function isPublishedPage(int $pageId): bool
+    {
+        $page = get_post($pageId);
+
+        return $page instanceof \WP_Post && $page->post_type === 'peepso-page' && $page->post_status === 'publish';
     }
 
     /**

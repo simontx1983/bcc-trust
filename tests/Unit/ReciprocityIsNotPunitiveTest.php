@@ -267,11 +267,12 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
         // ⚠ `uniform_voting` was on this list and has been REMOVED, because
         // it is now an observation too — see
         // FanInIsObservationalTest's sibling, UniformVotingIsObservationalTest.
-        // The other seven are unchanged and still carry points.
+        // `very_low_trust` followed: see LoyalMembersGetNoFraudPointsTest.
+        // The other six are unchanged and still carry points.
         foreach ([
             'multi_account', 'shared_device_4_users',
             'rapid_voting', 'critical_behavior',
-            'very_low_trust', 'brand_new_account', 'unverified_email',
+            'brand_new_account', 'unverified_email',
         ] as $trigger) {
             self::assertFalse(
                 ReciprocityObservation::isNonPunitive($trigger),
@@ -288,18 +289,26 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
         self::assertFalse(ReciprocityObservation::allNonPunitive(['vote_ring', 'multi_account']));
     }
 
-    // ══ the one operator surface that reads a trigger back ════════════
+    // ══ the two operator surfaces that read a trigger back ════════════
 
-    public function testTheOnlyTriggerReadBackSurfaceConsultsTheObservationList(): void
+    public function testBothTriggerReadBackSurfacesConsultTheObservationList(): void
     {
-        // `fraud_analysis.triggers` is rendered in exactly one place, and it
-        // is rendered under the heading "Fraud Analysis History", which is
-        // why an unqualified `in_vote_ring` there reads as a finding.
-        $surface = file_get_contents(self::surfacePath());
+        // `fraud_analysis.triggers` is rendered under the heading "Fraud
+        // Analysis History", and `user_info.fraud_triggers` on the Fraud tab
+        // under "Fraud signals detected:", which is why an unqualified
+        // `in_vote_ring` there reads as a finding.
+        // The Fraud tab has no record of what a stored name cost, hence null.
+        $surfaces = [
+            self::surfacePath()                                  => 'ReciprocityObservation::wasNonPunitive( $trigger, $details )',
+            dirname(self::surfacePath()) . '/tabs/tab-fraud.php' => "ReciprocityObservation::wasNonPunitive( \$signal['type'], null )",
+        ];
+        foreach ($surfaces as $path => $question) {
+            $surface = file_get_contents($path);
 
-        self::assertIsString($surface);
-        self::assertStringContainsString('ReciprocityObservation::isNonPunitive', $surface);
-        self::assertStringContainsString('ReciprocityObservation::QUALIFIER', $surface);
+            self::assertIsString($surface);
+            self::assertStringContainsString($question, $surface, $path);
+            self::assertStringContainsString('ReciprocityObservation::QUALIFIER', $surface, $path);
+        }
     }
 
     /**
@@ -337,6 +346,8 @@ final class ReciprocityIsNotPunitiveTest extends TestCase
                 'BCC\Trust\Core\Support\ReciprocityObservation',
                 'BCC\Trust\Onchain\Repositories\ClaimRepository',
                 'BCC\Trust\Onchain\Repositories\OperatorProfileRepository',
+                'BCC\Trust\Onchain\Repositories\RepositoryReadFailure',
+                'BCC\Trust\Onchain\Support\OperatorLinkRules',
             ],
             array_values($names),
             'a qualified class reference was added to a file PHPStan does not analyse'

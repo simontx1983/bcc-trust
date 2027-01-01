@@ -166,11 +166,20 @@ final class AnnouncementCapabilityResolver
     /**
      * F-469: the viewer's standing could not be READ (`standing_known` is
      * false). Retryable: the comment POST answers 503 `bcc_unavailable` with
-     * it, and the denial carries a hint saying so. Deliberately not
-     * `suspended`, which a member below Neutral gets: a member whose tier
-     * merely failed to load must not be told their account is suspended.
+     * it, and the denial carries a hint saying so. Not
+     * {@see REASON_BELOW_NEUTRAL} either: the tier is unknown, not low.
      */
     public const REASON_STANDING_UNREADABLE = 'unavailable';
+
+    /**
+     * The viewer's standing is below Neutral. The hint says what helps, as
+     * for a vouch or a report; it used to read `suspended`, so a member with
+     * a low score was told that their account is suspended.
+     */
+    public const REASON_BELOW_NEUTRAL = 'below_neutral';
+
+    /** Owner-approved wording, 2026-12-29. */
+    public const BELOW_NEUTRAL_HINT = 'Reach Neutral standing to comment.';
 
     /** The standing-unreadable hint, shared by the capability and the POST. */
     public const STANDING_UNREADABLE_HINT = 'Your standing could not be checked right now. Please try again.';
@@ -234,6 +243,7 @@ final class AnnouncementCapabilityResolver
         self::REASON_FRAUD_LOCKED,
         self::REASON_FEATURE_DISABLED,
         self::REASON_STANDING_UNREADABLE,
+        self::REASON_BELOW_NEUTRAL,
     ];
 
     /**
@@ -739,7 +749,7 @@ final class AnnouncementCapabilityResolver
      *   5. auth required     — a signed-in viewer could comment
      *   6. suspended         — this viewer specifically may not
      *   7. fraud locked      — likewise
-     *   8. standing          — likewise, reported as `suspended` (see below)
+     *   8. standing          — unreadable, then below Neutral
      *
      * ⚠ Ownership is NOT a rung. An operator is not privileged here, and
      * the generic ownership reason must never appear as a comment-gate
@@ -798,13 +808,9 @@ final class AnnouncementCapabilityResolver
             return Permission::deny(self::REASON_STANDING_UNREADABLE, self::STANDING_UNREADABLE_HINT);
         }
         if (!self::flag($viewer, 'good_standing', false)) {
-            // ⚠ Reported as `suspended`, not as a new code. §4.32.11's
-            // inventory has no "below Neutral" entry. The frontend closes the
-            // composer on an unrecognised reason and shows the server hint
-            // (or its generic fallback), so a new code would need copy the
-            // frontend doesn't have yet. Standing and suspension present
-            // identically to a member: "you may not post right now".
-            return Permission::deny(self::REASON_SUSPENDED);
+            // The frontend closes the composer on a reason it has no copy
+            // for and shows this hint.
+            return Permission::deny(self::REASON_BELOW_NEUTRAL, self::BELOW_NEUTRAL_HINT);
         }
         return Permission::allow();
     }

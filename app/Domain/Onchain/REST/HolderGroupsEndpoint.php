@@ -64,6 +64,9 @@ final class HolderGroupsEndpoint
     public const OPT_OUT_KIND_LEFT    = 'left';
     public const OPT_OUT_KIND_REMOVED = 'removed';
 
+    /** The row limit of one CollectionRepository::findManyByIds() read. */
+    private const COLLECTION_READ_CHUNK = 200;
+
     public static function register(): void
     {
         $instance = new self();
@@ -159,19 +162,19 @@ final class HolderGroupsEndpoint
             static fn(GatedGroupConfig $c): int => $c->groupId,
             $configs
         );
-        $collectionIds = array_values(array_filter(array_map(
+        $collectionIds = array_values(array_unique(array_filter(array_map(
             static fn(GatedGroupConfig $c): ?int => $c->collectionId,
             $configs
-        )));
+        ))));
 
         $displays    = PeepSoGroupRepository::findManyByIds($groupIds);
         $memberships = PeepSoGroupRepository::findUserMemberships($userId, $groupIds);
-        $collections = CollectionRepository::findManyByIds($collectionIds);
+        $collections = self::collectionRows($collectionIds);
         $activity    = Plugin::instance()->groupActivityHeatService()->forGroups($groupIds);
 
         // PR 5b: resolve each gate's identity from its linked collection
-        // row once, then run the batched holdings query on the CANONICAL
-        // identifiers. A gate whose identity is unresolved contributes no
+        // row (read above, once for the whole list), then run the batched
+        // holdings query on the CANONICAL identifiers. A gate whose identity is unresolved contributes no
         // pair, so no provider is asked about it.
         //
         // Note the asymmetry, which is deliberate: an unresolved group is
@@ -198,7 +201,7 @@ final class HolderGroupsEndpoint
             ) {
                 continue;
             }
-            $identity = GateIdentityResolver::resolve($cfg);
+            $identity = GateIdentityResolver::resolveFromRows($cfg, $collections);
             if (!$identity->isResolved()) {
                 continue;
             }
@@ -281,6 +284,33 @@ final class HolderGroupsEndpoint
         ]);
         $response->header('Cache-Control', 'private, no-store');
         return $response;
+    }
+
+    /**
+     * The linked collection rows of the whole list, keyed by collection id.
+     * Read in chunks, because findManyByIds() returns at most 200 rows and the
+     * list can be longer.
+     *
+     * @param list<int> $collectionIds
+     * @return array<int, object{
+     *     id: string,
+     *     chain_id: string,
+     *     contract_address: string,
+     *     canonical_identifier: string|null,
+     *     collection_name: string|null,
+     *     image_url: string|null,
+     *     chain_slug: string,
+     *     chain_type: string
+     * }>
+     */
+    private static function collectionRows(array $collectionIds): array
+    {
+        $rows = [];
+        foreach (array_chunk($collectionIds, self::COLLECTION_READ_CHUNK) as $chunk) {
+            $rows += CollectionRepository::findManyByIds($chunk);
+        }
+
+        return $rows;
     }
 
     // ──────────────────────────────────────────────────────────────────

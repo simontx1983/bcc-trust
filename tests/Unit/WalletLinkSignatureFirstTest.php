@@ -64,23 +64,23 @@ final class WalletLinkSignatureFirstTest extends TestCase
         };
     }
 
-    /** Store the member's challenge for ADDR, as GET /auth/nonce does. */
-    private static function issue(int $chainId, string $purpose = 'verify'): void
+    /** Store the member's challenge for an address, as GET /auth/nonce does. */
+    private static function issue(int $chainId, string $purpose = 'verify', string $address = self::ADDR): void
     {
-        $GLOBALS['__bcc_lo']['challenges'][self::KEY . md5(self::ADDR)] = [
+        $GLOBALS['__bcc_lo']['challenges'][self::KEY . md5($address)] = [
             'message'    => 'msg-' . $chainId,
             'chain_id'   => $chainId,
-            'chain_slug' => $chainId === 7 ? 'ethereum' : 'base',
+            'chain_slug' => [7 => 'ethereum', 8 => 'base', 9 => 'osmosis'][$chainId],
             'purpose'    => $purpose,
             'expires_at' => time() + 300,
         ];
     }
 
     /** @return array{int, mixed} status and body */
-    private static function link(string $signature): array
+    private static function link(string $signature, string $address = self::ADDR): array
     {
         $response = (new WalletAuthController())->walletLink(
-            new \WP_REST_Request(['wallet_address' => self::ADDR, 'signature' => $signature])
+            new \WP_REST_Request(['wallet_address' => $address, 'signature' => $signature])
         );
         return [$response->get_status(), $response->get_data()];
     }
@@ -183,6 +183,23 @@ final class WalletLinkSignatureFirstTest extends TestCase
         $GLOBALS['__bcc_lo']['links'] = [[$owner, 7, self::ADDR]];
 
         self::assertSame($free, self::link('good-sig'));
+    }
+
+    /** An address in another chain's form is refused first, whoever has it linked: nothing is spent or checked. */
+    #[DataProvider('owners')]
+    public function testAnotherChainsAddressFormIsRefusedBeforeAnythingElse(int $owner): void
+    {
+        $address = 'cosmos1' . str_repeat('q', 38);
+        self::issue(9, 'verify', $address);
+        $free = self::link('good-sig', $address);
+        self::assertSame([400, 'Invalid wallet address format.'], [$free[0], $free[1]['error']['message']]);
+
+        $GLOBALS['__bcc_lo']['links'] = [[$owner, 9, $address]];
+
+        self::assertSame($free, self::link('good-sig', $address));
+        self::assertArrayHasKey(self::KEY . md5($address), $GLOBALS['__bcc_lo']['challenges'], 'not spent');
+        self::assertSame([], $GLOBALS['__bcc_lo']['verified']);
+        self::assertNothingLinked();
     }
 
     public function testAFreeWalletIsStillLinkedAndCheckedOnce(): void

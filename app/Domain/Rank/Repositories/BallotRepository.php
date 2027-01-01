@@ -14,9 +14,8 @@
  * updated; the only post-insert mutations are status transitions
  * (supersede/withdraw) and the close-time audit column write.
  *
- * Pattern: RankStateRepository — explicit COLUMNS, bounded queries, §5
- * generation-counter cache invalidation keyed per POLL (every write
- * path bumps the owning poll's generation; per-voter reads key off it).
+ * Explicit COLUMNS, bounded queries. Nothing is cached: a ballot is read
+ * where a vote is given, changed, taken back or shown to its voter.
  *
  * @package BCC\Trust\Rank\Repositories
  * @since Rank redesign Phase 6 (2026-08-03)
@@ -69,12 +68,6 @@ if (!defined('ABSPATH')) {
 class BallotRepository
 {
     use \BCC\Trust\Onchain\Repositories\GuardsReadFailures;
-
-    /** Cache group for per-poll ballot generation counters (§5). */
-    private const CACHE_GROUP = 'bcc_rank_ballots';
-
-    /** Cached getActiveForVoter rows live this long within one generation. */
-    private const CACHE_TTL = 300;
 
     /** Hard ceiling for a single poll's active-ballot read. */
     public const MAX_BALLOTS = 5000;
@@ -143,66 +136,20 @@ class BallotRepository
             return 0;
         }
 
-        $id = (int) $wpdb->insert_id;
-        if ($id > 0) {
-            $this->invalidateCache($pollId);
-        }
-        return $id;
+        return (int) $wpdb->insert_id;
     }
 
     /**
-     * The voter's ACTIVE ballot on a poll, if any (uniq_active_ballot
-     * guarantees at most one). Generation-keyed read (§5).
+     * The voter's most recent ballot on a poll, whatever its status. If they
+     * have an active one, this is it: every newer ballot follows a superseded
+     * or withdrawn one. After a withdrawal it holds the recast budget and the
+     * original §16.6 snapshot.
+     *
+     * FAIL-CLOSED: a failed read THROWS. "No ballot" would offer a second
+     * vote, or a fresh budget.
      *
      * @phpstan-return BallotRow|null
-     */
-    public function getActiveForVoter(int $pollId, int $voterId): ?object
-    {
-        if ($pollId <= 0 || $voterId <= 0) {
-            return null;
-        }
-
-        $cacheKey = "active:{$pollId}:{$voterId}:g" . $this->generation($pollId);
-        $cached   = wp_cache_get($cacheKey, self::CACHE_GROUP);
-        if (is_object($cached)) {
-            /** @var BallotRow $cached */
-            return $cached;
-        }
-        if ($cached === 'none') {
-            return null;
-        }
-
-        global $wpdb;
-
-        // F-101: a failed read used to be cached as 'none' (no active
-        // ballot) for CACHE_TTL: the cast gate let the voter through and
-        // change/withdraw said "no active ballot". It now reads as null for
-        // this call only (uniq_active_ballot still refuses a duplicate cast).
-        try {
-            $rows = self::runRead((string) $wpdb->prepare(
-                'SELECT ' . self::COLUMNS . " FROM {$this->table}
-                  WHERE poll_id = %d AND voter_user_id = %d AND status = 'active'
-                  LIMIT 1",
-                $pollId,
-                $voterId
-            ), __FUNCTION__, true);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
-            return null;
-        }
-        /** @var BallotRow|null $row */
-        $row = $rows[0] ?? null;
-
-        wp_cache_set($cacheKey, $row ?? 'none', self::CACHE_GROUP, self::CACHE_TTL);
-
-        return $row;
-    }
-
-    /**
-     * The voter's most recent ballot on a poll REGARDLESS of status —
-     * the re-entry path after a withdrawal reads the recast budget and
-     * the original §16.6 snapshot from it.
-     *
-     * @phpstan-return BallotRow|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
      */
     public function getLatestForVoter(int $pollId, int $voterId): ?object
     {
@@ -213,14 +160,14 @@ class BallotRepository
         global $wpdb;
 
         /** @var BallotRow|null $row */
-        $row = $wpdb->get_row($wpdb->prepare(
+        $row = self::runReadRow((string) $wpdb->prepare(
             'SELECT ' . self::COLUMNS . " FROM {$this->table}
               WHERE poll_id = %d AND voter_user_id = %d
               ORDER BY id DESC
               LIMIT 1",
             $pollId,
             $voterId
-        ));
+        ), __FUNCTION__, true);
 
         return $row;
     }
@@ -244,11 +191,7 @@ class BallotRepository
             $ballotId
         ));
 
-        $done = $result !== false && (int) $result > 0;
-        if ($done) {
-            $this->invalidateCache($pollId);
-        }
-        return $done;
+        return $result !== false && (int) $result > 0;
     }
 
     /**
@@ -269,11 +212,7 @@ class BallotRepository
             $ballotId
         ));
 
-        $done = $result !== false && (int) $result > 0;
-        if ($done) {
-            $this->invalidateCache($pollId);
-        }
-        return $done;
+        return $result !== false && (int) $result > 0;
     }
 
     /**
@@ -336,6 +275,39 @@ class BallotRepository
     }
 
     /**
+     * Which of $userIds ever cast a ballot on this subject, in any of its
+     * polls. Withdrawn and superseded ballots count: they voted. For the
+     * check that nobody decides a dispute they voted on.
+     *
+     * FAIL-CLOSED: a failed read THROWS, never "none of them".
+     *
+     * @param list<int> $userIds
+     * @return list<int>
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure
+     */
+    public function votersAmongOrFail(string $pollType, string $subjectType, int $subjectId, array $userIds): array
+    {
+        if ($userIds === []) {
+            return [];
+        }
+
+        global $wpdb;
+        $polls        = TableRegistry::polls();
+        $placeholders = implode(',', array_fill(0, count($userIds), '%d'));
+
+        $rows = self::runRead((string) $wpdb->prepare(
+            "SELECT DISTINCT b.voter_user_id FROM {$this->table} b
+              INNER JOIN {$polls} p ON p.id = b.poll_id
+              WHERE p.poll_type = %s AND p.subject_type = %s AND p.subject_id = %d
+                AND b.voter_user_id IN ({$placeholders})
+              LIMIT %d",
+            ...array_merge([$pollType, $subjectType, $subjectId], $userIds, [count($userIds)])
+        ), __FUNCTION__, true);
+
+        return array_map(static fn (object $row): int => (int) ($row->voter_user_id ?? 0), $rows);
+    }
+
+    /**
      * Persist the close-time evaluation audit for one ballot: which
      * cluster findings applied, the post-cap weight actually counted,
      * and whether the ballot counted toward the quorum headcount.
@@ -344,7 +316,8 @@ class BallotRepository
      * There is deliberately NO reason column. Why an excluded ballot
      * (counted = 0) was excluded is derived from these columns plus the
      * confirmed finding's representative — see PollService::exclusionReason()
-     * ('cluster_member' | 'zero_weight') and closureExclusionReasons().
+     * ('cluster_member' | 'zero_weight' | 'not_eligible') and
+     * closureExclusionReasons().
      */
     public function recordClosureAudit(
         int $pollId,
@@ -371,11 +344,7 @@ class BallotRepository
             ['%d']
         );
 
-        $done = $result !== false;
-        if ($done) {
-            $this->invalidateCache($pollId);
-        }
-        return $done;
+        return $result !== false;
     }
 
     /** Active-ballot headcount for a poll (raw — pre cluster rules). */
@@ -391,22 +360,5 @@ class BallotRepository
             "SELECT COUNT(*) FROM {$this->table} WHERE poll_id = %d AND status = 'active'",
             $pollId
         ));
-    }
-
-    /**
-     * Current generation for a poll's ballot read caches. Tolerant
-     * numeric read (NOT is_int) — persistent backends return integers
-     * as numeric strings cross-process
-     * (HiddenActivityRepository::getGeneration precedent).
-     */
-    private function generation(int $pollId): int
-    {
-        return \BCC\Trust\Core\Support\CacheGeneration::get("ballots_gen:{$pollId}", self::CACHE_GROUP);
-    }
-
-    /** §5 generation-counter bump — every write path calls this. */
-    private function invalidateCache(int $pollId): void
-    {
-        \BCC\Trust\Core\Support\CacheGeneration::bump("ballots_gen:{$pollId}", self::CACHE_GROUP);
     }
 }

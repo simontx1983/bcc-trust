@@ -26,6 +26,10 @@
  * CLAIMABLE_CHAIN_TYPES only once matchValidator() can prove it;
  * ValidatorClaimSupportTest fails for a claimable type it cannot prove.
  *
+ * A validator whose key staff put on hold ({@see ClaimHoldService}) can't be
+ * claimed either: assess() asks for that too, provable() is the rule without
+ * it.
+ *
  * The hint names the chain by its display name (`chains.name`), never by
  * its slug.
  *
@@ -35,6 +39,9 @@
 declare(strict_types=1);
 
 namespace BCC\Trust\Onchain\Services;
+
+use BCC\Trust\Onchain\Repositories\ClaimHoldRepository;
+use BCC\Trust\Onchain\Support\ClaimKey;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -73,7 +80,7 @@ final class ValidatorClaimSupport
     /** The validator's network has stopped for good ({@see \BCC\Trust\Onchain\Support\StoppedNetworks}). */
     public const REASON_NETWORK_STOPPED = 'network_stopped';
 
-    /** Any other chain, or a claimable type whose stored address cannot be matched. */
+    /** Any other chain, a claimable type whose stored address cannot be matched, or a key on hold. */
     public const REASON_OPERATOR_UNPROVABLE = 'operator_unprovable';
 
     /**
@@ -83,9 +90,45 @@ final class ValidatorClaimSupport
     public const VERIFICATION_CONTACT_EMAIL = 'phillip@bluecollarcrypto.io';
 
     /**
+     * Can this validator be claimed now? The full answer, for the card and
+     * the write.
+     *
      * @phpstan-return ClaimSupport
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure when the holds can't be read: that is not "claimable"
      */
     public static function assess(string $chainType, string $chainSlug, string $chainName, string $operatorAddress, string $voteAccount): array
+    {
+        $support = self::provable($chainType, $chainSlug, $chainName, $operatorAddress, $voteAccount);
+        if (!$support['claimable']) {
+            return $support;
+        }
+        $key = ClaimKey::ofValidator($chainType, $operatorAddress, $voteAccount);
+
+        return $key !== null && ClaimHolds::covering(ClaimHoldRepository::active(), $key) !== null ? self::onHold() : $support;
+    }
+
+    /**
+     * A validator whose key is on hold. One sentence for every visitor, and
+     * the only place it is written; it says nothing about why.
+     *
+     * @phpstan-return ClaimSupport
+     */
+    public static function onHold(): array
+    {
+        return self::unclaimable(
+            self::REASON_OPERATOR_UNPROVABLE,
+            "Wallet claiming isn't available for this validator right now. Email " . self::VERIFICATION_CONTACT_EMAIL
+            . " and we'll verify you as its operator."
+        );
+    }
+
+    /**
+     * Can a wallet prove this validator's operator at all? Pure; it does not
+     * know about holds.
+     *
+     * @phpstan-return ClaimSupport
+     */
+    public static function provable(string $chainType, string $chainSlug, string $chainName, string $operatorAddress, string $voteAccount): array
     {
         $type = strtolower(trim($chainType));
         $name = trim($chainName);

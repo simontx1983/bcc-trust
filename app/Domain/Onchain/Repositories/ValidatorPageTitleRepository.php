@@ -21,7 +21,7 @@ if (!defined('ABSPATH')) {
  * a title somebody changed in the meantime is not overwritten. The caller
  * clears the post cache.
  *
- * @phpstan-type TitleRow array{page_id: int, title: string, untouched: bool, claimed: bool, moniker: string, operator_address: string, saved: string|null}
+ * @phpstan-type TitleRow array{page_id: int, title: string, untouched: bool, claimed: bool, moniker: string, operator_address: string, former_addresses: list<string>, saved: string|null}
  * @phpstan-type SavedRow array{page_id: int, title: string, saved: string}
  */
 final class ValidatorPageTitleRepository
@@ -50,6 +50,7 @@ final class ValidatorPageTitleRepository
 
         $validators = ValidatorRepository::table();
         $claims     = DB::table('onchain_claims');
+        $former     = FormerAddressRepository::table();
         $roles      = PageClaimRolePolicy::OWNER_ROLES;
         $roleSql    = implode(',', array_fill(0, count($roles), '%s'));
 
@@ -57,6 +58,7 @@ final class ValidatorPageTitleRepository
             "SELECT p.ID AS page_id, p.post_title AS title, p.post_author AS author,
                     (p.post_modified_gmt = p.post_date_gmt) AS untouched,
                     v.moniker, v.operator_address,
+                    (SELECT GROUP_CONCAT(DISTINCT f.address) FROM {$former} f WHERE f.validator_id = v.id) AS former,
                     (EXISTS (SELECT 1 FROM {$claims} cp
                               WHERE cp.entity_type = 'page' AND cp.entity_id = p.ID
                                 AND cp.status = 'verified' AND cp.claim_role IN ({$roleSql}))
@@ -87,6 +89,7 @@ final class ValidatorPageTitleRepository
                 'claimed'          => (int) $row['author'] !== 0 || (int) $row['claimed'] === 1,
                 'moniker'          => (string) ($row['moniker'] ?? ''),
                 'operator_address' => (string) $row['operator_address'],
+                'former_addresses' => is_string($row['former'] ?? null) ? explode(',', $row['former']) : [],
                 'saved'            => is_string($row['saved'] ?? null) ? $row['saved'] : null,
             ];
         }

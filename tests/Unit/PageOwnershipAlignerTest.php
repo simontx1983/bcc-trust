@@ -635,4 +635,90 @@ final class PageOwnershipAlignerTest extends TestCase
 
         self::assertSame([11, 12, 13], \AlignWorld::$options[A::PENDING], 'the stored list is untouched');
     }
+
+    /** @return array<string, array{string, array{state: string, user_id: int|null}|null, int}> the page's own answer, what the claims say, its author */
+    public static function pages(): array
+    {
+        $five = ['state' => 'RESOLVED', 'user_id' => 5];
+
+        return [
+            'handed over'                  => ['aligned', $five, 0],
+            'right already'                => ['noop', $five, 5],
+            'an author the claims do not name' => ['misaligned', $five, 9],
+            'claims that cannot be read'   => ['unknown', null, 5],
+        ];
+    }
+
+    /**
+     * The claims alone decide whose the group is, so it is asked whatever the
+     * page's own step answers, and inside the page's lock.
+     *
+     * @param array{state: string, user_id: int|null}|null $desired
+     */
+    #[DataProvider('pages')]
+    public function testThePagesDelegatorGroupIsAskedInTheSameRun(string $answer, ?array $desired, int $author): void
+    {
+        \AlignWorld::$desired            = $desired;
+        \AlignWorld::$author[self::PAGE] = $author;
+
+        self::assertSame($answer, A::align(self::PAGE));
+        self::assertSame([[self::PAGE, ['bcc_page_owner_align:' . self::PAGE]]], \AlignWorld::$groupCalls);
+        self::assertSame([], \AlignWorld::$held, 'and the lock is free again');
+    }
+
+    /** A run that is refused the page's lock leaves the group alone too. */
+    public function testTheGroupIsNotAskedWithoutThePagesLock(): void
+    {
+        \AlignWorld::$busyLocks = ['bcc_page_owner_align:' . self::PAGE];
+
+        self::assertSame('locked', A::align(self::PAGE));
+        self::assertSame([], \AlignWorld::$groupCalls);
+    }
+
+    /** The page is done, its group isn't: only the queue waits, and the page is not reported as wrong. */
+    public function testAGroupThatIsNotRightKeepsThePageQueued(): void
+    {
+        \AlignWorld::$desired = ['state' => 'RESOLVED', 'user_id' => 5];
+        foreach (['misaligned', 'unknown'] as $i => $group) {
+            \AlignWorld::$group = $group;
+
+            self::assertSame($group, A::align(self::PAGE));
+            self::assertSame([self::PAGE], A::pending());
+            self::assertCount(1, \AlignWorld::$logRows, 'the hand-over is written once, by the run that made it');
+            self::assertCount($i + 1, \AlignWorld::$refreshed, 'the stored page row is refreshed');
+        }
+        self::assertSame([], \AlignWorld::$metrics, 'the group counts its own');
+
+        \AlignWorld::$group = 'aligned';
+        self::assertSame('noop', A::align(self::PAGE));
+        self::assertSame([], A::pending());
+    }
+
+    /** What the page's own step says is not covered up by a group that is right. */
+    public function testAPageThatIsNotRightStaysQueuedBesideARightGroup(): void
+    {
+        \AlignWorld::$desired            = ['state' => 'RESOLVED', 'user_id' => 5];
+        \AlignWorld::$author[self::PAGE] = 9;
+        \AlignWorld::$group              = 'aligned';
+
+        self::assertSame('misaligned', A::align(self::PAGE));
+        self::assertSame([self::PAGE], A::pending());
+        self::assertSame(['validator_relationships/page_owner_misaligned'], \AlignWorld::$metrics);
+    }
+
+    /** The groups are walked with a cursor of their own; the pages' cursor doesn't move for them. */
+    public function testTheDiscoveryPassQueuesPagesWhoseGroupHasTheWrongOwner(): void
+    {
+        \AlignWorld::$departedPages = [1001];
+        \AlignWorld::$groupPages    = [70001, 70002];
+
+        A::discover();
+
+        self::assertSame([self::PAGE, 1001, 70001, 70002], A::pending());
+        self::assertSame(0, \AlignWorld::$options[A::DISCOVERY_CURSOR]);
+
+        \AlignWorld::$departedPages = range(1001, 1000 + A::DISCOVERY_BATCH);
+        A::discover();
+        self::assertSame(1000 + A::DISCOVERY_BATCH, \AlignWorld::$options[A::DISCOVERY_CURSOR]);
+    }
 }

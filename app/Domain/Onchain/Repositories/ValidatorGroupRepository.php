@@ -362,6 +362,39 @@ final class ValidatorGroupRepository {
     }
 
     /**
+     * The delegator communities whose members the revoke sweep may remove for
+     * having no wallet, with their chain: published, a complete gate (see
+     * configFromRows()), and a Cosmos chain. On any other kind of chain the
+     * answer is "unknown" and nobody goes (DelegationEligibilityService).
+     * A switched-off chain counts: the check still reads it and removes
+     * there. For a count over all of them at once.
+     *
+     * @return string a SELECT of (group_id, chain_id), for a derived table
+     */
+    public static function communitiesWithWalletRuleSql(): string {
+        global $wpdb;
+        $chains = ChainRepository::table();
+
+        return (string) $wpdb->prepare(
+            "SELECT DISTINCT p.ID AS group_id, ch.id AS chain_id
+               FROM {$wpdb->postmeta} pk
+         INNER JOIN {$wpdb->posts} p ON p.ID = pk.post_id AND p.post_type = %s AND p.post_status = %s
+         INNER JOIN {$wpdb->postmeta} pc ON pc.post_id = p.ID AND pc.meta_key = %s
+         INNER JOIN {$chains} ch ON ch.id = CAST(pc.meta_value AS UNSIGNED) AND ch.chain_type = 'cosmos'
+         INNER JOIN {$wpdb->postmeta} pv ON pv.post_id = p.ID AND pv.meta_key = %s AND CAST(pv.meta_value AS UNSIGNED) > 0
+         INNER JOIN {$wpdb->postmeta} po ON po.post_id = p.ID AND po.meta_key = %s AND po.meta_value <> ''
+              WHERE pk.meta_key = %s AND pk.meta_value = %s",
+            'peepso-group',
+            'publish',
+            self::META_CHAIN_ID,
+            self::META_VALIDATOR_ID,
+            self::META_OPERATOR,
+            self::META_KIND,
+            self::KIND_DELEGATORS
+        );
+    }
+
+    /**
      * Delegator communities with an id above $afterId, ascending. The revoke
      * sweep's walk: keyset, so it reaches every group however many there are,
      * and a group deleted between two calls can't make it skip or repeat one.

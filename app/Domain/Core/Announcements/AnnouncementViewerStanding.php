@@ -91,8 +91,8 @@ final class AnnouncementViewerStanding
      *
      * ⚠ `standing_known` (F-469) says whether `good_standing` is an answer.
      * FALSE means the tier could not be read: the resolver then refuses with
-     * its own retryable reason (`unavailable`) instead of the `suspended` it
-     * reports for a member below Neutral. Like every flag, its absence
+     * its own retryable reason (`unavailable`) instead of the `below_neutral`
+     * it reports for a low standing. Like every flag, its absence
      * denies.
      *
      * @return array{authenticated: bool, suspended: bool, fraud_locked: bool, good_standing: bool, standing_known: bool, user_id: int}

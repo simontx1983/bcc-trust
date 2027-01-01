@@ -237,6 +237,14 @@ namespace BCC\Trust\Core\Services {
 }
 
 namespace BCC\Trust\Onchain\Services {
+    final class WalletRemovalCommunityCheck
+    {
+        public static function bookFor(int $userId, int $chainId): bool
+        {
+            return \CleanupWorld::step('groups:' . $userId . ':' . $chainId);
+        }
+    }
+
     final class BonusService
     {
         public const FAILED = 'failed';

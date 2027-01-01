@@ -14,6 +14,8 @@ namespace BCC\Trust\Core\Repositories;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Security\DeviceFingerprinter;
 use BCC\Trust\Core\Support\FraudClassification;
+use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -21,6 +23,8 @@ if (!defined('ABSPATH')) {
 
 class AdminDashboardRepository
 {
+    use GuardsReadFailures;
+
     private const CACHE_GROUP = 'bcc_trust_admin';
     private const CACHE_TTL   = 300; // 5 minutes
 
@@ -668,7 +672,7 @@ class AdminDashboardRepository
                  FROM {$fraudTable}
                  GROUP BY user_id
              ) fa ON ui.user_id = fa.user_id
-             WHERE ui.fraud_score > %d
+             WHERE ui.fraud_score >= %d
              ORDER BY ui.fraud_score DESC
              LIMIT %d",
             $fraudHigh,
@@ -685,8 +689,7 @@ class AdminDashboardRepository
 
         // Decode fraud signals from pre-stored JSON.
         foreach ($users as $u) {
-            $triggers   = !empty($u->fraud_triggers) ? json_decode($u->fraud_triggers, true) : [];
-            $u->signals = is_array($triggers) ? array_keys($triggers) : [];
+            $u->signals = self::storedSignals((string) ($u->fraud_triggers ?? ''));
         }
 
         return [
@@ -700,6 +703,35 @@ class AdminDashboardRepository
             'total'                => count($users),
             'limit'                => $limit,
         ];
+    }
+
+    /**
+     * The stored `fraud_triggers` as rows for the Fraud tab. The column holds
+     * a plain list of names, named entries (a suspension adds its reason and
+     * time), or both in one. Points are null when none are stored.
+     *
+     * @return list<array{type: string, description: string, points: int|null}>
+     */
+    private static function storedSignals(string $json): array
+    {
+        $stored  = json_decode($json, true);
+        $signals = [];
+
+        foreach (is_array($stored) ? $stored : [] as $name => $value) {
+            // A full entry carries its own type, description and points.
+            $entry = is_array($value) ? $value : (is_string($name) ? ['description' => $value] : ['type' => $value]);
+            $entry = array_filter($entry, 'is_scalar');
+            $type  = (string) ($entry['type'] ?? (is_string($name) ? $name : ''));
+            if ($type !== '') {
+                $signals[] = [
+                    'type'        => $type,
+                    'description' => (string) ($entry['description'] ?? ''),
+                    'points'      => isset($entry['points']) ? (int) $entry['points'] : null,
+                ];
+            }
+        }
+
+        return $signals;
     }
 
     /**
@@ -981,7 +1013,7 @@ class AdminDashboardRepository
 
         return $wpdb->get_results($wpdb->prepare(
             "SELECT id, user_id, fraud_score, risk_level, confidence,
-                    triggers, analyzed_at, expires_at
+                    triggers, details, analyzed_at, expires_at
              FROM {$table}
              WHERE user_id = %d
              ORDER BY analyzed_at DESC
@@ -1339,16 +1371,67 @@ class AdminDashboardRepository
     // ─────────────────────────────────────────────────────────────
 
     /**
-     * Check if the page_flags table exists.
+     * Whether the page_flags table exists.
      *
-     * @return bool
+     * @return bool|null null = could not be read; never read it as "no flags"
      */
-    public function pageFlagsTableExists(): bool
+    public function pageFlagsTableExists(): ?bool
     {
         global $wpdb;
         $flagsTable = TableRegistry::pageFlags();
 
-        return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $flagsTable)) === $flagsTable;
+        try {
+            return self::runReadVar((string) $wpdb->prepare('SHOW TABLES LIKE %s', $flagsTable), __FUNCTION__, true) === $flagsTable;
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
+    }
+
+    /**
+     * A page's stored kind: its first `_bcc_page_type`, as the site reads it,
+     * '' without one. Not the read model's `page_type`, which stores a page
+     * without a kind as a project page. As bytes: PHP compares the word exactly,
+     * and the column would take `Validator` for `validator`.
+     */
+    private function pageKindSql(): string
+    {
+        global $wpdb;
+
+        return "COALESCE((SELECT CAST(pt.meta_value AS BINARY) FROM {$wpdb->postmeta} pt
+                           WHERE pt.post_id = p.ID AND pt.meta_key = '_bcc_page_type'
+                           ORDER BY pt.meta_id ASC LIMIT 1), '')";
+    }
+
+    /**
+     * How many pages of the moderation list have each stored kind.
+     *
+     * @return array<string, int>|null by the stored word, '' = none stored; null = the read failed
+     */
+    public function getPageKindCounts(): ?array
+    {
+        global $wpdb;
+
+        try {
+            $rows = self::runRead(
+                "SELECT sub.page_kind, COUNT(*) AS n
+                   FROM (SELECT {$this->pageKindSql()} AS page_kind
+                           FROM {$wpdb->posts} p
+                          WHERE p.post_type = 'peepso-page') AS sub
+                  GROUP BY sub.page_kind",
+                __FUNCTION__,
+                true
+            );
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $row = get_object_vars($row);
+            $counts[(string) $row['page_kind']] = (int) $row['n'];
+        }
+
+        return $counts;
     }
 
     /**
@@ -1357,22 +1440,26 @@ class AdminDashboardRepository
      * @param string  $whereClause  WHERE clause for the outer (subquery) filter.
      * @param mixed[] $params       Parameters for prepare().
      * @param bool    $flagsExist   Whether page_flags table exists.
-     * @return int
+     * @return int|null null = could not be read
      */
-    public function getPageListCount(string $whereClause, array $params, bool $flagsExist): int
+    public function getPageListCount(string $whereClause, array $params, bool $flagsExist): ?int
     {
         global $wpdb;
 
         $selectSql = $this->buildPageListSelectSql($flagsExist);
         $countSql  = "SELECT COUNT(*) FROM ({$selectSql}) AS sub WHERE {$whereClause}";
 
-        return (int) ($params
-            ? $wpdb->get_var($wpdb->prepare($countSql, $params))
-            : $wpdb->get_var($countSql));
+        try {
+            return (int) self::runReadVar($params ? (string) $wpdb->prepare($countSql, $params) : $countSql, __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
     }
 
     /**
-     * Get the paginated page list for moderation.
+     * Get the paginated page list for moderation. Pages that are equal in the
+     * chosen column follow their id, so that none is repeated or left out from
+     * one page of the list to the next.
      *
      * @param string $whereClause
      * @param mixed[] $params
@@ -1381,7 +1468,7 @@ class AdminDashboardRepository
      * @param int    $perPage
      * @param int    $offset
      * @param bool   $flagsExist
-     * @return array<string, mixed>
+     * @return list<object>|null null = could not be read, never "no pages"
      */
     public function getPageListData(
         string $whereClause,
@@ -1391,7 +1478,7 @@ class AdminDashboardRepository
         int $perPage,
         int $offset,
         bool $flagsExist
-    ): array {
+    ): ?array {
         global $wpdb;
 
         $selectSql = $this->buildPageListSelectSql($flagsExist);
@@ -1399,15 +1486,17 @@ class AdminDashboardRepository
                              sub.confidence_score, sub.vote_count, sub.unique_voters,
                              sub.endorsement_count, sub.is_verified, sub.has_wallet,
                              sub.github_username, sub.last_vote_at, sub.updated_at,
-                             sub.post_title, sub.owner_name, sub.flag_count
+                             sub.post_title, sub.owner_name, sub.flag_count, sub.page_kind
                       FROM ({$selectSql}) AS sub
                       WHERE {$whereClause}
-                      ORDER BY {$sortColumn} {$order}
+                      ORDER BY {$sortColumn} {$order}, page_id ASC
                       LIMIT %d OFFSET %d";
 
-        return $wpdb->get_results(
-            $wpdb->prepare($dataSql, array_merge($params, [$perPage, $offset]))
-        ) ?: [];
+        try {
+            return self::runRead((string) $wpdb->prepare($dataSql, array_merge($params, [$perPage, $offset])), __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null; // logged there
+        }
     }
 
     /**
@@ -1449,7 +1538,8 @@ class AdminDashboardRepository
                        COALESCE(rm.updated_at, p.post_modified) AS updated_at,
                        p.post_title,
                        u.display_name AS owner_name,
-                       {$flagsCol}
+                       {$flagsCol},
+                       {$this->pageKindSql()} AS page_kind
                 FROM {$wpdb->posts} p
                 LEFT JOIN {$rmTable} rm ON p.ID = rm.page_id
                 LEFT JOIN {$wpdb->users} u ON COALESCE(rm.owner_id, p.post_author) = u.ID
@@ -2354,7 +2444,7 @@ class AdminDashboardRepository
 
     /**
      * Dispute-flow health rollup: windowed status counts + the
-     * inconclusive rate (`timeout_no_quorum / resolved`). Renamed from
+     * "no decision" rate (`timeout_no_quorum / resolved`). Renamed from
      * ecosystemPanelDuty at the panel retirement (Rank Phase 6, D-7) —
      * the panel-spread metrics died with the panel columns.
      *
@@ -2391,6 +2481,7 @@ class AdminDashboardRepository
 
         $statusCounts = [
             'reviewing'         => 0,
+            'awaiting_staff'    => 0,
             'accepted'          => 0,
             'rejected'          => 0,
             'timeout_no_quorum' => 0,

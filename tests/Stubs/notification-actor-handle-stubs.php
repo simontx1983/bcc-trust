@@ -5,6 +5,7 @@
  * (DigestService::composeBody) read. Fixture: $GLOBALS['__bcc_nah'] =
  *   users => array<int, array{login: string, display: string}>
  *   meta  => array<int, array<string, mixed>>   (bcc_handle and privacy keys)
+ *   options => array<string, string>            (none unless given)
  *
  * The real PublicIdentity, PrivacySettings and NotificationType run; only
  * storage and URLs are faked.
@@ -42,7 +43,7 @@ namespace {
         /** @return mixed */
         function get_option(string $name, $default = false)
         {
-            return $default;
+            return $GLOBALS['__bcc_nah']['options'][$name] ?? $default;
         }
     }
     if (!function_exists('wp_strip_all_tags')) {

@@ -16,8 +16,10 @@
  *   - §J.3.2 asymmetric display: no reliability or standing fields
  *     on the row — those are derived per-attestor at read time.
  *   - §J.1 long-term graph health: revoked_at is part of the
- *     unique key so operators can revoke and re-attest; only one
- *     active row per (attestor, target, kind) at a time.
+ *     unique key so operators can revoke and re-attest. The key does
+ *     NOT stop two active rows: revoked_at is NULL on both, and NULLs
+ *     never clash. "Only one active row per (attestor, target, kind)"
+ *     is kept by AttestationService's per-member lock.
  *
  * Migration history: the §J.11 / Slice E legacy-endorsement
  * materializations ran once (option-gated) and were deleted in the

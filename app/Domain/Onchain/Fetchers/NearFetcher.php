@@ -65,6 +65,15 @@ class NearFetcher implements FetcherInterface
     private const FEE_SECONDS_PER_RUN  = 30.0;
     private const FEE_FAILURES_TO_STOP = 3;
 
+    /**
+     * How old a NEAR period (epoch) must be, in blocks, before "no work yet"
+     * is read as "does no work": about an hour. The work counts start at zero
+     * with every period, so a younger one says nothing. It must stay well
+     * under a period less the 4 hours between two index runs, or some periods
+     * would never be judged.
+     */
+    private const IDLE_AFTER_BLOCKS = 6000;
+
     private static int $feeReads = 0;
     private static float $feeSeconds = 0.0;
     private static int $feeFailuresInARow = 0;
@@ -111,7 +120,7 @@ class NearFetcher implements FetcherInterface
                 // enrichByOperator() and the wallet seed's upsert()) write
                 // only the fields present, so leaving it out keeps the rank
                 // the index run stored. Same rule as ThorchainFetcher.
-                $mapped = $this->mapValidator($v, 0);
+                $mapped = $this->mapValidator($v, 0, self::periodBlocks($validators));
                 unset($mapped['voting_power_rank']);
 
                 return $mapped;
@@ -162,9 +171,11 @@ class NearFetcher implements FetcherInterface
             return StakeAmount::compareDesc($a, $b, 'stake');
         });
 
+        $periodBlocks = self::periodBlocks($validators);
+
         $results = [];
         foreach ($validators as $rank => $v) {
-            $results[] = $this->mapValidator($v, $rank);
+            $results[] = $this->mapValidator($v, $rank, $periodBlocks);
         }
 
         return $results;
@@ -177,13 +188,20 @@ class NearFetcher implements FetcherInterface
      * `commission_rate` is present only when the fee was read this call, and
      * `commission_read` when the pool answered, readable or not.
      *
+     * A validator the list was read without is passed on as `retired`, without
+     * figures: the write takes it off only when the index left it out too
+     * ({@see \BCC\Trust\Onchain\Repositories\ValidatorRepository::enrichByOperator()}).
+     * A failed or empty read stays empty, which is a failure to the scheduler.
+     *
      * @return array<string, mixed>
      */
     public function enrich_validator(string $address, ?object $existingRow = null): array
     {
         $validator = $this->fetch_validator($address);
         if ($validator === []) {
-            return [];
+            return $this->getCurrentValidators(null, true) !== []
+                ? ['operator_address' => $address, 'chain_id' => (int) $this->chain->id, 'retired' => true]
+                : [];
         }
 
         $answered = false;
@@ -275,12 +293,63 @@ class NearFetcher implements FetcherInterface
     }
 
     /**
+     * The age of the current period in blocks: every block was due from one
+     * validator, so the due blocks of the whole list add up to it. A count
+     * that cannot be read makes the period look younger, never older.
+     *
+     * @param array<int, array<string, mixed>> $validators
+     */
+    private static function periodBlocks(array $validators): int
+    {
+        $blocks = 0;
+        foreach ($validators as $v) {
+            $due = $v['num_expected_blocks'] ?? null;
+            if (is_int($due) && $due > 0) {
+                $blocks += $due;
+            }
+        }
+
+        return $blocks;
+    }
+
+    /**
+     * What a listed validator's own work record says about its status.
+     *
+     * Most validators are given no blocks in a period, only chunks or
+     * endorsements, so all three count as work and one of any is enough. Null
+     * is "too early to say": nothing done yet in a young period. The caller
+     * then sends no status, and the stored one stays.
+     *
+     * @param array<string, mixed> $v
+     */
+    private static function statusFromWork(array $v, int $periodBlocks): ?string
+    {
+        $due = 0;
+        foreach (['blocks', 'chunks', 'endorsements'] as $work) {
+            $done     = $v["num_produced_{$work}"] ?? null;
+            $expected = $v["num_expected_{$work}"] ?? null;
+            // A record that cannot be read whole says nothing against it.
+            if ($done !== 0 || !is_int($expected)) {
+                return 'active';
+            }
+            $due += $expected;
+        }
+
+        if ($periodBlocks < self::IDLE_AFTER_BLOCKS) {
+            return null;
+        }
+
+        return $due > 0 ? 'inactive' : 'active';
+    }
+
+    /**
      * Map a NEAR validator to the standard schema.
      *
      * @param array<string, mixed> $v
+     * @param int $periodBlocks {@see self::periodBlocks()} of the whole list
      * @return array<string, mixed>
      */
-    private function mapValidator(array $v, int $rank): array
+    private function mapValidator(array $v, int $rank, int $periodBlocks): array
     {
         $accountId = is_string($v['account_id'] ?? null) ? $v['account_id'] : '';
         $stake     = $this->toDisplay(StakeAmount::sortable($v['stake'] ?? '0'));
@@ -300,7 +369,6 @@ class NearFetcher implements FetcherInterface
             'operator_address'  => $accountId,
             'chain_id'          => (int) $this->chain->id,
             'moniker'           => $moniker,
-            'status'            => 'active',
             // No `commission_rate`: the list has no fees. Leaving the key out
             // keeps the fee enrichment stored (bulkUpsert and enrichByOperator
             // write only what is present).
@@ -311,6 +379,11 @@ class NearFetcher implements FetcherInterface
             'jailed_count'      => 0,
             'voting_power_rank' => $rank + 1,
         ];
+
+        $status = self::statusFromWork($v, $periodBlocks);
+        if ($status !== null) {
+            $mapped['status'] = $status;
+        }
 
         // The chain says no block is due this epoch: there is nothing to
         // measure, so the figure of an earlier epoch is cleared, not kept

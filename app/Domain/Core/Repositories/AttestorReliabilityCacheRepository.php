@@ -3,11 +3,13 @@
  * Attestor Reliability Cache Repository — §J.3.2 self-mirror memoization
  * (Slice 3).
  *
- * DB access layer for bcc_attestor_reliability_cache. Per §1 this is the
- * ONLY file that touches the table via $wpdb. The daily
- * `bcc_attestor_reliability_sweep` cron owns all writes (upsert); the
- * read paths (/me/reliability, ReliabilityStandingComputer) call
- * getByUserId() read-only and fall back to a live compute on cache miss.
+ * DB access layer for bcc_attestor_reliability_cache. One other file reads
+ * the table: AttestationRepository::listDistinctAttestorIdsAfter(), the
+ * sweep's work list. The daily `bcc_attestor_reliability_sweep` cron is the
+ * only one that saves rows (upsert); deleting an account deletes its row
+ * (deleteForUser). The read paths (/me/reliability,
+ * ReliabilityStandingComputer) call getByUserId() read-only and fall back to
+ * a live compute on cache miss.
  *
  * §5 cache invalidation: getByUserId is generation-keyed (the generation
  * counter is bumped atomically on every upsert), mirroring
@@ -76,9 +78,13 @@ final class AttestorReliabilityCacheRepository
      * exists yet (operator not yet swept) — the caller falls back to a
      * live compute.
      *
+     * @param bool $throwOnReadFailure false: a failed read answers null, like
+     *     "no row yet". The sweep passes true: it carries the comparison
+     *     figure over from this row, so it must not mistake one for the other.
      * @return object|null
+     * @throws \BCC\Trust\Onchain\Repositories\RepositoryReadFailure only with $throwOnReadFailure
      */
-    public function getByUserId(int $userId): ?object
+    public function getByUserId(int $userId, bool $throwOnReadFailure = false): ?object
     {
         if ($userId <= 0) {
             return null;
@@ -101,7 +107,10 @@ final class AttestorReliabilityCacheRepository
                 "SELECT " . self::COLUMNS . " FROM {$this->table} WHERE user_id = %d LIMIT 1",
                 $userId
             ), __FUNCTION__, true);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+            if ($throwOnReadFailure) {
+                throw $e;
+            }
             return null;
         }
         $row = $rows[0] ?? null;
@@ -130,6 +139,9 @@ final class AttestorReliabilityCacheRepository
      * Bumps the cache generation after the write so the next getByUserId
      * for this user re-reads from the DB.
      *
+     * Answers whether the row was saved. False: the row they had stays, and
+     * the caller must not count the member as done.
+     *
      * @param array{
      *   targets_disputed_and_upheld: int,
      *   targets_disputed_and_dismissed: int,
@@ -149,14 +161,14 @@ final class AttestorReliabilityCacheRepository
         string $computedAtMysqlUtc,
         float $consensusReliability,
         float $earlyReadAccuracy
-    ): void {
+    ): bool {
         if ($userId <= 0) {
-            return;
+            return false;
         }
 
         global $wpdb;
 
-        $wpdb->query(
+        $saved = $wpdb->query(
             $wpdb->prepare(
                 "INSERT INTO {$this->table}
                     (user_id, operator_reliability, reliability_standing,
@@ -197,8 +209,32 @@ final class AttestorReliabilityCacheRepository
                 $computedAtMysqlUtc
             )
         );
+        if ($saved === false) {
+            return false;
+        }
 
         $this->bumpCacheGeneration($userId);
+        return true;
+    }
+
+    /**
+     * Delete the row of an account that is being (or has been) deleted.
+     *
+     * Leaves the cache generation alone: without an object cache a bump
+     * writes an option row named after the account, and nobody reads the
+     * figures of a deleted one.
+     *
+     * @return bool whether the DELETE ran; no row to delete is true as well
+     */
+    public function deleteForUser(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return true;
+        }
+
+        global $wpdb;
+
+        return $wpdb->delete($this->table, ['user_id' => $userId], ['%d']) !== false;
     }
 
     /**

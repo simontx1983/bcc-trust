@@ -359,7 +359,15 @@ class WalletController
             return ApiResponse::error('bcc_rate_limited', 'Too many requests.', 429);
         }
 
-        $chains = ChainRepository::getActive();
+        // null: the chains could not be read. That is never an empty list.
+        $chains = ChainRepository::getActiveIfRead();
+        if ($chains === null) {
+            $unread = ApiResponse::error('bcc_unavailable', 'The requested information could not be read. Try again.', 503);
+            $unread->header('Cache-Control', 'no-store');
+
+            return $unread;
+        }
+
         $safe = array_map(function (object $chain): array {
             return [
                 'id'            => (int) $chain->id,

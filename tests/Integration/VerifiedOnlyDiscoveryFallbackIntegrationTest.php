@@ -314,7 +314,7 @@ final class VerifiedOnlyDiscoveryFallbackIntegrationTest extends TestCase
 
         $result = self::query(true);
 
-        self::assertSame(['rows' => [], 'total' => 0, 'pages' => 0, 'page' => 1], $result);
+        self::assertSame(['rows' => [], 'total' => 0, 'pages' => 0, 'page' => 1, 'complete' => false], $result);
         self::assertSame(1, $GLOBALS['wpdb']->injectedFailures, 'exactly the COUNT was broken');
         self::assertSame('discovery count', self::loggedFailure()['context']['what']);
     }

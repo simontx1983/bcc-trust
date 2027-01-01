@@ -33,8 +33,11 @@ use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\PlainTextFields;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\BlogChainTagRepository;
+use BCC\Trust\Core\Repositories\ContentReportRepository;
+use BCC\Trust\Core\Repositories\PeepSoActivityWriter;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Repositories\VoteRepository;
+use BCC\Trust\Core\Services\Feed\ActivityStreamWriter;
 use BCC\Trust\Core\Services\Mentions\MentionExtractor;
 use BCC\Trust\Core\Services\Mentions\MentionPolicy;
 use BCC\Trust\Core\ValueObjects\BlogCategory;
@@ -51,6 +54,10 @@ final class PostsService
 {
     /** §D2 — status posts capped at 500 chars after trim. */
     public const STATUS_MAX_LENGTH = 500;
+
+    /** votes.status of a review: its member removed it, or it stands. */
+    private const REVIEW_REMOVED_BY_MEMBER = 0;
+    private const REVIEW_ACTIVE            = 1;
 
     /**
      * Per-post visibility values (group-scoped posts only). Controls
@@ -566,22 +573,15 @@ final class PostsService
     /**
      * Create a §D2 review on the target page.
      *
-     * Two-step write so the security-critical castPageVote pipeline
-     * (fraud detection / fan-in / sybil / idempotency / vesting)
-     * stays untouched:
-     *
-     *   1. VoteService::castPageVote(...) — registers the trust
-     *      signal (vote_type + weight). Fires `bcc_trust_vote_cast`
-     *      on the §A3 bus.
-     *   2. VoteRepository::setExplanation(...) — attaches the
-     *      long-form review body.
-     *   3. `bcc_review_published` event — ActivityStreamWriter
+     *   1. VoteService::castPageVote(...) — stores the trust signal
+     *      (vote_type + weight) and the review's text in one
+     *      transaction. Fires `bcc_trust_vote_cast` on the §A3 bus.
+     *   2. `bcc_review_published` event — ActivityStreamWriter
      *      subscribes and inserts the peepso_activities row so the
      *      review surfaces in the feed (single graph rule §C2).
      *
-     * If step 1 fails (eligibility / fraud / rate limit), nothing
-     * is written. If step 2 fails the vote still stands as a bare
-     * trust signal — degraded but not orphaned.
+     * If step 1 fails (eligibility / fraud / rate limit / database),
+     * nothing is written.
      *
      * Permission gate (Rank Phase 5 final policy): Apprentice+ AND
      * reputation tier ≥ Neutral, enforced server-side via
@@ -658,16 +658,17 @@ final class PostsService
             ];
         }
 
-        // ── Step 1: trust signal write (full security pipeline) ─────────
+        // ── Step 1: trust signal and text (full security pipeline) ──────
         $voteId = 0;
         try {
-            $result = $this->voteService->castPageVote($pageId, $voteType);
+            $result = $this->voteService->castPageVote($pageId, $voteType, explanation: $trimmed);
             $voteId = (int) ($result['vote_id'] ?? 0);
         } catch (\BCC\Trust\Core\Exceptions\VoteEligibilityException $e) {
             return self::reviewVoteRefusal($e);
-        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure | \BCC\Trust\Core\Exceptions\RepositoryException $e) {
             // F-469: a check the review depends on (the voter's standing)
-            // could not run. Retryable, and never a refusal.
+            // could not run, or the text could not be stored. Retryable, and
+            // never a refusal.
             return [
                 'error'   => 'bcc_unavailable',
                 'message' => 'Review could not be saved. Try again.',
@@ -692,10 +693,7 @@ final class PostsService
             ];
         }
 
-        // ── Step 2: long-form body ──────────────────────────────────────
-        $this->voteRepository->setExplanation($voteId, $trimmed);
-
-        // ── Step 3: §A3 event — ActivityStreamWriter subscribes. ────────
+        // ── Step 2: §A3 event — ActivityStreamWriter subscribes. ────────
         do_action('bcc_review_published', $authorId, $pageId, $voteId, $trimmed);
 
         return [
@@ -719,14 +717,27 @@ final class PostsService
      * F-391: a refusal by a rate limit (the daily downvote cap, the general
      * vote limit) is bcc_rate_limited, which the endpoint answers 429. The
      * RateLimiter recorded the denial, so the Envelope adds the time left.
-     * Every other refusal stays bcc_forbidden 403.
+     * Every other refusal stays bcc_forbidden 403. Those with a word of their
+     * own (VoteEligibilityException::reason()) also send it, so that clients
+     * can tell them from the others. Too few points adds the member's own
+     * points and the minimum, a wait adds when it ends.
      *
-     * @return array{error: string, message: string}
+     * @return array{error: string, message: string, data?: array{reason: string, points?: float, minimum?: float, next_action_at?: string}}
      */
     private static function reviewVoteRefusal(\BCC\Trust\Core\Exceptions\VoteEligibilityException $e): array
     {
         if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::RATE_LIMITED) {
             return ['error' => 'bcc_rate_limited', 'message' => $e->getMessage()];
+        }
+        $reason = $e->reason();
+        if ($reason !== null) {
+            return [
+                'error'   => 'bcc_forbidden',
+                'message' => $e->getMessage(),
+                'data'    => ['reason' => $reason]
+                    + ($e->points?->toArray() ?? [])
+                    + ($e->nextActionAt !== null ? ['next_action_at' => $e->nextActionAt] : []),
+            ];
         }
         return [
             'error'   => 'bcc_forbidden',
@@ -752,9 +763,13 @@ final class PostsService
      * (vote_id 0). Caller can refetch the card view-model to confirm
      * `viewer_has_reviewed` flipped back to false.
      *
-     * @return array{ok: true, page_id: int}|array{error: string, message: string}
+     * A review with an open dispute goes only with $endDispute: the dispute
+     * ends with it, and the answer without it (bcc_conflict, reason
+     * `review_disputed`) says what that means.
+     *
+     * @return array{ok: true, page_id: int}|array{error: string, message: string, data?: array{reason: string}}
      */
-    public function removeReview(int $authorId, int $pageId): array
+    public function removeReview(int $authorId, int $pageId, bool $endDispute = false): array
     {
         if ($authorId <= 0) {
             return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
@@ -767,8 +782,11 @@ final class PostsService
         }
 
         try {
-            $this->voteService->removePageVote($pageId);
+            $this->voteService->removePageVote($pageId, $endDispute);
         } catch (\BCC\Trust\Core\Exceptions\VoteEligibilityException $e) {
+            if ($e->getCode() === \BCC\Trust\Core\Exceptions\VoteEligibilityException::DELETION_ENDS_DISPUTE) {
+                return ['error' => 'bcc_conflict', 'message' => $e->getMessage(), 'data' => ['reason' => (string) $e->reason()]];
+            }
             // Operator-authored, user-safe gate message — forward verbatim.
             return [
                 'error'   => 'bcc_unavailable',
@@ -810,14 +828,20 @@ final class PostsService
      * cleanup (comments/reactions/photos hang off the same post id and
      * simply stop being reachable through it).
      *
+     * A review's card stands for the whole review
+     * ({@see self::deleteReviewCard()}): its writer removes the review, staff
+     * hide it.
+     *
      * Kill switch: the `bcc_post_delete_enabled` option, default true.
      * Flip to false (no code change, no deploy) to pull this capability
      * entirely — every call degrades to bcc_feature_disabled regardless
      * of viewer or ownership.
      *
-     * @return array{ok: true, feed_id: string}|array{error: string, message: string}
+     * $endDispute: only for the writer's own review, {@see self::removeReview()}.
+     *
+     * @return array{ok: true, feed_id: string}|array{error: string, message: string, data?: array{reason: string}}
      */
-    public function deletePost(string $feedId, int $viewerId): array
+    public function deletePost(string $feedId, int $viewerId, bool $endDispute = false): array
     {
         if ($viewerId <= 0) {
             return ['error' => 'bcc_unauthorized', 'message' => 'Sign in required.'];
@@ -882,6 +906,13 @@ final class PostsService
         }
 
         $postId  = (int) $activity->act_external_id;
+        if ((int) $activity->act_module_id === PeepSoActivityWriter::getNumericId('review')) {
+            $answer = $this->deleteReviewCard($actId, $postId, $viewerId, $isOwner, $endDispute);
+            if ($answer !== null) {
+                return isset($answer['error']) ? $answer : ['ok' => true, 'feed_id' => $feedId];
+            }
+        }
+
         // ⚠⚠ F-361 — PINNED, AND A TRASH IS NOT EXEMPT. `wp_trash_post()`
         // calls `wp_update_post()` in its own body, which calls
         // `wp_insert_post()`, which fires the `wp_insert_post` action,
@@ -919,6 +950,77 @@ final class PostsService
         do_action('bcc_post_deleted', $viewerId, $actId, $isOwner ? 'owner' : 'admin', $postId);
 
         return ['ok' => true, 'feed_id' => $feedId];
+    }
+
+    /**
+     * Delete on a review's card does what its menu says.
+     *
+     *   - The writer: the whole review goes, as with
+     *     `DELETE /me/reviews/:id`. Its feed post is ended by
+     *     {@see Feed\RemovedReviewThread}, which leaves a hidden one as it
+     *     is. The answer is the same for both, now and the second time.
+     *   - Staff, on somebody else's review: hidden everywhere, the same way
+     *     as Hide in the reports list, so staff can restore it there.
+     *
+     * @return array{ok: true}|array{error: string, message: string, data?: array{reason: string}}|null
+     *         null = no review that this can remove stands behind the card (a
+     *         dispute or staff removed it already): the card is trashed like
+     *         any other post
+     */
+    private function deleteReviewCard(int $actId, int $postId, int $viewerId, bool $isOwner, bool $endDispute): ?array
+    {
+        try {
+            $review = $this->voteRepository->findReviewVoteByActivity($actId);
+            if ($review === null) {
+                return null;
+            }
+            $rows = array_column($this->voteRepository->findRowsOfMemberOnPage($review['voter_id'], $review['page_id']), 'status', 'id');
+        } catch (\RuntimeException $e) {
+            Logger::error('[PostsService] deletePost could not read the review behind a card', [
+                'act_id' => $actId,
+                'error'  => $e->getMessage(),
+            ]);
+            return ['error' => 'bcc_unavailable', 'message' => 'Could not delete this post.'];
+        }
+        $status = $rows[ActivityStreamWriter::sidecarOf($postId)] ?? null;
+
+        if (!$isOwner) {
+            return $status === self::REVIEW_ACTIVE || Plugin::instance()->hiddenActivityRepository()->exists($actId)
+                ? $this->hideReviewForStaff($actId, $viewerId)
+                : null;
+        }
+        if ($status === self::REVIEW_REMOVED_BY_MEMBER) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        if ($status !== self::REVIEW_ACTIVE || $review['voter_id'] !== $viewerId) {
+            return null;
+        }
+        $removed = $this->removeReview($viewerId, $review['page_id'], $endDispute);
+
+        return isset($removed['error']) ? $removed : ['ok' => true];
+    }
+
+    /**
+     * Restore hangs on a report, so a review nobody reported gets one in the
+     * name of the staff member. It is resolved in the same step, and no
+     * member sees it.
+     *
+     * @return array{ok: true}|array{error: string, message: string}
+     */
+    private function hideReviewForStaff(int $actId, int $staffId): array
+    {
+        $kind    = ContentReportService::KIND_FEED_ITEM;
+        $reports = Plugin::instance()->contentReportRepository();
+        $id      = $reports->listIdsForTargetByStatus($kind, $actId, ModerationQueueService::STATUS_PENDING, 1)[0] ?? 0;
+        $id      = $id ?: $reports->idOfReporter($staffId, $kind, $actId);
+        $id      = $id ?: $reports->create($staffId, $kind, $actId, 'other', ContentReportRepository::STAFF_DELETE_COMMENT);
+        $hidden  = Plugin::instance()->moderationQueueService()->resolve($id, ModerationQueueService::ACTION_HIDE, $staffId);
+        if (isset($hidden['error'])) {
+            Logger::error('[PostsService] deletePost could not hide a review', ['act_id' => $actId, 'error' => $hidden['error']]);
+            return ['error' => 'bcc_unavailable', 'message' => 'Could not delete this post.'];
+        }
+
+        return ['ok' => true];
     }
 
     /**

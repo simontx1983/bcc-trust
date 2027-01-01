@@ -28,6 +28,14 @@ final class ContentReportRepository
     use GuardsReadFailures;
 
     /**
+     * The comment of the report that a staff member's Delete on a review's
+     * card adds in their own name, so that Restore has a report to hang on.
+     * Staff see it in the reports list. Such a report earns nothing: nobody
+     * reported anything.
+     */
+    public const STAFF_DELETE_COMMENT = 'Deleted from its card in the feed.';
+
+    /**
      * Insert a new report row. Returns the inserted id, or 0 when the
      * UNIQUE constraint blocked a duplicate (reporter already filed a
      * report for this target).
@@ -100,12 +108,32 @@ final class ContentReportRepository
         return $count > 0;
     }
 
+    /** The report this reporter filed against this target, or 0. */
+    public function idOfReporter(int $reporterUserId, string $targetKind, int $targetId): int
+    {
+        global $wpdb;
+        $table = TableRegistry::contentReports();
+
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$table}
+              WHERE reporter_user_id = %d
+                AND target_kind      = %s
+                AND target_id        = %d
+              LIMIT 1",
+            $reporterUserId,
+            $targetKind,
+            $targetId
+        ));
+    }
+
     /**
      * Count UPHELD (status = 1, resolved) reports filed by a user since a
      * MySQL DATETIME boundary. A contribution-recovery signal ("reporting
      * scams"). Only upheld reports count — dismissed (status = 2) and
      * still-pending (status = 0) reports earn nothing, so spam/false
-     * reporting can't farm recovery. Aggregate COUNT — bounded.
+     * reporting can't farm recovery. Nor does a report that a staff member's
+     * Delete added ({@see self::STAFF_DELETE_COMMENT}). Aggregate COUNT —
+     * bounded.
      */
     public function countUpheldByReporterSince(int $reporterUserId, string $sinceMysql): int
     {
@@ -119,10 +147,37 @@ final class ContentReportRepository
             "SELECT COUNT(*) FROM {$table}
               WHERE reporter_user_id = %d
                 AND status           = 1
+                AND (comment IS NULL OR comment <> %s)
                 AND created_at      >= %s",
             $reporterUserId,
+            self::STAFF_DELETE_COMMENT,
             $sinceMysql
         ));
+    }
+
+    /**
+     * How many reports a member filed in the last 24 hours, whatever became
+     * of them. Null when the read did not run, never a "0".
+     */
+    public function countFiledInLastDayOrUnknown(int $reporterUserId): ?int
+    {
+        global $wpdb;
+        $table = TableRegistry::contentReports();
+
+        // created_at is written in site time, so it is compared in site time.
+        $sql = (string) $wpdb->prepare(
+            "SELECT COUNT(*) FROM {$table}
+              WHERE reporter_user_id = %d
+                AND created_at > DATE_SUB(%s, INTERVAL 24 HOUR)",
+            $reporterUserId,
+            current_time('mysql')
+        );
+
+        try {
+            return (int) self::runReadVar($sql, __FUNCTION__, true);
+        } catch (RepositoryReadFailure) {
+            return null;
+        }
     }
 
     /**
@@ -190,7 +245,7 @@ final class ContentReportRepository
      *
      * @var list<string>
      */
-    private const ALLOWED_POST_KINDS = ['status', 'blog', 'review', 'photo', 'gif', 'announcement', 'review_reply'];
+    private const ALLOWED_POST_KINDS = ['status', 'blog', 'review', 'photo', 'gif', 'announcement', 'review_reply', 'comment'];
 
     /**
      * Queue kind → numeric `peepso_activities.act_module_id`.
@@ -407,13 +462,20 @@ final class ContentReportRepository
             $joinSql .= " LEFT JOIN {$activities} pa
                             ON pa.act_id = r.target_id
                            AND r.target_kind = 'feed_item' ";
-            $conditions[] = 'pa.act_module_id = %d';
-            $params[]     = self::KIND_TO_MODULE_ID[$postKind];
+            // PeepSo gives a comment the module of a status post, so only the
+            // post it hangs under tells the two apart.
+            if ($postKind === 'comment') {
+                $conditions[] = 'pa.act_comment_object_id > 0';
+            } else {
+                $conditions[] = 'pa.act_module_id = %d';
+                $params[]     = self::KIND_TO_MODULE_ID[$postKind];
+            }
 
             // status and gif share module 1 — a `peepso_giphy` post-meta
             // on the backing wp_post marks the GIF ones (same layer-2
             // discrimination as FeedHydrationPipeline / GifRepository).
             if ($postKind === 'status' || $postKind === 'gif') {
+                $conditions[] = 'pa.act_comment_object_id = 0';
                 $joinSql .= " LEFT JOIN {$wpdb->postmeta} gifmeta
                                 ON gifmeta.post_id  = pa.act_external_id
                                AND gifmeta.meta_key = %s ";

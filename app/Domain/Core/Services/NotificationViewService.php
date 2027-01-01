@@ -44,6 +44,7 @@
  *                       since gone. GROUP_JOIN_APPROVED, GROUP_INVITED +
  *                       COMMUNITY_OWNER_APPOINTED
  *                       → `/communities/<slug>`, same fallback.
+ *   - CONTENT_REPORT_FILED → `/admin/moderation` (the reports queue)
  *
  * Rows whose type is unrecognized (e.g. a future migration or a
  * corrupt row) are filtered out rather than surfaced as "Unknown" —
@@ -56,6 +57,8 @@
 namespace BCC\Trust\Core\Services;
 
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Announcements\AnnouncementFeature;
+use BCC\Trust\Core\Announcements\AnnouncementPostType;
 use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
@@ -242,6 +245,7 @@ final class NotificationViewService
             }
         }
         $goneActIds = $this->goneActIds(array_keys($postActIds));
+        self::primeAnnouncements($rows);
 
         $items = [];
         foreach ($rows as $row) {
@@ -491,8 +495,9 @@ final class NotificationViewService
             NotificationType::HALL_POST   => self::resolveHallLink($externalId),
             // COMMENT_RECEIVED: bell row's act_id is the parent post's
             // activity row; mirrors REACTION + MENTION shape. The FE
-            // has no comment-anchor consumer in V1.
-            NotificationType::COMMENT_RECEIVED => $actId > 0 ? '/post/' . $actId : '/',
+            // has no comment-anchor consumer in V1. Without an act_id it is a
+            // comment under an announcement (external_id), on its own page.
+            NotificationType::COMMENT_RECEIVED => $actId > 0 ? '/post/' . $actId : self::resolveAnnouncementLink($externalId),
             // V2 Trust Attestation Layer — all four events link to the
             // attestor's profile (the source of the change). Revoke
             // uses the same shape since the (former) attestor is the
@@ -540,6 +545,8 @@ final class NotificationViewService
             // own validator pages; external_id is the page but the list, not
             // the page, is where the invitation shows.
             NotificationType::VALIDATOR_TEAM_INVITED => '/me/validator-pages',
+            // Administrators only; the queue, not the reported thing itself.
+            NotificationType::CONTENT_REPORT_FILED => '/admin/moderation',
             default                       => '/',
         };
     }
@@ -565,6 +572,50 @@ final class NotificationViewService
         return $slug !== ''
             ? \BCC\Trust\Core\Support\CardUrlMap::groupUrl('user', $slug) . $suffix
             : '/communities';
+    }
+
+    /** An announcement's own page, or the front page when nobody could open it. */
+    private static function resolveAnnouncementLink(int $announcementId): string
+    {
+        $notice = $announcementId > 0 && AnnouncementFeature::isEnabled() ? get_post($announcementId) : null;
+        if (!$notice instanceof \WP_Post || $notice->post_type !== AnnouncementPostType::POST_TYPE || $notice->post_status !== 'publish') {
+            return '/';
+        }
+        $page = get_post((int) $notice->post_parent);
+
+        return $page instanceof \WP_Post && $page->post_status === 'publish' && $page->post_name !== ''
+            ? AnnouncementViewService::permalinkFor($page->post_name, $announcementId)
+            : '/';
+    }
+
+    /**
+     * Two reads for all announcement bells of a page, instead of two each.
+     *
+     * @param list<object> $rows
+     */
+    private static function primeAnnouncements(array $rows): void
+    {
+        $ids = [];
+        foreach ($rows as $row) {
+            if (($row->not_type ?? '') === NotificationType::COMMENT_RECEIVED && (int) ($row->not_act_id ?? 0) === 0) {
+                $ids[(int) ($row->not_external_id ?? 0)] = true;
+            }
+        }
+        unset($ids[0]);
+        if ($ids === []) {
+            return;
+        }
+        _prime_post_caches(array_keys($ids), false, false);
+        $pageIds = [];
+        foreach (array_keys($ids) as $id) {
+            $notice = get_post($id);
+            if ($notice instanceof \WP_Post && (int) $notice->post_parent > 0) {
+                $pageIds[(int) $notice->post_parent] = true;
+            }
+        }
+        if ($pageIds !== []) {
+            _prime_post_caches(array_keys($pageIds), false, false);
+        }
     }
 
     private static function resolveHallLink(int $groupId): string

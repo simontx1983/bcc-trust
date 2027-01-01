@@ -70,6 +70,15 @@ if (!defined('MINUTE_IN_SECONDS')) {
     define('YEAR_IN_SECONDS', 365 * DAY_IN_SECONDS);
 }
 
+// bcc-trust.php defines these; the harness does not load it. Same values.
+// Opening the owner's card needs them, whichever suite does it.
+foreach (['BCC_DISPUTES_MAX_PER_PAGE' => 3, 'BCC_DISPUTES_REPORTER_MAX_ACTIVE' => 5] as $name => $value) {
+    if (!defined($name)) {
+        define($name, $value);
+    }
+}
+unset($name, $value);
+
 // ── Connect + recreate the throwaway DB ─────────────────────────────────────
 
 $host = getenv('BCC_TEST_DB_HOST') ?: '127.0.0.1';
@@ -743,6 +752,9 @@ bcc_trust_create_content_reports_table();
 require_once dirname(__DIR__, 2) . '/includes/database/schema-stokes.php';
 bcc_trust_create_stokes_table();
 
+require_once dirname(__DIR__, 2) . '/includes/database/schema-helpful-marks.php';
+bcc_trust_create_helpful_marks_table();
+
 // Apprentice confirmation clock — RankPendingRestartIntegrationTest (F-71).
 require_once dirname(__DIR__, 2) . '/includes/database/schema-rank-pending.php';
 bcc_trust_create_rank_pending_table();
@@ -932,6 +944,11 @@ bcc_onchain_create_validators_table();
 
 require_once dirname(__DIR__, 2) . '/includes/database/schema-solana-votes.php';
 bcc_onchain_create_solana_votes_table();
+require_once dirname(__DIR__, 2) . '/includes/database/schema-claim-holds.php';
+bcc_onchain_create_claim_holds_table();
+
+require_once dirname(__DIR__, 2) . '/includes/database/schema-former-addresses.php';
+bcc_onchain_create_former_addresses_table();
 
 require_once dirname(__DIR__, 2) . '/includes/database/schema-collections.php';
 bcc_onchain_create_collections_table();

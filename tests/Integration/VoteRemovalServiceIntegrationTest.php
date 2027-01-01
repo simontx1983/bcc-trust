@@ -15,6 +15,8 @@ use BCC\Trust\Core\Security\TransactionManager;
 use BCC\Trust\Core\Services\MemberSelfPageService;
 use BCC\Trust\Core\Services\Vote\VoteRemovalService;
 use BCC\Trust\Core\Services\VoteService;
+use BCC\Trust\Disputes\Repositories\DisputeDecisionRepository;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -72,6 +74,13 @@ final class VoteRemovalServiceIntegrationTest extends TestCase
         $this->pageB = MemberSelfPageService::ID_BASE + self::OWNER_B;
 
         $wpdb = $GLOBALS['wpdb'];
+        // cleanupOldDeleted() asks the disputes table.
+        if (!defined('DB_NAME')) {
+            define('DB_NAME', (string) $wpdb->get_var('SELECT DATABASE()'));
+        }
+        DisputeRepository::install();
+        $wpdb->query('TRUNCATE TABLE `' . DisputeRepository::disputes_table() . '`');
+        $wpdb->query('TRUNCATE TABLE `' . DisputeDecisionRepository::decisions_table() . '`');
         foreach (['bcc_trust_votes', 'bcc_trust_page_scores', 'bcc_trust_user_info'] as $t) {
             $wpdb->query('TRUNCATE TABLE `' . $wpdb->prefix . $t . '`');
         }
@@ -260,6 +269,55 @@ final class VoteRemovalServiceIntegrationTest extends TestCase
         self::assertSame(1, $this->scoreVoteCount($this->pageA), 'the restored vote counts again');
         self::assertSame(1, $this->votesCast(self::RING_VOTER), 'votes_cast recounted');
         self::assertSame([$a, $b], $removed['vote_ids']);
+    }
+
+    /**
+     * Staff found a downvote unfair while moderation had removed it. Restoring
+     * the member's votes doesn't bring that one back, and doesn't count it.
+     */
+    public function testRestoreLeavesOutADownvoteThatStaffFoundUnfair(): void
+    {
+        $votes = [];
+        foreach ([
+            'unfair'             => [-1, 'accepted', true],
+            'fair'               => [-1, 'rejected', true],
+            'not decided yet'    => [-1, 'awaiting_staff', true],
+            'members alone'      => [-1, 'accepted', false],
+            'turned to upvote'   => [1, 'accepted', true],
+            'never disputed'     => [-1, null, false],
+        ] as $case => [$type, $status, $decided]) {
+            $votes[$case] = $this->vote(self::RING_VOTER, $this->pageA + count($votes) * 1000, VoteRepository::STATUS_ACTIVE);
+            $GLOBALS['wpdb']->update(TableRegistry::votes(), ['vote_type' => $type], ['id' => $votes[$case]]);
+            if ($status !== null) {
+                $this->dispute($votes[$case], $status, $decided);
+            }
+        }
+        $removed = $this->service()->removeVotesCastBy([self::RING_VOTER], 'itest_clear', 1);
+        self::assertSame(array_values($votes), $removed['vote_ids'], 'removing takes every one');
+        $unfair = array_shift($votes);
+
+        self::assertSame(5, $this->service()->countRestorableFor(self::RING_VOTER), 'the number on the button');
+        $restored = $this->service()->restoreModeratedVotesCastBy([self::RING_VOTER], 'itest_restore', 1);
+
+        self::assertSame(5, $restored['removed'], 'the number staff read');
+        self::assertSame(array_values($votes), $restored['vote_ids']);
+        self::assertSame(VoteRepository::STATUS_MODERATION_REMOVED, $this->voteStatus($unfair));
+        self::assertSame(5, $this->votesCast(self::RING_VOTER));
+        self::assertSame(0, $this->service()->countRestorableFor(self::RING_VOTER), 'and the button goes');
+        self::assertSame([], $this->service()->restoreModeratedVotes([$unfair], 'itest_restore', 1)['vote_ids'], 'nor by its id');
+    }
+
+    private function dispute(int $voteId, string $status, bool $decided): void
+    {
+        $wpdb = $GLOBALS['wpdb'];
+        self::assertNotFalse($wpdb->insert(DisputeRepository::disputes_table(), [
+            'vote_id' => $voteId, 'page_id' => $this->pageA, 'reporter_id' => self::OWNER_A, 'voter_id' => self::RING_VOTER, 'reason' => 'fixture', 'status' => $status,
+        ]), $wpdb->last_error);
+        if ($decided) {
+            self::assertNotFalse($wpdb->insert(DisputeDecisionRepository::decisions_table(), [
+                'dispute_id' => $wpdb->insert_id, 'decided_by' => 9, 'decided_at' => '2026-01-20 00:00:00', 'decision' => 'accepted', 'vote_outcome' => 'passed',
+            ]), $wpdb->last_error);
+        }
     }
 
     public function testCleanupKeepsModerationRemovalsForTheRestoreWindow(): void

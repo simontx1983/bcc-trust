@@ -28,6 +28,9 @@ namespace BCC\Trust\Core\Services\Feed;
 use BCC\Core\Feed\ReactionGrammarMap;
 use BCC\Core\Repositories\PeepSoActivityRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
+use BCC\Trust\Core\Announcements\AnnouncementPageAccess;
+use BCC\Trust\Core\Announcements\AnnouncementPostType;
+use BCC\Trust\Core\Announcements\AnnouncementVisibility;
 use BCC\Trust\Core\Repositories\CommentRepository;
 use BCC\Trust\Core\Repositories\GifRepository;
 use BCC\Trust\Core\Repositories\PageDiscoveryRepository;
@@ -35,6 +38,7 @@ use BCC\Trust\Core\Repositories\PeepSoReactionRepository;
 use BCC\Trust\Core\Repositories\PostReachRepository;
 use BCC\Trust\Core\Repositories\PostShortcodeRepository;
 use BCC\Trust\Core\Repositories\StokeRepository;
+use BCC\Trust\Core\Services\AnnouncementViewService;
 use BCC\Trust\Core\Services\AttestationService;
 use BCC\Trust\Core\Services\AuthorBadgeResolver;
 use BCC\Trust\Core\Services\BlogService;
@@ -56,6 +60,7 @@ use BCC\Trust\Core\Support\ProfileSectionVisibility;
 use BCC\Trust\Core\Support\ReactionGrammarRegistry;
 use BCC\Trust\Core\ValueObjects\GroupContext;
 use BCC\Trust\Core\ValueObjects\PeepSoPrivacy;
+use BCC\Trust\Disputes\Repositories\DisputeRepository;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
@@ -188,6 +193,7 @@ final class FeedHydrationPipeline
         $items = $this->hydrateAuthorVouch($items, $viewerId);
         $items = $this->hydrateSocialProofReactors($items, $viewerId);
         $items = self::hydrateViewerPermissions($items, $viewerId);
+        $items = self::hydrateOwnReviewDisputes($items, $viewerId);
         $items = $this->hydrateGroupContexts($items, $viewerId);
         // F-90: after group contexts (it reads the `group` block), same rule
         // as the comment-count gate below.
@@ -247,6 +253,10 @@ final class FeedHydrationPipeline
      * composer every permalink emitter shares (see the LOCKED
      * centralization rule in CardUrlMap).
      *
+     * An announcement's card links to the announcement's own page instead
+     * (§4.32.8), where its text and discussion are. Only when that page can't
+     * be named does it get a post link like the others.
+     *
      * @param list<array<string, mixed>> $items
      * @return list<array<string, mixed>>
      */
@@ -257,7 +267,13 @@ final class FeedHydrationPipeline
         }
 
         $actByItem = self::actIdsByItemIndex($items);
-        $actIds    = array_values($actByItem);
+        foreach (self::announcementLinks($items) as $idx => $link) {
+            $links                = is_array($items[$idx]['links'] ?? null) ? $items[$idx]['links'] : [];
+            $links['self']        = $link;
+            $items[$idx]['links'] = $links;
+            unset($actByItem[$idx]);
+        }
+        $actIds = array_values($actByItem);
         if ($actIds === []) {
             return $items;
         }
@@ -282,6 +298,57 @@ final class FeedHydrationPipeline
             $items[$idx]['links'] = $links;
         }
         return $items;
+    }
+
+    /**
+     * The own page of each announcement on a feed page, by item index. One
+     * read, for all their validator pages, and none without announcements.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return array<int, string>
+     */
+    private static function announcementLinks(array $items): array
+    {
+        $noticeByItem = [];
+        $pageByItem   = [];
+        foreach ($items as $idx => $item) {
+            $post = self::announcementPost($item);
+            if ($post !== null && (int) $post->post_parent > 0) {
+                $noticeByItem[$idx] = (int) $post->ID;
+                $pageByItem[$idx]   = (int) $post->post_parent;
+            }
+        }
+        if ($pageByItem === []) {
+            return [];
+        }
+        _prime_post_caches(array_values(array_unique($pageByItem)), false, false);
+
+        $links = [];
+        foreach ($pageByItem as $idx => $pageId) {
+            $page = get_post($pageId);
+            if ($page instanceof \WP_Post && $page->post_status === 'publish' && $page->post_name !== '') {
+                $links[$idx] = AnnouncementViewService::permalinkFor($page->post_name, $noticeByItem[$idx]);
+            }
+        }
+
+        return $links;
+    }
+
+    /**
+     * The announcement behind a feed item: null for every other kind. Read
+     * from the post cache hydrateBodies() filled.
+     *
+     * @param array<string, mixed> $item
+     */
+    private static function announcementPost(array $item): ?\WP_Post
+    {
+        $id = $item['external_id'] ?? null;
+        if (($item['post_kind'] ?? null) !== AnnouncementPageAccess::POST_KIND || !is_int($id) || $id <= 0) {
+            return null;
+        }
+        $post = get_post($id);
+
+        return $post instanceof \WP_Post && $post->post_type === AnnouncementPostType::POST_TYPE ? $post : null;
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -341,7 +408,11 @@ final class FeedHydrationPipeline
 
         $pageIdsByItem = [];
         foreach ($postIdsByItem as $i => $postId) {
-            $pageId = (int) get_post_meta($postId, PeepSoActivityRepository::PAGE_TARGET_META, true);
+            // An announcement belongs to its page (post_parent); it has no mark.
+            $notice = self::announcementPost($items[$i]);
+            $pageId = $notice !== null
+                ? (int) $notice->post_parent
+                : (int) get_post_meta($postId, PeepSoActivityRepository::PAGE_TARGET_META, true);
             if ($pageId > 0 && ($items[$i]['author']['is_operator'] ?? false) === true) {
                 $pageIdsByItem[$i] = $pageId;
             }
@@ -835,6 +906,17 @@ final class FeedHydrationPipeline
                 $item['body'] = $gifBodies[$extId];
             } elseif ($kind === 'blog_excerpt' && isset($blogBodies[$extId])) {
                 $item['body'] = $blogBodies[$extId];
+            } elseif ($kind === AnnouncementPageAccess::POST_KIND) {
+                $notice = self::announcementPost($item);
+                if ($notice === null || !self::noticeIsPublic($notice)) {
+                    // Archived, or hidden by a moderator: that takes the card
+                    // away. Where it couldn't, the card doesn't show the text
+                    // either. Dropped at read time, like F-88 and F-89.
+                    continue;
+                }
+                // The wp_post is the source, so an edit shows on the card
+                // without moving it. Post and meta are in the cache already.
+                $item['body'] = AnnouncementViewService::feedBody($notice);
             }
             $hydrated[] = $item;
         }
@@ -851,6 +933,14 @@ final class FeedHydrationPipeline
         // It is the stored text, except that a mention of a member whose
         // account is gone reads "Deleted member".
         return $this->applyMentionOverlay($hydrated);
+    }
+
+    /** Published, not archived and not hidden by a moderator. */
+    private static function noticeIsPublic(\WP_Post $notice): bool
+    {
+        return $notice->post_status === 'publish'
+            && (string) get_post_meta($notice->ID, AnnouncementVisibility::META_ARCHIVED_AT, true) === ''
+            && (string) get_post_meta($notice->ID, AnnouncementVisibility::META_MODERATION_HIDDEN_AT, true) === '';
     }
 
     /**
@@ -1458,6 +1548,11 @@ final class FeedHydrationPipeline
      * rendering kind_grammar/counts/viewer_reaction, it didn't remove
      * them from the wire contract).
      *
+     * Beside `reactions`, on the item itself: `helpful_count` and
+     * `viewer_has_marked` (the "Mark helpful" pair, one more grouped read for
+     * the page). Left out when that read failed and on a kind that takes no
+     * reactions.
+     *
      * Defensive posture matches LivingService: when reaction kinds
      * can't be resolved (fresh install before ReactionSeeder runs;
      * PeepSo defaults missing on a non-English locale), the id→kind
@@ -1519,6 +1614,8 @@ final class FeedHydrationPipeline
             ? $this->stokeRepo->viewerStokedActIds($viewerId, $actIds)
             : [];
 
+        $helpfulByAct = \BCC\Trust\Core\Plugin::instance()->helpfulMarkRepository()->statesByActIds($actIds, $viewerId) ?? [];
+
         $hydrated = [];
         foreach ($items as $idx => $item) {
             $actId = $actById[$idx] ?? 0;
@@ -1576,6 +1673,12 @@ final class FeedHydrationPipeline
                 $reactions['heat_stage']        = $heatByAct[$actId] ?? 1;
                 $reactions['viewer_has_stoked'] = $viewerStokedAct[$actId] ?? false;
                 $reactions['stoke_count']       = $countByAct[$actId] ?? 0;
+
+                // No entry = the read failed: left out, never "0".
+                if (isset($helpfulByAct[$actId])) {
+                    $item['helpful_count']     = $helpfulByAct[$actId]['helpful_count'];
+                    $item['viewer_has_marked'] = $helpfulByAct[$actId]['viewer_has_marked'];
+                }
             }
 
             $item['reactions'] = $reactions;
@@ -1656,6 +1759,41 @@ final class FeedHydrationPipeline
             $hydrated[] = $item;
         }
         return $hydrated;
+    }
+
+    /**
+     * `viewer_review_disputed` on the viewer's OWN review cards, and on no
+     * other item: nobody else may learn it here. One read for the whole
+     * page, and none without such a card. Absent when it could not be read.
+     *
+     * @param list<array<string, mixed>> $items
+     * @return list<array<string, mixed>>
+     */
+    private static function hydrateOwnReviewDisputes(array $items, int $viewerId): array
+    {
+        $pageByItem = [];
+        foreach ($viewerId > 0 ? $items : [] as $i => $item) {
+            $pageId = $item['body']['page_id'] ?? 0;
+            if (($item['post_kind'] ?? '') === 'review' && ($item['author']['id'] ?? 0) === $viewerId && is_int($pageId) && $pageId > 0) {
+                $pageByItem[$i] = $pageId;
+            }
+        }
+        if ($pageByItem === []) {
+            return $items;
+        }
+        try {
+            $disputed = DisputeRepository::pagesWithOpenDisputeAbout($viewerId, array_values(array_unique($pageByItem)));
+        } catch (RepositoryReadFailure) {
+            return $items; // Logged by the read.
+        }
+
+        return array_map(
+            static fn (int $i, array $item): array => isset($pageByItem[$i])
+                ? $item + ['viewer_review_disputed' => in_array($pageByItem[$i], $disputed, true)]
+                : $item,
+            array_keys($items),
+            $items
+        );
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -1930,16 +2068,17 @@ final class FeedHydrationPipeline
     /**
      * ⚠ F-90: reaction signals on a group item the viewer cannot read are
      * NEUTRALISED, exactly like comment_count. The reaction counts, the
-     * Stoke heat and count, the "X and 3 others reacted" headline and the
-     * reactor faces are all engagement signal on content the viewer is not
-     * a member of. A teaser lets a non-member know the post exists, but not
-     * how it is being received, or by whom.
+     * Stoke heat and count, the helpful count, the "X and 3 others reacted"
+     * headline and the reactor faces are all engagement signal on content the
+     * viewer is not a member of. A teaser lets a non-member know the post
+     * exists, but not how it is being received, or by whom.
      *
      * Neutral = what an unreacted post shows: every grammar count 0,
-     * `heat_stage` 1, `stoke_count` 0, no headline, no faces. The viewer's
-     * OWN `viewer_reaction` / `viewer_has_stoked` are left alone (it is their
-     * own act). The keys and shapes are kept, so the wire contract is
-     * unchanged; a kind with no Stoke fields keeps having none.
+     * `heat_stage` 1, `stoke_count` 0, `helpful_count` 0, no headline, no
+     * faces. The viewer's OWN `viewer_reaction` / `viewer_has_stoked` /
+     * `viewer_has_marked` are left alone (it is their own act). The keys and
+     * shapes are kept, so the wire contract is unchanged; a kind with no Stoke
+     * fields keeps having none.
      *
      * Must run AFTER hydrateGroupContexts (it reads the `group` block).
      *
@@ -1974,6 +2113,10 @@ final class FeedHydrationPipeline
                     $reactions['stoke_count'] = 0;
                 }
                 $item['reactions'] = $reactions;
+            }
+
+            if (array_key_exists('helpful_count', $item)) {
+                $item['helpful_count'] = 0;
             }
 
             if (is_array($item['social_proof'] ?? null)) {

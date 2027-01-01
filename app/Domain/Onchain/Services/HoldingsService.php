@@ -2,10 +2,12 @@
 
 namespace BCC\Trust\Onchain\Services;
 
+use BCC\Trust\Core\Support\WalletAddressValidator;
 use BCC\Trust\Onchain\Contracts\CountsErc1155Holdings;
 use BCC\Trust\Onchain\Contracts\CountsHoldingsWithCompleteness;
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Factories\FetcherFactory;
+use BCC\Trust\Onchain\Fetchers\CosmosFetcher;
 use BCC\Trust\Onchain\Repositories\ChainCheckpointRepository;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
@@ -14,6 +16,7 @@ use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
 use BCC\Trust\Onchain\Support\ProviderRequestBudget;
 use BCC\Trust\Onchain\Support\NftCollectionIdentifier;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Trust\Onchain\ValueObjects\EligibilityVerdict;
 use BCC\Trust\Onchain\ValueObjects\HoldingsCount;
 
@@ -52,6 +55,13 @@ final class HoldingsService
 
     /** Defensive ceiling on pagination loop iterations. */
     private const PER_WALLET_PAGE_CAP = 10;
+
+    /**
+     * How long the member's own refresh may ask Cosmos networks for lists, in
+     * seconds, all wallets together. The host ends a request after about 30.
+     * What is not read by then counts as not read.
+     */
+    private const REFRESH_SECONDS = 20;
 
     /**
      * PR 7.14 — the oldest a cached POSITIVE may be and still keep or grant
@@ -342,7 +352,7 @@ final class HoldingsService
         }
 
         try {
-            $wallets = self::walletsForUserOnChain($userId, (int) $chain->id);
+            $wallets = self::walletsForUserOnChain($userId, $chain);
         } catch (RepositoryReadFailure $e) {
             return EligibilityVerdict::REASON_READ_FAILED;
         }
@@ -371,7 +381,7 @@ final class HoldingsService
     ): EligibilityVerdict {
         if ($wallets === []) {
             // Read successfully, and there is none: a complete answer.
-            return EligibilityVerdict::ineligible($min, 0);
+            return EligibilityVerdict::noWallet($min);
         }
 
         try {
@@ -461,9 +471,15 @@ final class HoldingsService
      *     label is server-pre-formatted in
      *     `meta.indexer_state_label[chain_slug]`.
      *
+     * `read_failed` is true when the member's wallets, or a network or list
+     * behind one of them, could not be read: `items` may then be missing something, and an
+     * empty one says nothing. A wallet on a network we switched off or that
+     * has stopped does not count; nobody can read it, today or tomorrow.
+     *
      * @return array{
      *     items: list<array<string, mixed>>,
      *     truncated: bool,
+     *     read_failed: bool,
      *     wallets_checked: int,
      *     wallets_truncated: int,
      *     meta: array{
@@ -474,7 +490,14 @@ final class HoldingsService
      */
     public static function getForUser(int $userId, bool $force = false): array
     {
-        $wallets = WalletRepository::getForUser($userId, null, true);
+        $freshUntil = $force ? time() + self::REFRESH_SECONDS : null;
+        $readFailed = false;
+        try {
+            $wallets = WalletRepository::getForUserOrThrow($userId, null, true);
+        } catch (RepositoryReadFailure $e) {
+            $wallets    = [];
+            $readFailed = true;
+        }
 
         $items              = [];
         $truncatedCount     = 0;
@@ -485,6 +508,9 @@ final class HoldingsService
         foreach ($wallets as $w) {
             $chain = ChainRepository::getById((int) $w->chain_id);
             if (!$chain) {
+                // The wallet read joins the chains table, so the row is there:
+                // this read of it failed.
+                $readFailed = true;
                 continue;
             }
 
@@ -531,7 +557,8 @@ final class HoldingsService
                 $walletLinkId,
                 $w->wallet_address,
                 $chain,
-                $force
+                $force,
+                $freshUntil
             );
 
             if ($walletCache === null) {
@@ -541,6 +568,12 @@ final class HoldingsService
             $walletsChecked++;
             if (!empty($walletCache['truncated'])) {
                 $truncatedCount++;
+            }
+            if ($walletCache['read_failed']
+                && (int) $chain->is_active === 1
+                && !StoppedNetworks::isStoppedSlug($chainSlug)
+            ) {
+                $readFailed = true;
             }
 
             foreach ($walletCache['items'] ?? [] as $item) {
@@ -566,6 +599,7 @@ final class HoldingsService
         return [
             'items'             => self::presentImages(self::annotateCollectionVerified($items)),
             'truncated'         => $truncatedCount > 0,
+            'read_failed'       => $readFailed,
             'wallets_checked'   => $walletsChecked,
             'wallets_truncated' => $truncatedCount,
             'meta'              => [
@@ -716,22 +750,13 @@ final class HoldingsService
     }
 
     /**
-     * Clear the transient cache for one wallet. Call on wallet unlink or
-     * when the user hits an explicit "refresh my gallery" button.
+     * Clear the stored list of one wallet: on wallet unlink, and when a newer
+     * answer shows that it is no longer the list. A refresh does not start
+     * with it; see {@see fetchWalletHoldings()}.
      */
     public static function invalidateWallet(int $walletLinkId): void
     {
         delete_transient(self::cacheKey($walletLinkId));
-    }
-
-    /**
-     * Clear the transient cache for every wallet the user has connected.
-     */
-    public static function invalidateUser(int $userId): void
-    {
-        foreach (WalletRepository::getForUser($userId, null, true) as $w) {
-            self::invalidateWallet((int) $w->id);
-        }
     }
 
     // ── V2 Phase 1c read-path swap helpers ─────────────────────────────────
@@ -975,14 +1000,22 @@ final class HoldingsService
      * POSITIVE_EVIDENCE_MAX_AGE old and `served_from_cache` is false — see
      * {@see cachedPositiveIsTrusted()}. The returned shape is unchanged.
      *
+     * `$force` reads the chain although a list is stored. That list is then
+     * replaced by a complete one, dropped when the chain answered but the new
+     * list leaves something out, and KEPT when a read failed.
+     *
+     * `read_failed` separates the last two for the caller. It is never true
+     * for a stored list, a complete one, or a chain without a list at all.
+     *
      * @param ChainRow $chain
-     * @return array{items: list<array<string, mixed>>, truncated: bool, complete: bool}|null
+     * @return array{items: list<array<string, mixed>>, truncated: bool, complete: bool, read_failed: bool}|null
      */
     private static function fetchWalletHoldings(
         int $walletLinkId,
         string $walletAddress,
         object $chain,
-        bool $force
+        bool $force,
+        ?int $freshUntil = null
     ): ?array {
         $cacheKey = self::cacheKey($walletLinkId);
 
@@ -998,9 +1031,10 @@ final class HoldingsService
                 // the shape is normalised on the way out and the missing flag
                 // reads as NOT complete.
                 return [
-                    'items'     => $cached['items'],
-                    'truncated' => !empty($cached['truncated']),
-                    'complete'  => ($cached['complete'] ?? false) === true,
+                    'items'       => $cached['items'],
+                    'truncated'   => !empty($cached['truncated']),
+                    'complete'    => ($cached['complete'] ?? false) === true,
+                    'read_failed' => false,
                 ];
             }
         }
@@ -1017,7 +1051,7 @@ final class HoldingsService
             // none". Nothing was read, so nothing is stored or claimed. The
             // re-check on the next load is a local capability test, not a
             // provider call.
-            return ['items' => [], 'truncated' => false, 'complete' => false];
+            return ['items' => [], 'truncated' => false, 'complete' => false, 'read_failed' => false];
         }
 
         // Paginate until the fetcher reports no more pages or until we hit
@@ -1029,6 +1063,7 @@ final class HoldingsService
         $cursor          = null;
         $truncated       = false;
         $complete        = true;
+        $readFailed      = false;
         $lastResult      = null;
         // Taken BEFORE the first page, so the stamp is never younger than
         // the oldest page it covers.
@@ -1036,7 +1071,11 @@ final class HoldingsService
         $servedFromCache = false;
 
         for ($pageNum = 0; $pageNum < self::PER_WALLET_PAGE_CAP; $pageNum++) {
-            $lastResult = $fetcher->list_holdings($walletAddress, $cursor);
+            // Only Cosmos keeps the chain's pages for itself, so only there a
+            // refresh has to say that it wants new ones, and by when.
+            $lastResult = $freshUntil !== null && $fetcher instanceof CosmosFetcher
+                ? $fetcher->list_holdings($walletAddress, $cursor, $freshUntil)
+                : $fetcher->list_holdings($walletAddress, $cursor);
             $items      = $lastResult['items'] ?? [];
 
             // Fail CLOSED on a missing flag. Every driver in the tree sets
@@ -1046,6 +1085,10 @@ final class HoldingsService
             // cached zero that survives for a day and denies a gate.
             if (($lastResult['complete'] ?? false) !== true) {
                 $complete = false;
+                // No reason given is a failed read too.
+                if (($lastResult['read_failed'] ?? true) !== false) {
+                    $readFailed = true;
+                }
             }
             // Same posture for age: an unflagged page may be cached.
             if (($lastResult['served_from_cache'] ?? true) !== false) {
@@ -1074,21 +1117,25 @@ final class HoldingsService
         }
 
         $payload = [
-            'items'     => $allItems,
-            'truncated' => $truncated,
-            'complete'  => $complete,
+            'items'       => $allItems,
+            'truncated'   => $truncated,
+            'complete'    => $complete,
+            'read_failed' => $readFailed,
         ];
 
         if (!$complete) {
-            // Partial read. Return what we have so the gallery can render
-            // it, but store nothing: an unavailable provider must not be
-            // able to write a wallet's holdings, and must not be able to
-            // claim a successful chain read on the freshness badge.
+            // Returned so the gallery can render what was found, but never
+            // stored and never stamped as a successful chain read. An older
+            // list goes only when the chain did answer.
             \BCC\Core\Log\Logger::warning('[HoldingsService] incomplete holdings walk; not cached', [
                 'chain_id'       => (int) ($chain->id ?? 0),
                 'wallet_link_id' => $walletLinkId,
                 'items_found'    => count($allItems),
+                'read_failed'    => $readFailed,
             ]);
+            if ($force && !$readFailed) {
+                self::invalidateWallet($walletLinkId);
+            }
             return $payload;
         }
 
@@ -1411,15 +1458,24 @@ final class HoldingsService
      * WALLET_ROTATION_META) needs position N to mean the same wallet on the next
      * request.
      *
+     * A wallet stored in another chain's form is left out: this chain has no
+     * such account, so it proves nothing here and is not a failed read either.
+     * The member's other wallets decide. It is left out only when the chain's
+     * own prefix is known.
+     *
+     * @param ChainRow $chain
      * @return list<WalletWithChain>
      * @throws RepositoryReadFailure when the wallet read did not run
      */
-    private static function walletsForUserOnChain(int $userId, int $chainId): array
+    private static function walletsForUserOnChain(int $userId, object $chain): array
     {
+        $chainId = (int) $chain->id;
         $all = WalletRepository::getForUserOrThrow($userId, null, true);
         $filtered = [];
         foreach ($all as $w) {
-            if ((int) $w->chain_id === $chainId) {
+            if ((int) $w->chain_id === $chainId
+                && WalletAddressValidator::chainForm($w->wallet_address, $chain) !== WalletAddressValidator::FORM_FOREIGN
+            ) {
                 $filtered[] = $w;
             }
         }

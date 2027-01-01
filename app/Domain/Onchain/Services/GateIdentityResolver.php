@@ -50,12 +50,45 @@ if (!defined('ABSPATH')) {
 final class GateIdentityResolver
 {
     /**
-     * Resolve the identity a gate config actually gates on.
+     * Resolve the identity a gate config actually gates on, with its own
+     * fresh read of the linked collection row. Joining and removal use this
+     * one.
+     */
+    public static function resolve(GatedGroupConfig $config): GateIdentity
+    {
+        $collectionId = $config->collectionId;
+        $rows         = [];
+        if ($collectionId !== null && $collectionId > 0) {
+            // A read that did not run says nothing about the community, so it
+            // is not refused as "missing" (the repository has logged it).
+            try {
+                $row = CollectionRepository::findByIdOrThrow($collectionId);
+            } catch (RepositoryReadFailure) {
+                return GateIdentity::unreadable();
+            }
+            if ($row !== null) {
+                $rows[$collectionId] = $row;
+            }
+        }
+
+        return self::resolveFromRows($config, $rows);
+    }
+
+    /**
+     * The same checks over collection rows the caller has already read, for a
+     * list of gates: one read for the whole list instead of one per gate.
+     *
+     * `$rowsById` is what {@see CollectionRepository::findManyByIds()} returned,
+     * in this request, for ids that include this gate's collection. A row that
+     * is missing from it, for whatever reason (deleted, its chain gone, the
+     * read failed), is UNRESOLVED and nothing is asked about it.
      *
      * The order below is the order the checks must happen in — each one
      * is a precondition for the next being meaningful.
+     *
+     * @param array<int, object> $rowsById
      */
-    public static function resolve(GatedGroupConfig $config): GateIdentity
+    public static function resolveFromRows(GatedGroupConfig $config, array $rowsById): GateIdentity
     {
         // 1. Exactly one numeric collection link. `getGateConfig()` has
         //    already refused a duplicated meta row, so reaching here with
@@ -65,17 +98,11 @@ final class GateIdentityResolver
             return self::refuse($config->groupId, 'no_collection_link');
         }
 
-        // 2. Load that collection row, joined to its chain. One read gives
+        // 2. That collection row, joined to its chain. One read gives
         //    the row, its chain id, and the chain's slug + family — all
         //    from canonical repository data. The join is INNER, so a row
         //    whose chain has vanished is absent rather than half-resolved.
-        //    A read that did not run says nothing about the community, so it
-        //    is not refused as "missing" (the repository has logged it).
-        try {
-            $row = CollectionRepository::findByIdOrThrow($collectionId);
-        } catch (RepositoryReadFailure) {
-            return GateIdentity::unreadable();
-        }
+        $row = $rowsById[$collectionId] ?? null;
         if ($row === null) {
             return self::refuse($config->groupId, 'collection_or_chain_row_missing');
         }

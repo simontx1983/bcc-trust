@@ -135,21 +135,26 @@ final class ReviewReplyService
 
         $out = [];
         foreach ($reviews as $r) {
-            $all     = $byVote[$r['id']] ?? [];
-            $current = $this->currentReply($all, $r['page_id']);
-            $own     = self::byAuthor($all, $viewerId);
+            $all = $byVote[$r['id']] ?? [];
+            $own = self::byAuthor($all, $viewerId);
 
-            $out[$r['id']] = [
-                'reply'              => $current !== null && !$current['hidden']
-                    ? $this->shapeReply($current, $viewerId)
-                    : null,
-                'viewer_stale_reply' => $own !== null && !$own['hidden'] && !$this->answersFor($r['page_id'], $viewerId)
-                    ? $this->shapeReply($own, $viewerId, true)
-                    : null,
-                'can_reply'          => $readOk
-                    ? $this->canReplyFor($viewerId, $r['page_id'], $r['voter_user_id'], $own !== null)
-                    : self::deny('unavailable'),
-            ];
+            try {
+                $current       = $this->currentReply($all, $r['page_id']);
+                $out[$r['id']] = [
+                    'reply'              => $current !== null && !$current['hidden']
+                        ? $this->shapeReply($current, $viewerId)
+                        : null,
+                    'viewer_stale_reply' => $own !== null && !$own['hidden'] && !$this->answersFor($r['page_id'], $viewerId)
+                        ? $this->shapeReply($own, $viewerId, true)
+                        : null,
+                    'can_reply'          => $readOk
+                        ? $this->canReplyFor($viewerId, $r['page_id'], $r['voter_user_id'], $own !== null)
+                        : self::deny('unavailable'),
+                ];
+            } catch (RepositoryReadFailure) {
+                // Who answers for the page could not be read (logged there).
+                $out[$r['id']] = ['reply' => null, 'viewer_stale_reply' => null, 'can_reply' => self::deny('unavailable')];
+            }
         }
 
         // Each shown reply's author must be shown to this viewer: one
@@ -261,8 +266,10 @@ final class ReviewReplyService
      * ValidatorPageMinter), and a verified claim is what moves `post_author`
      * to the claimer (PeepSoIntegration::onPageClaimed; F-299 / #645 also
      * makes them the PeepSo owner). So an unclaimed placeholder resolves to
-     * owner 0 here and has no answerer — the same outcome as
+     * no owner here and has no answerer — the same outcome as
      * ValidatorPageOperatorAuthority's UNCLAIMED deny.
+     *
+     * @throws RepositoryReadFailure when that owner could not be read
      */
     public function answersFor(int $pageId, int $viewerId): bool
     {
@@ -279,8 +286,8 @@ final class ReviewReplyService
         } elseif (ValidatorPageOperatorAuthority::isValidatorPage($pageId)) {
             $answers = ValidatorPageOperatorAuthority::isOperator($pageId, $viewerId);
         } else {
-            $owner   = $this->owners->getPageOwner($pageId);
-            $answers = $owner > 0 && $owner === $viewerId;
+            $answers = $this->owners->isOwner($pageId, $viewerId)
+                ?? throw new RepositoryReadFailure(self::class, __FUNCTION__, "the page's owner could not be read");
         }
 
         return $this->answersMemo[$key] = $answers;
@@ -322,8 +329,12 @@ final class ReviewReplyService
         }
         $pageId  = (int) $review->page_id;
         $voterId = (int) $review->voter_user_id;
-        if ($voterId === $viewerId || !$this->answersFor($pageId, $viewerId)) {
-            return self::notFound();
+        try {
+            if ($voterId === $viewerId || !$this->answersFor($pageId, $viewerId)) {
+                return self::notFound();
+            }
+        } catch (RepositoryReadFailure) {
+            return self::unavailable();
         }
 
         // One create per review at a time, so two concurrent requests from
@@ -408,8 +419,12 @@ final class ReviewReplyService
         }
         // F-531: no review, not theirs, frozen by a moderator, or handed
         // over (the author no longer answers for the page): the same answer.
-        if ($reply === null || $reply['hidden'] || !$this->answersFor((int) $review->page_id, $viewerId)) {
-            return self::notFound();
+        try {
+            if ($reply === null || $reply['hidden'] || !$this->answersFor((int) $review->page_id, $viewerId)) {
+                return self::notFound();
+            }
+        } catch (RepositoryReadFailure) {
+            return self::unavailable();
         }
 
         // ⚠ F-361 — pinned. #772 pinned the reply PUBLISH (in
@@ -540,6 +555,7 @@ final class ReviewReplyService
      *
      * @param list<array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool}> $replies
      * @return array{vote_id: int, post_id: int, act_id: int, author_id: int, body: string, posted_at: string, edited_at: string|null, hidden: bool}|null
+     * @throws RepositoryReadFailure
      */
     private function currentReply(array $replies, int $pageId): ?array
     {
@@ -570,6 +586,7 @@ final class ReviewReplyService
 
     /**
      * @return array{allowed: bool, unlock_hint: string|null, reason_code: string|null}
+     * @throws RepositoryReadFailure
      */
     private function canReplyFor(int $viewerId, int $pageId, int $voterId, bool $viewerHasReply): array
     {

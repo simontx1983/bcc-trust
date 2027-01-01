@@ -10,10 +10,10 @@
  * any blog post), and gating it behind auth would force every fresh
  * session to wait for /me before painting the picker.
  *
- * Backed by ChainReadInterface::getActive() (resolved via
- * ServiceLocator::resolveChainRead()), which serves from the object
- * cache + transient (5-min TTL) — repeated requests within the TTL
- * window are zero-DB.
+ * Backed by ChainRepository::getActiveIfRead(), which serves from the
+ * object cache + transient (5-min TTL) — repeated requests within the
+ * TTL window are zero-DB. When the chains can't be read the answer is a
+ * 503 no cache keeps, never an empty list.
  *
  * Response shape:
  *   { data: { items: [{id, slug, name, color, icon_url}, …] } }
@@ -36,6 +36,7 @@
 namespace BCC\Trust\Core\REST;
 
 use BCC\Trust\Core\Support\ApiResponse;
+use BCC\Trust\Onchain\Repositories\ChainRepository;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
@@ -72,9 +73,18 @@ final class BlogChainOptionsEndpoint
     {
         unset($request); // No params — full active-list shape.
 
+        $chains = ChainRepository::getActiveIfRead();
+        if ($chains === null) {
+            $unread = ApiResponse::error('bcc_unavailable', 'The requested information could not be read. Try again.', 503);
+            // Never the public hour below: that would keep a failure of seconds.
+            $unread->header('Cache-Control', 'no-store');
+
+            return $unread;
+        }
+
         /** @var list<array{id: int, slug: string, name: string, color: string|null, icon_url: string|null}> $items */
         $items = [];
-        foreach (\BCC\Core\ServiceLocator::resolveChainRead()->getActive() as $chain) {
+        foreach ($chains as $chain) {
             $items[] = [
                 'id'       => (int) $chain->id,
                 'slug'     => (string) $chain->slug,

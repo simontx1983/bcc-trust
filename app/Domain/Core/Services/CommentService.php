@@ -200,6 +200,51 @@ final class CommentService
      */
     private function openThread(int $actId, int $viewerId): object|array
     {
+        $parent = $this->threadBeforeBlocks($actId, $viewerId);
+        if (is_array($parent)) {
+            return $parent;
+        }
+
+        // Asked last, so blocks that cannot be read never answer instead of a
+        // refusal above.
+        $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0));
+        if ($blocked === true) {
+            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
+        }
+        if ($blocked === null) {
+            return self::THREAD_UNAVAILABLE;
+        }
+
+        return $parent;
+    }
+
+    /**
+     * Whose comment this is, when `$reporterId` may report it, else null: it
+     * is no comment, it is gone or hidden, its thread is not one they may
+     * read, or that could not be checked.
+     *
+     * Blocks are left out on purpose: they don't stop a report, as with posts
+     * ({@see FeedItemReportVisibility}).
+     */
+    public function reportableAuthorId(int $commentActId, int $reporterId): ?int
+    {
+        $meta = $this->commentRepo->getCommentMeta($commentActId);
+        if ($meta === null || self::hiddenByModeration($commentActId) !== false) {
+            return null;
+        }
+        $thread = $this->threadBeforeBlocks((int) ($meta->parent_act_id ?? 0), $reporterId);
+
+        return is_array($thread) ? null : (int) $meta->author_id;
+    }
+
+    /**
+     * {@see openThread()} without the reader's blocks.
+     *
+     * @return object|array{error: string, message: string}
+     * @phpstan-return ActivityRow|array{error: string, message: string}
+     */
+    private function threadBeforeBlocks(int $actId, int $viewerId): object|array
+    {
         $parent = PeepSoActivityRepository::getById($actId);
         // F-265: a deleted (trashed) or moderation-hidden post is gone from
         // every feed and its permalink; its thread is too. Same answer as an
@@ -241,16 +286,6 @@ final class CommentService
                 $parent,
                 ['error' => 'bcc_forbidden', 'message' => 'You do not have access to this discussion.']
             );
-        }
-
-        // Asked last, so blocks that cannot be read never answer instead of a
-        // refusal above.
-        $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($parent->act_user_id ?? 0));
-        if ($blocked === true) {
-            return ['error' => 'bcc_not_found', 'message' => 'Post not found.'];
-        }
-        if ($blocked === null) {
-            return self::THREAD_UNAVAILABLE;
         }
 
         return $parent;
@@ -367,6 +402,12 @@ final class CommentService
             ? []
             : $this->stokeRepo->viewerStokedActIds($viewerId, $commentActIds);
 
+        // The "Mark helpful" pair, one grouped read for the page. An empty map
+        // = the read failed: the rows go without it, never with "0".
+        $helpfulMap = $commentActIds === []
+            ? []
+            : (\BCC\Trust\Core\Plugin::instance()->helpfulMarkRepository()->statesByActIds($commentActIds, $viewerId) ?? []);
+
         // Batch-load attached media (§3.5) for the page's comment wp_posts
         // in ONE IN-list read, keyed by comment_post_id (= act_external_id).
         // Absent from the map → the row carries no media.
@@ -410,7 +451,7 @@ final class CommentService
                 'viewer_has_stoked' => $viewerStoked[$cid] ?? false,
             ];
             $media = $mediaMap[(int) $row->comment_post_id] ?? null;
-            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null, $textMap[$cid] ?? null, $deletesAny);
+            $items[] = $this->shapeCommentRow($row, $viewerId, $feedId, $badge, $vouch, $stoke, $media, $handleMap[$aid] ?? null, $replyCountMap[$cid] ?? 0, $avatarMap[$aid] ?? null, $textMap[$cid] ?? null, $deletesAny, $helpfulMap[$cid] ?? null);
             $lastRow = $row;
         }
 
@@ -683,8 +724,9 @@ final class CommentService
         // Canonical handle for the echo row — same resolution the list
         // path batches, degenerate single-id case here.
         $handleMap = $this->resolveHandlesForAuthors([$authorId]);
-        // A just-created comment has no stokes yet — emit the zero/false
-        // baseline so the response carries the same shape as list rows.
+        // A just-created comment has no stokes and no helpful marks yet —
+        // emit the zero/false baseline so the response carries the same
+        // shape as list rows.
         $shaped = $this->shapeCommentRow(
             $newRow,
             $authorId,
@@ -694,7 +736,8 @@ final class CommentService
             ['stoke_count' => 0, 'viewer_has_stoked' => false],
             $media,
             $handleMap[$authorId] ?? null,
-            0
+            0,
+            helpful: ['helpful_count' => 0, 'viewer_has_marked' => false]
         );
 
         // §A3 event — single emission per state change. Subscribers
@@ -950,9 +993,12 @@ final class CommentService
      *               up here, for the one comment of the echo.
      * @param bool $deletesAny  The viewer is a site administrator, who may
      *               delete every comment in a thread they can read.
+     * @param array{helpful_count: int, viewer_has_marked: bool}|null $helpful
+     *               The "Mark helpful" pair, batched by the list. Null → not
+     *               known (the read failed): both fields are left out.
      * @return array<string, mixed>
      */
-    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null, ?array $shown = null, bool $deletesAny = false): array
+    private function shapeCommentRow(object $row, int $viewerId, string $parentFeedId, ?array $badge = null, ?array $vouch = null, ?array $stoke = null, ?array $media = null, ?string $canonicalHandle = null, ?int $replyCount = null, ?string $avatarUrl = null, ?array $shown = null, bool $deletesAny = false, ?array $helpful = null): array
     {
         $authorId = (int) $row->author_id;
         // Never the login (#517); "Hide my real name" honoured (F-28).
@@ -1008,6 +1054,12 @@ final class CommentService
                     'allowed'     => $viewerId > 0 && ($deletesAny || $viewerId === $authorId),
                     'unlock_hint' => null,
                 ],
+                // As on a post: any signed-in member but the author.
+                // ContentReportService decides.
+                'can_report' => [
+                    'allowed'     => $viewerId > 0 && $viewerId !== $authorId,
+                    'unlock_hint' => $viewerId > 0 ? null : 'Sign in to report.',
+                ],
             ],
         ];
 
@@ -1017,6 +1069,11 @@ final class CommentService
         if ($stoke !== null) {
             $shaped['stoke_count']       = (int) $stoke['stoke_count'];
             $shaped['viewer_has_stoked'] = (bool) $stoke['viewer_has_stoked'];
+        }
+
+        if ($helpful !== null) {
+            $shaped['helpful_count']     = $helpful['helpful_count'];
+            $shaped['viewer_has_marked'] = $helpful['viewer_has_marked'];
         }
 
         // Attached media (§3.5) — one photo XOR gif. Additive: absent when
@@ -1165,7 +1222,7 @@ final class CommentService
      * @param array<string, mixed> $media
      * @return array<string, mixed>|null
      */
-    private static function shapeMedia(array $media): ?array
+    public static function shapeMedia(array $media): ?array
     {
         $kind = isset($media['kind']) && is_string($media['kind']) ? $media['kind'] : '';
         $url  = isset($media['url']) && is_string($media['url']) ? $media['url'] : '';

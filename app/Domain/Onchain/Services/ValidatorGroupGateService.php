@@ -138,6 +138,7 @@ final class ValidatorGroupGateService {
         // INSTANT here so it bounds that whole fan-out rather than each call
         // inside it; see JOIN_GATE_DEADLINE for why 20s, and
         // verdictsForUser() for why nothing downstream defaults it.
+        $wallets = $this->optOuts->walletsNow($userId);
         $verdict = $this->eligibility->verdictFor(
             $userId,
             $config,
@@ -151,6 +152,11 @@ final class ValidatorGroupGateService {
                 $minWire,
                 (int) floor($verdict->bestKnownStake ?? 0.0)
             );
+        }
+
+        // Asking the chain took a while: the wallets must still be there.
+        if (!$this->optOuts->walletsAreStillThere($wallets, $userId, $config->chainId)) {
+            return JoinResult::verifyUnavailable($minWire);
         }
 
         // BCC gate passed (delegation verified + opt-out clear +

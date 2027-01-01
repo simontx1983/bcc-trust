@@ -20,16 +20,16 @@ namespace BCC\Core\Repositories {
         public static array $calls = [];
 
         /** @return list<object>|null */
-        public static function listHallsOrUnknown(?int $chainId, int $offset, int $limit, string $query = '', ?string $hallKind = null): ?array
+        public static function listHallsOrUnknown(?int $chainId, int $offset, int $limit, string $query = '', ?string $hallKind = null, bool $includeSecret = false): ?array
         {
-            self::$calls[] = ['list', [$chainId, $offset, $limit, $query, $hallKind]];
+            self::$calls[] = ['list', [$chainId, $offset, $limit, $query, $hallKind, $includeSecret]];
 
             return self::$rows;
         }
 
-        public static function countHallsOrUnknown(?int $chainId = null, string $query = '', ?string $hallKind = null): ?int
+        public static function countHallsOrUnknown(?int $chainId = null, string $query = '', ?string $hallKind = null, bool $includeSecret = false): ?int
         {
-            self::$calls[] = ['count', [$chainId, $query, $hallKind]];
+            self::$calls[] = ['count', [$chainId, $query, $hallKind, $includeSecret]];
 
             return self::$total;
         }

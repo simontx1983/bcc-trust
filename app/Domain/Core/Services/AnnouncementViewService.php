@@ -223,6 +223,22 @@ final class AnnouncementViewService
         return $model;
     }
 
+    /**
+     * The body of an announcement's feed card (§4.32.8): a title, a summary
+     * and the date it was published, never the text.
+     *
+     * @param object $post the announcement's wp_post
+     * @return array{title: string, summary: string, published_at: ?string}
+     */
+    public static function feedBody(object $post): array
+    {
+        return [
+            'title'        => self::typed($post, 'post_title'),
+            'summary'      => self::typed($post, 'post_excerpt'),
+            'published_at' => self::iso(self::str($post, 'post_date_gmt')),
+        ];
+    }
+
     // ── shapers (zero queries) ───────────────────────────────────────────
 
     /**

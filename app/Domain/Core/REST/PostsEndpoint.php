@@ -66,6 +66,11 @@ final class PostsEndpoint
                 'callback'            => [$instance, 'removeReview'],
                 'permission_callback' => '__return_true',
                 'args' => [
+                    'end_dispute' => [
+                        'required' => false,
+                        'type'     => 'boolean',
+                        'default'  => false,
+                    ],
                     'id' => [
                         'required'          => true,
                         'type'              => 'integer',
@@ -90,6 +95,11 @@ final class PostsEndpoint
                 'callback'            => [$instance, 'deleteFeedPost'],
                 'permission_callback' => '__return_true',
                 'args' => [
+                    'end_dispute' => [
+                        'required' => false,
+                        'type'     => 'boolean',
+                        'default'  => false,
+                    ],
                     'feed_id' => [
                         'required'          => true,
                         'type'              => 'string',
@@ -1221,7 +1231,7 @@ final class PostsEndpoint
         }
 
         $feedId = (string) $request->get_param('feed_id');
-        $result = Plugin::instance()->postsService()->deletePost($feedId, $viewerId);
+        $result = Plugin::instance()->postsService()->deletePost($feedId, $viewerId, (bool) $request->get_param('end_dispute'));
 
         if (isset($result['error'])) {
             return ApiResponse::fromServiceError($result);
@@ -1245,7 +1255,7 @@ final class PostsEndpoint
         }
 
         $pageId = (int) $request->get_param('id');
-        $result = Plugin::instance()->postsService()->removeReview($viewerId, $pageId);
+        $result = Plugin::instance()->postsService()->removeReview($viewerId, $pageId, (bool) $request->get_param('end_dispute'));
 
         if (isset($result['error'])) {
             return ApiResponse::fromServiceError($result);

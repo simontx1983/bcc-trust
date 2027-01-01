@@ -41,14 +41,19 @@ class CronService
         }
 
         try {
-        // Audit-log retention is handled by archiveActivity() below (line ~74),
-        // which archives 90+ day rows into bcc_trust_activity_archive in 5000-row
-        // batches and only then DELETEs from the source table. A prior standalone
-        // AuditLogger::cleanOldLogs() call lived here and preempted the archive
-        // path (hard-deleted the same rows the archive would have copied), so
-        // the archive table was silently empty in production. cleanOldLogs()
-        // remains as a callable helper on AuditLogger but is no longer in the
-        // production hot path.
+        // The security log has two steps: archiveActivity() below moves rows
+        // older than 90 days into the archive, and this deletes rows older than
+        // 12 months for good, or empties the address in those that are kept.
+        // It is first and has its own catch, so neither it nor the steps below
+        // can hold the other up. applyRetention() logs a failed step itself.
+        try {
+            (new \BCC\Trust\Core\Repositories\AuditLogRepository())->applyRetention();
+        } catch (\Throwable $e) {
+            \BCC\Core\Log\Logger::error('[CronService] the retention of the security log failed', [
+                'type'  => get_class($e),
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         // Clean old fingerprint records
         Plugin::instance()->deviceFingerprinter()->cleanOldRecords();
@@ -68,13 +73,6 @@ class CronService
             $patternRepo->deleteExpired();
         }
 
-        // Fraud score time decay — reduce by 1/day for non-suspended users idle 30+ days.
-        // Respects peak_fraud_score: score can never decay below 50% of peak.
-        $userInfoRepo = Plugin::instance()->userInfoRepository();
-        if ($userInfoRepo->tableExists()) {
-            $userInfoRepo->applyDailyFraudDecay();
-        }
-
         // Archive old activity logs (90+ days) to archive table.
         Plugin::instance()->userLifecycleService()->archiveActivity();
 
@@ -91,6 +89,10 @@ class CronService
         // GitHub / X link flow: drop expired states and parked results (an
         // abandoned flow must not leave an encrypted token in user meta).
         (new OAuthLinkState())->purgeExpired();
+
+        // Fraud scores come down day by day once the reason is gone. Last,
+        // because it is the longest step: the ones above don't wait for it.
+        (new FraudScoreDecay(Plugin::instance()->userInfoRepository()))->runDaily();
         } finally {
             $this->releaseLock('bcc_cron_cleanup_lock');
         }
@@ -425,7 +427,8 @@ class CronService
      * The AttestationOutcomeClassifier is expensive per operator, so the
      * /me/reliability + standing read paths memoize it in
      * bcc_attestor_reliability_cache. This sweep recomputes every active
-     * attestor's row nightly: it pages forward by attestor user_id
+     * attestor's row nightly, and the row of a member who has withdrawn
+     * everything until it has settled: it pages forward by attestor user_id
      * (cursor option), classifies each operator, derives the §J.3.2
      * standing via ReliabilityStandingComputer::fromReliability, computes
      * the week-over-week trend, and upserts.
@@ -462,7 +465,18 @@ class CronService
 
         try {
             do {
-                $userIds = $attestRepo->listDistinctAttestorIdsAfter($cursor, $batchSize);
+                try {
+                    $userIds = $attestRepo->listDistinctAttestorIdsAfter($cursor, $batchSize);
+                } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure $e) {
+                    // Not the end of the list: the next run starts at the beginning.
+                    update_option($cursorOption, 0, false);
+                    \BCC\Core\Log\Logger::error('[bcc-trust] reliability sweep stopped: the list of members could not be read', [
+                        'processed' => $processed,
+                        'failed'    => $failed,
+                        'error'     => $e->getMessage(),
+                    ]);
+                    return; // finally releases the lock
+                }
                 if ($userIds === []) {
                     // End of cursor — wrap to 0 so the next tick restarts.
                     if ($cursor > 0) {
@@ -609,6 +623,10 @@ class CronService
      * trend direction compares the freshly computed reliability against
      * that baseline within a ±$epsilon dead-band (steady), above
      * (improving), below (softening) — the §J.5 contract enum.
+     *
+     * A failed read throws before anything is saved, and so does a failed
+     * save, so the member keeps the row they had; the sweep counts and logs
+     * it and goes on.
      */
     private function recomputeAttestorReliabilityRow(
         int $userId,
@@ -619,7 +637,7 @@ class CronService
         int $minForStanding,
         float $epsilon
     ): void {
-        $classification = $classifier->classifyForAttestor($userId);
+        $classification = $classifier->classifyForAttestor($userId, true);
         $reliability    = $classification['reliability'];
         $countedCasts   = $classification['counted'];
         $totalCasts     = (int) ($classification['track_record']['total_attestations'] ?? 0);
@@ -651,7 +669,7 @@ class CronService
         $nowTs  = time();
         $sevenDays = 7 * DAY_IN_SECONDS;
 
-        $existing = $cacheRepo->getByUserId($userId);
+        $existing = $cacheRepo->getByUserId($userId, true);
 
         $baseline   = $reliability;   // default for a first-ever row
         $baselineAt = $now;
@@ -697,7 +715,7 @@ class CronService
             $trend = 'softening';
         }
 
-        $cacheRepo->upsert(
+        $saved = $cacheRepo->upsert(
             $userId,
             $reliability,
             $standing,
@@ -710,6 +728,9 @@ class CronService
             $consensusReliability,
             $earlyReadAccuracy
         );
+        if (!$saved) {
+            throw new \RuntimeException('the reliability row was not saved');
+        }
     }
 
     // ── Process flagged recalculations (every 5 min) ────────────────────

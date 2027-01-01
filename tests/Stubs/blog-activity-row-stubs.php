@@ -20,6 +20,22 @@ namespace {
         }
     }
 
+    // bcc-core puts one on PeepSo's length limit around a comment write. The
+    // PeepSo double cuts nothing, so nothing has to run.
+    if (!function_exists('add_filter')) {
+        function add_filter(string $hook, mixed $callback, int $priority = 10, int $acceptedArgs = 1): bool
+        {
+            return true;
+        }
+    }
+
+    if (!function_exists('remove_filter')) {
+        function remove_filter(string $hook, mixed $callback, int $priority = 10): bool
+        {
+            return true;
+        }
+    }
+
     if (!function_exists('do_action')) {
         function do_action(string $hook, ...$args): void
         {

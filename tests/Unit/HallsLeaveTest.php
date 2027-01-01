@@ -163,6 +163,21 @@ final class HallsLeaveTest extends TestCase
         self::assertSame([], $GLOBALS['__bcc_lg']['leaves']);
     }
 
+    /** Not "no such Hall": the same answer for every id, and nothing is read or written after it. */
+    public function testAHallLookupThatDidNotRunIs503ForEveryId(): void
+    {
+        $GLOBALS['__bcc_lg']['lookup_failed'] = true;
+
+        $there = self::leave();
+
+        self::assertSame(503, $there[0]);
+        self::assertSame('bcc_unavailable', $there[1]['error']['code'] ?? null);
+        self::assertSame($there, self::leave(9999));
+        self::assertSame([self::USER, self::USER], $GLOBALS['__bcc_lg']['asked_for'], 'looked up for the caller');
+        self::assertSame(0, $GLOBALS['__bcc_lg']['reads']);
+        self::assertSame([], $GLOBALS['__bcc_lg']['leaves']);
+    }
+
     public function testTheLeaveHasItsOwnBucketCheckedBeforeAnyRead(): void
     {
         [$status] = self::leave();

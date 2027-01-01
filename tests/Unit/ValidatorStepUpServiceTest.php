@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Unit;
 
 use BCC\Trust\Onchain\Services\ValidatorStepUpService as S;
+use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -82,6 +84,41 @@ final class ValidatorStepUpServiceTest extends TestCase
         self::assertSame(S::codeHash($r['step_up_id'], $code), $row->code_hash);
         self::assertStringNotContainsString($code, (string) $row->code_hash, 'only a keyed hash is stored');
         self::assertSame(['validator_step_up_started:7'], \StepUpWorld::$audits);
+    }
+
+    /** @return array<string, array{string, string}> action => what the mail says it is for */
+    public static function holdActions(): array
+    {
+        return [
+            'set a hold' => ['hold_claiming', "put a validator's claiming on hold"],
+            'end a hold' => ['end_claim_hold', 'end a hold on claiming'],
+        ];
+    }
+
+    #[DataProvider('holdActions')]
+    public function testAHoldOnClaimingNeedsTheEmailedCode(string $action, string $label): void
+    {
+        $r = S::start(self::request(), self::STAFF, $action, 501, 0, 'digest');
+
+        self::assertTrue($r['ok']);
+        self::assertSame(60, $r['resend_after']);
+        self::assertCount(1, \StepUpWorld::$mails);
+        [$to, $code, $for] = \StepUpWorld::$mails[0];
+        self::assertSame(['staff@example.org', $label], [$to, $for]);
+        self::assertSame(S::codeHash($r['step_up_id'], $code), \StepUpWorld::$rows[$r['step_up_id']]->code_hash);
+        self::assertFalse(S::consumeInTransaction(self::STAFF, $r['step_up_id'], $action, 501, 0, 'digest'), 'not without the code');
+        self::assertNull(S::checkCode(self::STAFF, $r['step_up_id'], $code));
+        self::assertTrue(S::consumeInTransaction(self::STAFF, $r['step_up_id'], $action, 501, 0, 'digest'));
+    }
+
+    /** The double decides which actions get a code here, so its list has to be the real one. */
+    public function testTheDoubleHasTheRealListOfActionsWithACode(): void
+    {
+        $code = GateOrder::code('app/Domain/Onchain/Repositories/ValidatorStepUpRepository.php');
+        self::assertSame(1, preg_match('/const CODE_REQUIRED_ACTIONS = \[([^\]]*)\];/', $code, $m));
+        preg_match_all("/'([a-z_]+)'/", $m[1], $real);
+
+        self::assertSame($real[1], S::ACTIONS_WITH_CODE);
     }
 
     public function testATeamChangeIsPasswordOnly(): void
