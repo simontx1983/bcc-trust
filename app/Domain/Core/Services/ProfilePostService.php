@@ -193,7 +193,7 @@ final class ProfilePostService
             return self::error('bcc_rate_limited', 'You are posting too fast. Try again in a few minutes.');
         }
 
-        $clean = trim(sanitize_textarea_field($body));
+        $clean = trim(wp_check_invalid_utf8($body));
         if ($clean === '') {
             return self::error('bcc_invalid_request', 'A post cannot be empty.');
         }
@@ -213,7 +213,7 @@ final class ProfilePostService
             if ($refused !== null) {
                 return self::refusal($refused, $writerId, $ownerId);
             }
-            $row = $this->write($writerId, $ownerId, $clean);
+            $row = $this->write($writerId, $ownerId, self::bodyToStore($clean));
         } finally {
             AdvisoryLock::release($lock);
         }
@@ -291,6 +291,16 @@ final class ProfilePostService
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
+
+    /**
+     * With `&`, `<` and `>` coded, WordPress's cleaning finds no tag to take
+     * out and keeps every word as it was typed. Read like the text of every
+     * other post: decoded once, and shown as plain text.
+     */
+    private static function bodyToStore(string $typed): string
+    {
+        return htmlspecialchars($typed, ENT_NOQUOTES, 'UTF-8');
+    }
 
     /**
      * The post, then its activity row: readers go by the row, so they never

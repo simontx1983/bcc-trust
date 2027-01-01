@@ -238,6 +238,34 @@ final class ProfilePostThreadIntegrationTest extends TestCase
         self::assertSame(['profile_owner_delete_comment'], $this->logged(self::OWNER));
     }
 
+    public function testTheOwnerDeletesOnlyWhatTheThreadShowsThem(): void
+    {
+        $this->comment(0, self::TALKER);
+        $this->comment(1, self::READER);
+        $missing = $this->delete(self::OWNER, 40);
+        self::assertSame('bcc_not_found', $missing['error'] ?? null);
+
+        $this->seedBlock(self::OWNER, self::TALKER);
+        self::assertSame($missing, $this->delete(self::OWNER, 0), 'a block');
+        self::assertTrue(Plugin::instance()->hiddenActivityRepository()->add(self::FIRST + 1, self::ADMIN, 'admin_action'));
+        self::assertSame($missing, $this->delete(self::OWNER, 1), 'hidden by moderation');
+        self::assertSame([], $this->actions());
+
+        self::assertTrue($this->delete(self::ADMIN, 0)['ok'] ?? false, 'an administrator sees both');
+        self::assertTrue($this->delete(self::ADMIN, 1)['ok'] ?? false);
+    }
+
+    public function testTheOwnersDeletionWaitsWhenItCannotBeSaidWhatTheySee(): void
+    {
+        $this->comment(0, self::TALKER);
+        foreach (['/peepso_blocks.*' . self::TALKER . '/s', '/' . TableRegistry::hiddenActivities() . '.*' . self::FIRST . '/s'] as $read) {
+            $GLOBALS['wpdb']->failQueriesMatching = $read;
+
+            self::assertSame('bcc_unavailable', $this->delete(self::OWNER, 0)['error'] ?? null, $read);
+        }
+        self::assertSame([], $this->actions());
+    }
+
     public function testACommentOutOfReachAnswersAsAMissingOne(): void
     {
         $this->comment(0, self::TALKER);

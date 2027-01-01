@@ -90,7 +90,7 @@ final class ProfilePostServiceTest extends TestCase
 
     public function testAPostIsStoredAsItsOwnKindForMembersOnTheOwnersProfile(): void
     {
-        $out = self::write("  A <b>good</b> \\ one\nsecond line ");
+        $out = self::write("  A good \\ one\nsecond line ");
 
         self::assertCount(1, \ProfilePostWorld::$posts);
         $post = array_values(\ProfilePostWorld::$posts)[0];
@@ -147,9 +147,22 @@ final class ProfilePostServiceTest extends TestCase
     public static function bodies(): iterable
     {
         yield 'empty'                => ['', false];
-        yield 'only spaces and tags' => ["  <p> </p>\n", false];
+        yield 'only spaces'          => ["  \n\t", false];
+        yield 'broken characters'    => ["caf\xC3", false];
         yield 'exactly 1,000'        => [str_repeat('é', 1000), true];
         yield '1,001'                => [str_repeat('é', 1001), false];
+        yield 'as typed, not coded'  => [str_repeat('<', 1000), true];
+    }
+
+    public function testTheTextIsKeptAsItWasTyped(): void
+    {
+        $typed = 'https://example.org/a%20b 1 < 2, AT&T, a <b>tag</b>, "quotes" and a typed &lt;';
+        $out   = self::write($typed);
+
+        $stored = array_values(\ProfilePostWorld::$posts)[0]['body'];
+        self::assertSame($typed, htmlspecialchars_decode($stored, ENT_NOQUOTES));
+        self::assertSame($stored, $out['post']['body'] ?? null, 'the answer and a later read say the same');
+        self::assertSame($stored, self::readAs(self::READER)['items'][0]['body'] ?? null);
     }
 
     #[DataProvider('bodies')]

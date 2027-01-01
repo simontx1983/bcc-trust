@@ -850,6 +850,18 @@ final class CommentService
             if (is_array($thread) || (int) $thread->act_external_id !== (int) $meta->parent_post_id) {
                 return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
             }
+            // The profile's owner deletes what they can see. What the thread
+            // leaves out for them (as below) answers as a missing one.
+            if (!$isAdmin) {
+                $blocked = GroupInteractionGate::blockedFrom($viewerId, (int) ($thread->act_user_id ?? 0), (int) $meta->author_id, $viewerId);
+                $hidden  = self::hiddenByModeration($commentActId);
+                if ($blocked === true || $hidden === true) {
+                    return ['error' => 'bcc_not_found', 'message' => 'Comment not found.'];
+                }
+                if ($blocked === null || $hidden === null) {
+                    return self::THREAD_UNAVAILABLE;
+                }
+            }
         } elseif (!$isAuthor) {
             // F-47: someone else's comment on a post this viewer cannot see
             // (or under a feed_id that is not its parent) reads as

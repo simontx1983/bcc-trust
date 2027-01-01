@@ -185,10 +185,10 @@ namespace {
         ProfilePostWorld::$actions[] = [$hook, $args];
     }
 
-    /** As WordPress: tags go, line breaks stay. */
-    function sanitize_textarea_field(string $s): string
+    /** As WordPress: nothing at all for a text that is no UTF-8. */
+    function wp_check_invalid_utf8(string $s): string
     {
-        return trim(strip_tags($s));
+        return preg_match('//u', $s) === 1 ? $s : '';
     }
 
     function is_wp_error(mixed $thing): bool
@@ -216,7 +216,8 @@ namespace {
         $id = ProfilePostWorld::nextId();
         ProfilePostWorld::$posts[$id] = [
             'author' => (int) $post['post_author'],
-            'body'   => stripslashes((string) $post['post_content']),
+            // As WordPress's cleaning does for a member: tags go.
+            'body'   => strip_tags(stripslashes((string) $post['post_content'])),
             'title'  => (string) $post['post_title'],
             'type'   => (string) $post['post_type'],
             'status' => (string) $post['post_status'],
