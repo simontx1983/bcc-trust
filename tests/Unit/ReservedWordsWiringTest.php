@@ -36,6 +36,7 @@ final class ReservedWordsWiringTest extends TestCase
             'function remove_filter(string $name, $fn, int $priority = 10): bool { return true; }',
             'function user_can(int $id, string $cap): bool { return $id === ' . self::STAFF . ' && $cap === "manage_options"; }',
             'function sanitize_textarea_field(string $s): string { return trim($s); }',
+            'function wp_slash($v) { return is_array($v) ? array_map("wp_slash", $v) : (is_string($v) ? addslashes($v) : $v); }',
             'function sanitize_title(string $s): string { return trim((string) preg_replace("/[^a-z0-9]+/", "-", strtolower($s)), "-"); }',
         ] as $function) {
             eval($function);
