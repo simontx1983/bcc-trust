@@ -306,7 +306,7 @@ final class CosmosEndpointEnforcementTest extends TestCase
 
     /**
      * ⚠ THE POLICY GOVERNS ONE SLUG. Every other Cosmos-family chain —
-     * osmosis, juno, injective, stargaze — has no approved-endpoint list, and
+     * osmosis, juno, injective — has no approved-endpoint list, and
      * inventing one here would silence eight working chains the moment this
      * merged. `isGoverned()` is asked FIRST, before normalization or
      * approval, so an ungoverned chain never meets a rule it cannot satisfy.
@@ -319,7 +319,6 @@ final class CosmosEndpointEnforcementTest extends TestCase
             'osmosis'   => ['osmosis'],
             'juno'      => ['juno'],
             'injective' => ['injective'],
-            'stargaze'  => ['stargaze'],
         ];
     }
 
@@ -358,6 +357,83 @@ final class CosmosEndpointEnforcementTest extends TestCase
 
         self::assertSame([], \BccWire::$urls);
         self::assertSame(0, $this->charges());
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  4b. A NETWORK THAT HAS STOPPED IS NOT CONTACTED
+    // ═══════════════════════════════════════════════════════════════════
+
+    /** @return array<string, array{0: string}> */
+    public static function stoppedSlugs(): array
+    {
+        return ['kujira' => ['kujira'], 'stargaze' => ['stargaze']];
+    }
+
+    /**
+     * The row still holds an address, and that address would answer: the list
+     * of stopped networks is what decides. Same boundaries, same zero cost, and
+     * a note instead of an error, because there is nothing to repair.
+     */
+    #[DataProvider('stoppedSlugs')]
+    public function testAStoppedNetworkIsRefusedWithoutARequestOrACharge(string $slug): void
+    {
+        $this->scriptSuccess();
+
+        $single = $this->single($this->fetcher('https://lcd.example', $slug));
+        $batch  = $this->batch($this->fetcher('https://lcd.example', $slug), ['/a', '/b']);
+
+        self::assertSame([], \BccWire::$urls, 'a stopped network must not be contacted');
+        self::assertSame(0, $this->charges());
+        self::assertFalse($single['ok']);
+        self::assertSame('this network has stopped', $single['message_excerpt']);
+        self::assertSame([null, null], $batch);
+        $note = 'info: [Cosmos Fetcher] this network has stopped (chain 8); nothing was requested';
+        self::assertSame([$note, $note], \BccBreakerStore::$log);
+    }
+
+    /** A missing address is ours to repair, so that one stays an error. */
+    public function testAMissingEndpointIsStillLoggedAsAnError(): void
+    {
+        $this->single($this->fetcher(''));
+
+        self::assertSame(
+            ['error: [Cosmos Fetcher] no endpoint configured for this chain (chain 8); refusing /cosmos/base/tendermint/v1beta1/node_info'],
+            \BccBreakerStore::$log
+        );
+    }
+
+    /**
+     * The delegator check reads this answer: a refused read is "not read", never
+     * an empty set, so it cannot say that a member stopped delegating.
+     */
+    #[DataProvider('stoppedSlugs')]
+    public function testDelegationsOnAStoppedNetworkAreNotReadRatherThanEmpty(string $slug): void
+    {
+        \BccWire::$always = [
+            'code'    => 200,
+            'body'    => (string) json_encode(['delegation_responses' => [], 'pagination' => ['next_key' => null]]),
+            'headers' => [],
+        ];
+
+        self::assertNull($this->fetcher('https://lcd.example', $slug)->fetch_delegations_result(self::WALLET));
+        self::assertSame([], \BccWire::$urls);
+        self::assertStringNotContainsString(self::WALLET, implode("\n", \BccBreakerStore::$log));
+
+        // The same answer on a running network is a real empty set.
+        self::assertSame([], $this->fetcher('https://lcd.example', 'osmosis')->fetch_delegations_result(self::WALLET));
+        self::assertCount(1, \BccWire::$urls);
+    }
+
+    /** What staff read when they ask for the validator list anyway. */
+    public function testTheValidatorListSaysTheNetworkHasStopped(): void
+    {
+        $this->scriptSuccess();
+
+        $fetcher = $this->fetcher('https://lcd.example', 'kujira');
+
+        self::assertSame([], $fetcher->fetch_all_validators());
+        self::assertSame([], \BccWire::$urls);
+        self::assertSame('Validator list not read: this network has stopped', $fetcher->last_fetch_error());
     }
 
     // ═══════════════════════════════════════════════════════════════════

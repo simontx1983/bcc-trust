@@ -83,6 +83,7 @@ final class ValidatorSignalsComposerTest extends TestCase
     {
         self::assertSame([
             'status'            => 'active',
+            'listed_without_work' => false,
             'uptime_30d'        => 0.995,
             'uptime_window_blocks' => null,
             'uptime_missed_blocks' => null,
@@ -158,6 +159,40 @@ final class ValidatorSignalsComposerTest extends TestCase
         }
     }
 
+    /** NEAR stores `inactive` for two reasons; only one of them is "still listed, but no work". */
+    public function testOnlyAnInactiveNearRowTheNewestRunReturnedIsListedWithoutWork(): void
+    {
+        $ago  = static fn (int $seconds): string => gmdate('Y-m-d H:i:s', time() - $seconds);
+        $now  = $ago(60);
+        $flag = static fn (array $over): bool => ValidatorSignalsComposer::compose(self::row($over + ['status' => 'inactive', 'last_indexed_at' => $now]))['listed_without_work'];
+
+        self::assertFalse($flag(['last_indexed_at' => self::R0]), 'the newest clean run is too long ago');
+        $late = $ago(ValidatorStatusProjection::LISTING_IS_CURRENT + 60);
+        ValidatorIndexCleanRuns::record(self::CHAIN, $late);
+        self::assertFalse($flag(['last_indexed_at' => $late]), 'a run was missed since');
+        $inTime = $ago(ValidatorStatusProjection::LISTING_IS_CURRENT - 60);
+        ValidatorIndexCleanRuns::record(self::CHAIN, $inTime);
+        self::assertTrue($flag(['last_indexed_at' => $inTime]));
+
+        ValidatorIndexCleanRuns::record(self::CHAIN, $now);
+        self::assertTrue($flag([]));
+        self::assertFalse($flag(['last_indexed_at' => $inTime]), 'the newest run left it out');
+        self::assertFalse($flag(['last_indexed_at' => null]), 'no run ever returned it');
+        self::assertFalse($flag(['chain_type' => 'solana']), 'another chain');
+        self::assertFalse($flag(['chain_type' => null]), 'a chain type nobody can name');
+        self::assertFalse($flag(['chain_id' => '6']), 'a chain without a clean run');
+        self::assertFalse($flag(['status' => 'active']));
+        self::assertFalse($flag(['status' => 'unknown']));
+
+        update_option('bcc_onchain_last_success_6', time() - 60, false);
+        ValidatorStatusProjection::reset();
+        self::assertFalse($flag(['chain_id' => '6']), 'a current chain without a clean run');
+
+        update_option('bcc_onchain_last_success_' . self::CHAIN, time() - ValidatorStatusProjection::STALE_AFTER - 1, false);
+        ValidatorStatusProjection::reset();
+        self::assertFalse($flag([]), 'a chain that stopped answering');
+    }
+
     public function testAStoredUnknownOnACurrentChainIsNotHidden(): void
     {
         $s = ValidatorSignalsComposer::compose(self::row(['status' => 'unknown', 'last_indexed_at' => null]));
@@ -175,7 +210,8 @@ final class ValidatorSignalsComposerTest extends TestCase
         ]));
 
         self::assertSame([
-            'status' => 'active', 'uptime_30d' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
+            'status' => 'active', 'listed_without_work' => false,
+            'uptime_30d' => null, 'uptime_window_blocks' => null, 'uptime_missed_blocks' => null,
             'commission_rate' => null, 'voting_power_rank' => null,
             'total_stake' => null, 'self_stake' => null, 'delegator_count' => null, 'jailed_count' => null, 'last_fetched_at' => null,
         ], $s);
@@ -190,6 +226,7 @@ final class ValidatorSignalsComposerTest extends TestCase
         yield 'listed active' => [[], false];
         yield 'unlisted active' => [['last_indexed_at' => self::R2], false];
         yield 'jailed' => [['status' => 'jailed', 'last_indexed_at' => self::R2], false];
+        yield 'listed without work' => [['status' => 'inactive'], false];
         yield 'nulls' => [['uptime_30d' => null, 'delegator_count' => null, 'fetched_at' => ''], false];
         yield 'stale chain' => [[], true];
         yield 'measured cosmos' => [self::cosmos(), false];

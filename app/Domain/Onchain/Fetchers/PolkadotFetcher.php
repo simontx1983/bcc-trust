@@ -9,6 +9,7 @@ if (!defined('ABSPATH')) {
 use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Trust\Onchain\Support\StakeAmount;
 
@@ -926,7 +927,7 @@ class PolkadotFetcher implements FetcherInterface
         $json = json_decode($body, true);
 
         if (!is_array($json) || ($json['code'] ?? -1) !== 0) {
-            \BCC\Core\Log\Logger::error('[Polkadot Fetcher] API error for ' . $path . ': ' . (is_array($json) ? ($json['message'] ?? 'unknown') : 'unknown'));
+            \BCC\Core\Log\Logger::error('[Polkadot Fetcher] API error for ' . $path . ': ' . LogText::clean((string) (is_array($json) ? ($json['message'] ?? 'unknown') : 'unknown')));
             return null;
         }
 

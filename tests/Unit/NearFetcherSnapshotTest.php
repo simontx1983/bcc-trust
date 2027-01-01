@@ -136,6 +136,101 @@ final class NearFetcherSnapshotTest extends TestCase
         self::assertTrue(self::fetcher()->enrich_validator('none-due')['uptime_clear'], 'the hourly read, which writes the figure, carries it too');
     }
 
+    /**
+     * A validator's work in the period: [done, due] for blocks, chunks and endorsements.
+     *
+     * @param array{int, int} $blocks
+     * @param array{int, int} $chunks
+     * @param array{int, int} $endorsements
+     * @return array<string, mixed>
+     */
+    private static function worker(string $account, array $blocks = [0, 0], array $chunks = [0, 0], array $endorsements = [0, 0]): array
+    {
+        return [
+            'num_produced_blocks' => $blocks[0], 'num_expected_blocks' => $blocks[1],
+            'num_produced_chunks' => $chunks[0], 'num_expected_chunks' => $chunks[1],
+            'num_produced_endorsements' => $endorsements[0], 'num_expected_endorsements' => $endorsements[1],
+        ] + self::validator($account);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return array<string, string> account => status, 'none' where no status was sent
+     */
+    private static function statuses(int $periodBlocks, array $rows): array
+    {
+        // One busy validator carries the period's blocks, so the others' own counts don't set its age.
+        \BccWire::$always = self::snapshot([self::worker('busy', [$periodBlocks, $periodBlocks]), ...$rows]);
+        $statuses = [];
+        foreach (self::fetcher()->fetch_all_validators() as $row) {
+            $statuses[$row['operator_address']] = $row['status'] ?? 'none';
+        }
+        foreach ($rows as $row) {
+            $single = self::fetcher()->enrich_validator($row['account_id']);
+            self::assertSame($statuses[$row['account_id']], $single['status'] ?? 'none', 'the single read says the same: ' . $row['account_id']);
+        }
+        self::assertSame('active', $statuses['busy']);
+        unset($statuses['busy']);
+
+        return $statuses;
+    }
+
+    public function testAListedValidatorThatDidNoWorkAfterAnHourIsInactive(): void
+    {
+        self::assertSame([
+            'no-endorsement' => 'inactive', 'no-block' => 'inactive', 'no-chunk' => 'inactive',
+            'one-endorsement' => 'active', 'one-block' => 'active', 'one-chunk' => 'active',
+            'nothing-due' => 'active',
+        ], self::statuses(6000, [
+            self::worker('no-endorsement', endorsements: [0, 21715]),
+            self::worker('no-block', blocks: [0, 0], chunks: [0, 3], endorsements: [0, 9]),
+            self::worker('no-chunk', chunks: [0, 40]),
+            self::worker('one-endorsement', endorsements: [1, 21715]),
+            self::worker('one-block', blocks: [1, 1], endorsements: [0, 21715]),
+            self::worker('one-chunk', chunks: [1, 40], endorsements: [0, 21715]),
+            self::worker('nothing-due'),
+        ]));
+    }
+
+    /** The age is the period's, not the validator's own count: a large one has far more due in the same time. */
+    public function testInTheFirstHourOfAPeriodNoStatusIsSentForOneThatDidNothingYet(): void
+    {
+        self::assertSame(['idle-large' => 'none', 'nothing-due' => 'none', 'working' => 'active'], self::statuses(5999, [
+            self::worker('idle-large', endorsements: [0, 59990]),
+            self::worker('nothing-due'),
+            self::worker('working', endorsements: [1, 5000]),
+        ]));
+        self::assertSame(['idle-with-blocks' => 'inactive'], self::statuses(5990, [
+            self::worker('idle-with-blocks', blocks: [0, 10]),
+        ]), 'the blocks it missed belong to the period too');
+    }
+
+    public function testAWorkRecordThatCannotBeReadWholeSaysNothingAgainstIt(): void
+    {
+        $rows = [];
+        foreach (['num_produced_blocks', 'num_expected_chunks', 'num_produced_endorsements', 'num_expected_endorsements'] as $field) {
+            $missing = self::worker("no-{$field}", endorsements: [0, 21715]);
+            unset($missing[$field]);
+            $rows[] = $missing;
+            $rows[] = [$field => '0'] + self::worker("text-{$field}", endorsements: [0, 21715]);
+        }
+
+        self::assertSame(['active'], array_values(array_unique(self::statuses(20000, $rows))));
+    }
+
+    public function testAValidatorTheListWasReadWithoutIsPassedOnAsRetiredWithoutFigures(): void
+    {
+        \BccWire::$always = self::snapshot([self::worker('listed', endorsements: [0, 21715])]);
+        $fetcher = self::fetcher();
+
+        self::assertSame(
+            ['operator_address' => 'gone', 'chain_id' => self::CHAIN, 'retired' => true],
+            $fetcher->enrich_validator('gone')
+        );
+        self::assertArrayNotHasKey('retired', $fetcher->enrich_validator('listed'));
+        self::assertCount(1, \BccWire::$urls, 'no request of its own');
+    }
+
     public function testSnapshotIsScopedToBothChainAndConfiguredEndpoint(): void
     {
         \BccWire::$always = self::snapshot([self::validator('alpha.poolv1.near')]);

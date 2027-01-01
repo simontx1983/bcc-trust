@@ -12,7 +12,9 @@ use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Repositories\CollectionRepository;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Onchain\Support\ApiRetry;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
+use BCC\Trust\Onchain\Support\StoppedNetworks;
 use BCC\Core\Crypto\Bech32;
 use BCC\Trust\Onchain\ValueObjects\CollectionMetadataRules;
 use BCC\Trust\Onchain\ValueObjects\CosmosEndpointPolicy;
@@ -35,6 +37,9 @@ use BCC\Trust\Onchain\ValueObjects\HoldingsCount;
  */
 class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 {
+    /** The refusal for a network that has stopped; see {@see refusalFor()}. */
+    private const NETWORK_STOPPED = 'this network has stopped';
+
     /** @var ChainRow */
     private object $chain;
     private string $rest_url;
@@ -154,22 +159,25 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     /**
      * PURE. Why this chain+endpoint pair may not be contacted, or null.
      *
-     * ── TWO REFUSALS, ONE PLACE ─────────────────────────────────────────
-     * 1. NO ENDPOINT AT ALL. With the rest-to-rpc fallback gone, an
+     * ── THREE REFUSALS, ONE PLACE ───────────────────────────────────────
+     * 1. A NETWORK THAT HAS STOPPED ({@see StoppedNetworks}), whatever its
+     *    row says and whether or not the row is switched on. The callers read
+     *    the refusal as "not read", never as "holds nothing".
+     * 2. NO ENDPOINT AT ALL. With the rest-to-rpc fallback gone, an
      *    unconfigured chain leaves the base empty and `'' . $path` is a
      *    RELATIVE url. `SafeHttpClient` rejects it (no host) — so nothing is
      *    contacted either way — but the refusal still matters, because the
      *    batch transport reads "every index failed" as a provider transport
      *    fault and charges the breaker for OUR misconfiguration.
-     * 2. AN ENDPOINT THE POLICY DOES NOT APPROVE for this chain. The policy
+     * 3. AN ENDPOINT THE POLICY DOES NOT APPROVE for this chain. The policy
      *    was advisory before this: {@see CosmosEndpointPolicy} decided
      *    breaker ATTRIBUTION and gated the admin switch, but no request path
      *    ever asked whether the endpoint it was about to contact was allowed.
      *
      * ⚠ UNGOVERNED CHAINS ARE UNTOUCHED, BY CONSTRUCTION. `isGoverned()` is
      * false for every slug without a policy entry (today that is every Cosmos
-     * chain except `cosmos`), so this returns null for them and their
-     * behaviour is byte-identical to before. This is deliberately NOT a
+     * chain except `cosmos`), so this returns null for them, as long as the
+     * network is running and has an endpoint. This is deliberately NOT a
      * second allowlist: the policy remains the only authority, and this asks
      * it rather than restating it.
      *
@@ -180,6 +188,10 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
      */
     private static function refusalFor(string $slug, string $restUrl): ?string
     {
+        if (StoppedNetworks::isStoppedSlug($slug)) {
+            return self::NETWORK_STOPPED;
+        }
+
         if ($restUrl === '') {
             return 'no endpoint configured for this chain';
         }
@@ -198,6 +210,17 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         }
 
         return null;
+    }
+
+    /**
+     * A note, not an error: a stopped network is the expected state, and there
+     * is nothing to repair. It names the chain and nothing else.
+     */
+    private function noteStoppedNetwork(): void
+    {
+        \BCC\Core\Log\Logger::info(
+            '[Cosmos Fetcher] ' . self::NETWORK_STOPPED . ' (chain ' . (int) ($this->chain->id ?? 0) . '); nothing was requested'
+        );
     }
 
     /** @return ChainRow */
@@ -2319,6 +2342,18 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         $classifier = \BCC\Trust\Onchain\Services\CosmwasmClassifier::class;
         $chainId    = (int) ($this->chain->id ?? 0);
 
+        if ($this->endpoint_refusal === self::NETWORK_STOPPED) {
+            $this->noteStoppedNetwork();
+
+            return [
+                'ok'              => false,
+                'data'            => null,
+                'http_code'       => 0,
+                'error_kind'      => $classifier::KIND_TRANSPORT,
+                'message_excerpt' => self::NETWORK_STOPPED,
+            ];
+        }
+
         // ⚠ FAIL CLOSED ON A MISSING OR UNAPPROVED ENDPOINT. Reported as a
         // transport-class failure with no request made, so nothing is
         // contacted and nothing is blamed on a provider. The reason comes
@@ -2326,7 +2361,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // refuse on exactly the same rule.
         if ($this->endpoint_refusal !== null) {
             \BCC\Core\Log\Logger::error(
-                '[Cosmos Fetcher] ' . $this->endpoint_refusal . ' (chain ' . $chainId . '); refusing ' . $path
+                '[Cosmos Fetcher] ' . $this->endpoint_refusal . ' (chain ' . $chainId . '); refusing ' . LogText::clean($path)
             );
 
             return [
@@ -2393,7 +2428,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
 
         if (is_wp_error($response)) {
             $message = $response->get_error_message();
-            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD error for ' . $path . ': ' . $message);
+            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD error for ' . LogText::clean($path) . ': ' . $message);
 
             return [
                 'ok'              => false,
@@ -2420,7 +2455,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 ];
             }
 
-            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . $path);
+            \BCC\Core\Log\Logger::error('[Cosmos Fetcher] LCD ' . $code . ' for ' . LogText::clean($path));
 
             return [
                 'ok'              => false,
@@ -2599,6 +2634,12 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         }
 
         $chainId = (int) ($this->chain->id ?? 0);
+
+        if ($this->endpoint_refusal === self::NETWORK_STOPPED) {
+            $this->noteStoppedNetwork();
+
+            return array_fill(0, count($paths), null);
+        }
 
         // ⚠ THE SAME FAIL-CLOSED RULE AS THE SINGLE PATH, AND FOR A SHARPER
         // REASON. Without this, `'' . $path` produced hostless URLs that
@@ -3141,6 +3182,7 @@ class CosmosFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
                 // Transport failure on ANY page: earlier pages are not the set.
                 // Never expose an upstream message, body or URL in admin copy.
                 $error = match (true) {
+                    $this->endpoint_refusal === self::NETWORK_STOPPED => 'Validator list not read: this network has stopped',
                     $this->endpoint_refusal !== null => 'Validator list endpoint is missing or unapproved',
                     $result['http_code'] === 200 => 'Validator list response was unreadable',
                     $result['http_code'] > 0 => 'Validator list request failed (HTTP ' . $result['http_code'] . ')',

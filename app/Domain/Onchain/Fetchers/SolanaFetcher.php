@@ -11,6 +11,7 @@ use BCC\Trust\Onchain\Contracts\FetcherInterface;
 use BCC\Trust\Onchain\Repositories\ChainRepository;
 use BCC\Trust\Onchain\Support\ApiRetry;
 use BCC\Trust\Onchain\Support\Base58;
+use BCC\Trust\Onchain\Support\LogText;
 use BCC\Trust\Onchain\Support\ProviderOutcomeReceipt;
 use BCC\Trust\Onchain\Support\StakeAmount;
 use BCC\Trust\Onchain\Support\EndpointDescriptor;
@@ -1736,6 +1737,27 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
     }
 
     /**
+     * Every name published on this chain, from the last name read: as written
+     * by its operator, NOT made safe to show (SolanaValidatorNames::resolve()
+     * does that). Never reads the chain: empty until the index run has read
+     * names, and again once that answer has expired.
+     *
+     * @return array<string, string> identity => raw name
+     */
+    public static function publishedNames(int $chainId): array
+    {
+        $cached = get_transient(self::NAMES_CACHE_PREFIX . $chainId);
+        if (!is_array($cached) || !is_array($cached['raw'] ?? null)) {
+            return [];
+        }
+
+        /** @var array<string, string> $raw */
+        $raw = $cached['raw'];
+
+        return $raw;
+    }
+
+    /**
      * The monikers from the cached names only, with no read. Null when there
      * is no usable cache (the caller then keeps the stored name).
      *
@@ -1849,7 +1871,9 @@ class SolanaFetcher implements FetcherInterface, CountsHoldingsWithCompleteness
         // collections silently resolve to [] forever against default config.
         if (is_array($json) && isset($json['error'])) {
             $code    = (int) ($json['error']['code'] ?? 0);
-            $message = (string) ($json['error']['message'] ?? 'unknown RPC error');
+            // The provider's own words, which may repeat the request. Also kept
+            // in an option by markDasUnsupported() below.
+            $message = LogText::clean((string) ($json['error']['message'] ?? 'unknown RPC error'));
             // ⚠ The endpoint reaches a LOG here, so it gets the deny-by-default
             // description — scheme + host and nothing else. The previous
             // query-only redaction wrote path-embedded credentials into logs.

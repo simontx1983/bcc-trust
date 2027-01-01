@@ -1889,6 +1889,7 @@ final class CardViewService
      *
      * @return array{
      *     status: string,
+     *     listed_without_work: bool,
      *     uptime_30d: float|null,
      *     uptime_window_blocks: int|null,
      *     uptime_missed_blocks: int|null,

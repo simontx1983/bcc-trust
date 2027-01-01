@@ -168,6 +168,55 @@ final class ValidatorRetireUnlistedIntegrationTest extends TestCase
         self::assertSame(['active', '1', '100.00000000'], [$row['status'], $row['voting_power_rank'], $row['total_stake']]);
     }
 
+    /** NEAR, early in a period: the list returns the row, but its status cannot be told yet. */
+    public function testARunThatSendsNoStatusKeepsTheStoredOneAndWritesTheRest(): void
+    {
+        foreach (['active', 'inactive', 'jailed', 'unknown'] as $stored) {
+            $this->seed($stored, self::BEFORE, $stored);
+            $before = $this->row($stored);
+            $sent   = $this->incoming($stored);
+            unset($sent['status']);
+
+            $same = ValidatorRepository::bulkUpsert([$sent], 3600);
+            self::assertSame([0, 1], [$same['updated'], $same['unchanged']], "{$stored}: a missing status is no change");
+
+            $sent['total_stake'] = 250.0;
+            self::assertSame(1, ValidatorRepository::bulkUpsert([$sent], 3600)['updated']);
+            $row = $this->row($stored);
+            self::assertSame([$stored, '250.00000000'], [$row['status'], $row['total_stake']]);
+            self::assertSame($before['delegator_count'], $row['delegator_count']);
+        }
+
+        $new = $this->incoming('new');
+        unset($new['status']);
+        ValidatorRepository::bulkUpsert([$new], 3600);
+        self::assertSame('unknown', $this->row('new')['status'], 'a new row has no stored one to keep');
+    }
+
+    /** NEAR: stored `inactive` while listed without work, then off the list. Its stake is no longer current. */
+    public function testAnInactiveRowReadAsRetiredLosesItsFiguresOnlyAfterTwoRunsWithoutIt(): void
+    {
+        $this->chainIs('near');
+        $this->seed('idle', self::BEFORE, 'inactive');
+        $read = static fn (): bool => ValidatorRepository::enrichByOperator(
+            ['chain_id' => self::CHAIN, 'operator_address' => 'idle', 'retired' => true]
+        );
+        self::assertTrue(ValidatorIndexCleanRuns::record(self::CHAIN, self::BEFORE));
+        self::assertTrue(ValidatorIndexCleanRuns::record(self::CHAIN, self::CUTOFF));
+        ValidatorStatusProjection::reset();
+
+        self::assertTrue($read());
+        self::assertSame(['inactive', '100.00000000'], [$this->row('idle')['status'], $this->row('idle')['total_stake']], 'one run without it');
+
+        self::assertTrue(ValidatorIndexCleanRuns::record(self::CHAIN, '2026-12-10 12:00:00'));
+        ValidatorStatusProjection::reset();
+        self::assertTrue($read());
+        $row = $this->row('idle');
+        self::assertNotSame('2026-12-01 00:00:00', $row['fetched_at']);
+        self::assertSame(['fetched_at' => $row['fetched_at']] + self::RETIRED, ['fetched_at' => $row['fetched_at']] + $row);
+        self::assertSame('5.00', $this->commission('idle'));
+    }
+
     public function testTheCountSplitsWhatWouldBeRetiredByWhetherItWasReadLately(): void
     {
         $this->seed('unread', self::BEFORE);

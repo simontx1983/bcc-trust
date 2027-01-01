@@ -138,6 +138,45 @@ final class ApiRetry
      */
     const WP_DEFAULT_TIMEOUT    = 5;      // seconds
 
+    /** When the limit set by {@see within()} ends; 0 while there is none. */
+    private static int $withinEndsAt = 0;
+
+    /**
+     * Run $fn with one time limit for all the requests it makes together.
+     *
+     * For a caller whose one step makes several requests through a driver,
+     * where a `deadline_at` per request would not bound the step. It works
+     * like that option: timeouts shrink to what is left, and a request that
+     * no longer fits comes back as `deadline_exceeded`, neither sent nor
+     * charged to the breaker. It bounds requests made here, not other work.
+     *
+     * The soonest end wins, over an outer limit and a request's own deadline.
+     *
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    public static function within(int $seconds, callable $fn): mixed
+    {
+        $outer = self::$withinEndsAt;
+        self::$withinEndsAt = self::soonestDeadline(time() + $seconds);
+        try {
+            return $fn();
+        } finally {
+            self::$withinEndsAt = $outer;
+        }
+    }
+
+    /** The sooner of a deadline and the limit in force; 0 means none, for both. */
+    private static function soonestDeadline(int $deadlineAt): int
+    {
+        if (self::$withinEndsAt <= 0) {
+            return $deadlineAt;
+        }
+
+        return $deadlineAt > 0 ? min($deadlineAt, self::$withinEndsAt) : self::$withinEndsAt;
+    }
+
     /**
      * Execute an HTTP request with automatic retry on transient failures.
      *
@@ -237,13 +276,14 @@ final class ApiRetry
     public static function request(callable $fn, array $options = [])
     {
         $maxRetries = (int) ($options['max_retries'] ?? self::DEFAULT_MAX_RETRIES);
-        $label      = $options['label'] ?? 'API call';
+        // For the log and for the errors returned below ({@see LogText}).
+        $label      = LogText::clean((string) ($options['label'] ?? 'API call'));
         $chainId    = (int) ($options['chain_id'] ?? 0);
 
         // An absolute instant, or 0 for "no deadline" — which is the default
         // and is today's behaviour exactly. See the parameter docs for why
         // this is an instant rather than a duration.
-        $deadlineAt = (int) ($options['deadline_at'] ?? 0);
+        $deadlineAt = self::soonestDeadline((int) ($options['deadline_at'] ?? 0));
 
         $isApplicationError = isset($options['application_error']) && is_callable($options['application_error'])
             ? $options['application_error']
@@ -548,7 +588,10 @@ final class ApiRetry
             }
 
             // ── WP_Error (timeout, DNS, connection refused) — retryable ─
-            $errorMsg = $lastResponse->get_error_message();
+            // Cleaned HERE, once for every provider: the caller gets this same
+            // error back and usually logs its text again.
+            $lastResponse = self::withCleanText($lastResponse);
+            $errorMsg     = $lastResponse->get_error_message();
             self::log(sprintf(
                 'NETWORK ERROR %s — attempt %d/%d: %s',
                 $label, $attempt + 1, $maxRetries + 1, $errorMsg
@@ -648,7 +691,7 @@ final class ApiRetry
     private static function resolveDeadline(array $options, array $secured): int
     {
         if (isset($options['deadline_at'])) {
-            return (int) $options['deadline_at'];
+            return self::soonestDeadline((int) $options['deadline_at']);
         }
 
         $maxRetries = (int) ($options['max_retries'] ?? self::DEFAULT_MAX_RETRIES);
@@ -658,7 +701,7 @@ final class ApiRetry
         $timeout = (int) ($secured['timeout'] ?? self::WP_DEFAULT_TIMEOUT);
 
         // `$maxRetries + 1`: one attempt of slack. See the note above.
-        return time() + self::worstCaseSeconds($maxRetries + 1, $timeout);
+        return self::soonestDeadline(time() + self::worstCaseSeconds($maxRetries + 1, $timeout));
     }
 
     /**
@@ -774,7 +817,7 @@ final class ApiRetry
 
         $urls    = array_values($urls);
         $chainId = (int) ($options['chain_id'] ?? 0);
-        $label   = (string) ($options['label'] ?? 'API batch');
+        $label   = LogText::clean((string) ($options['label'] ?? 'API batch'));
 
         // Circuit breaker: check ONCE before the whole batch (mirrors the
         // single-request guard at the top of request()).
@@ -802,7 +845,7 @@ final class ApiRetry
         // two paths threaded in this PR reaches the batch, but the gallery
         // cold path that does is itself run under a user request (see the
         // method docs), so a deadline arriving here is not hypothetical.
-        $deadlineAt = (int) ($options['deadline_at'] ?? 0);
+        $deadlineAt = self::soonestDeadline((int) ($options['deadline_at'] ?? 0));
 
         if (!self::hasAttemptBudget($deadlineAt)) {
             self::log(sprintf(
@@ -822,7 +865,10 @@ final class ApiRetry
         $args = self::capTimeoutToDeadline($args, $deadlineAt);
 
         try {
-            $results = \BCC\Core\Http\SafeHttpClient::getBatchSameHost($urls, $args);
+            $results = array_map(
+                static fn($result) => $result instanceof \WP_Error ? self::withCleanText($result) : $result,
+                \BCC\Core\Http\SafeHttpClient::getBatchSameHost($urls, $args)
+            );
 
             if ($chainId > 0) {
                 $anyResponse = false;
@@ -1083,10 +1129,17 @@ final class ApiRetry
         return self::DEFAULT_429_FALLBACK;
     }
 
+    /** The same error, by code, with a text that is safe to log ({@see LogText}). */
+    private static function withCleanText(\WP_Error $error): \WP_Error
+    {
+        return new \WP_Error($error->get_error_code(), LogText::clean($error->get_error_message()));
+    }
+
+    /** The one way out of this class into the log, so nothing gets past {@see LogText}. */
     private static function log(string $message): void
     {
         if (class_exists('\\BCC\\Core\\Log\\Logger')) {
-            \BCC\Core\Log\Logger::warning('[ApiRetry] ' . $message);
+            \BCC\Core\Log\Logger::warning('[ApiRetry] ' . LogText::clean($message));
         }
     }
 }
