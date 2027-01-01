@@ -197,6 +197,9 @@ final class CollectionRepository
      */
     private const METADATA_STATES = ['complete', 'partial', 'unavailable'];
 
+    /** Collections per query in {@see findManyByIds()}. */
+    private const LOOKUP_PER_QUERY = 200;
+
     /** @var string Explicit column list — must match schema-collections.php. */
     private const COLUMNS = 'id, wallet_link_id, contract_address, canonical_identifier, chain_id, collection_name,
                  token_standard, total_supply, floor_price, floor_currency, unique_holders,
@@ -1746,6 +1749,10 @@ final class CollectionRepository
      * MUST key by id too; the one that returned a convenient
      * zero-indexed list is what let the defect ship green.
      *
+     * A list of any length, {@see LOOKUP_PER_QUERY} ids per query. One
+     * portion that can't be read makes the whole answer [], as every
+     * failed read here does (logged): never a shorter map.
+     *
      * @param list<int> $ids
      * @return array<int, object{
      *     id: string,
@@ -1772,33 +1779,37 @@ final class CollectionRepository
             return [];
         }
 
-        global $wpdb;
-
-        /** @var list<object{
-         *     id: string,
-         *     chain_id: string,
-         *     contract_address: string,
-         *     canonical_identifier: string|null,
-         *     collection_name: string|null,
-         *     image_url: string|null,
-         *     token_standard: string|null,
-         *     total_supply: string|null,
-         *     unique_holders: string|null,
-         *     floor_price: string|null,
-         *     floor_currency: string|null,
-         *     total_volume: string|null,
-         *     listed_percentage: string|null,
-         *     royalty_percentage: string|null,
-         *     chain_slug: string,
-         *     chain_type: string
-         * }>|null $rows */
-        $rows = $wpdb->get_results(self::byIdsSql($ids));
-
-        // Keyed by the ROW's own id (not the requested one) so the key and
-        // the row can never disagree — see the contract note above.
         $map = [];
-        foreach ($rows ?: [] as $row) {
-            $map[(int) $row->id] = $row;
+        foreach (array_chunk($ids, self::LOOKUP_PER_QUERY) as $portion) {
+            try {
+                /** @var list<object{
+                 *     id: string,
+                 *     chain_id: string,
+                 *     contract_address: string,
+                 *     canonical_identifier: string|null,
+                 *     collection_name: string|null,
+                 *     image_url: string|null,
+                 *     token_standard: string|null,
+                 *     total_supply: string|null,
+                 *     unique_holders: string|null,
+                 *     floor_price: string|null,
+                 *     floor_currency: string|null,
+                 *     total_volume: string|null,
+                 *     listed_percentage: string|null,
+                 *     royalty_percentage: string|null,
+                 *     chain_slug: string,
+                 *     chain_type: string
+                 * }> $rows */
+                $rows = self::runRead(self::byIdsSql($portion), __FUNCTION__, true);
+            } catch (RepositoryReadFailure) {
+                return [];
+            }
+
+            // Keyed by the ROW's own id (not the requested one) so the key and
+            // the row can never disagree — see the contract note above.
+            foreach ($rows as $row) {
+                $map[(int) $row->id] = $row;
+            }
         }
         return $map;
     }
@@ -1829,7 +1840,7 @@ final class CollectionRepository
     /**
      * The prepared SELECT behind findManyByIds() and findByIdOrThrow().
      *
-     * @param non-empty-array<int> $ids
+     * @param non-empty-array<int> $ids at most {@see LOOKUP_PER_QUERY}
      */
     private static function byIdsSql(array $ids): string
     {
@@ -1853,8 +1864,8 @@ final class CollectionRepository
                FROM {$table} c
                JOIN {$chains} ch ON ch.id = c.chain_id
               WHERE c.id IN ({$placeholders})
-              LIMIT 200",
-            ...$ids
+              LIMIT %d",
+            ...[...$ids, self::LOOKUP_PER_QUERY]
         );
     }
 
