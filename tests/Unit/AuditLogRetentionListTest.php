@@ -40,6 +40,8 @@ final class AuditLogRetentionListTest extends TestCase
         // The owner and team changes of a validator page also have a history of their own, bcc_validator_relationship_log.
         'validator_team_accepted', 'validator_team_declined', 'validator_team_escalation_refused', 'validator_team_invited', 'validator_team_left',
         'validator_team_permissions_changed', 'validator_team_reconfirmed', 'validator_team_removed',
+        // Runs of a reading job, started by hand. No code writes them any more; older rows can have them.
+        'cosmwasm_cli_pass_started', 'cosmwasm_cli_pass_ran',
     ];
 
     /** Methods that write an entry, and which of their arguments is the action. */
@@ -73,6 +75,8 @@ final class AuditLogRetentionListTest extends TestCase
         "ValidatorLogoPanel.php \$auditAction . '_failed'"                  => ['admin_remove_validator_logo_failed', 'admin_allow_validator_logo_failed'],
         'VerifyCollectionsPage.php self::hideFailedAction($hide)'           => ['admin_vc_hide_failed', 'admin_vc_unhide_failed'],
         'VerifyCollectionsPage.php self::hideAuditAction($hide)'            => ['admin_vc_hide_applied', 'admin_vc_unhide_applied'],
+        'FeedbackPage.php $audit'                                           => ['admin_feedback_done', 'admin_feedback_reopened', 'admin_feedback_deleted'],
+        'ClaimHoldService.php $action'                                      => ['admin_claim_hold_set', 'admin_claim_hold_ended'],
         'NftIndexerStatusView.php $action'                                  => ['admin_helius_webhook_recreated', 'admin_helius_webhook_reregistered', 'admin_helius_webhook_reregister_failed'],
         'NftCapabilityEditor.php $auditFailed'                              => ['admin_nft_product_support_enable_failed', 'admin_nft_product_support_disable_failed', 'admin_nft_manual_discovery_disable_failed'],
         'NftCapabilityEditor.php $auditUnconfirmed'                         => ['admin_nft_product_support_enable_unconfirmed', 'admin_nft_product_support_disable_unconfirmed', 'admin_nft_manual_discovery_disable_unconfirmed'],
