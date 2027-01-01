@@ -4,19 +4,19 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Tests\Unit;
 
-use BCC\Trust\Core\Services\FeedbackService;
+use BCC\Trust\Core\Support\TypedText;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
-/** The words of a feedback message, as they are kept. */
+/** What somebody typed into a form, as it is kept. */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
 final class FeedbackTextTest extends TestCase
 {
     private static function text(string $typed): ?string
     {
-        return (new \ReflectionMethod(FeedbackService::class, 'text'))->invoke(null, $typed);
+        return TypedText::clean($typed);
     }
 
     public function testBlanksGoAtBothEndsOnly(): void

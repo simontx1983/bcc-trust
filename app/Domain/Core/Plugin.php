@@ -2009,6 +2009,9 @@ final class Plugin
         // POST /me/feedback: what a signed-in member tells the team.
         \BCC\Trust\Core\REST\MyFeedbackEndpoint::register();
 
+        // POST /removal-requests: anybody asks for a picture to be removed.
+        \BCC\Trust\Core\REST\RemovalRequestEndpoint::register();
+
         // V1 contract: §K1 Phase C admin moderation —
         // GET /admin/reports + POST /admin/reports/:id/resolve.
         // Capability-gated to manage_options (V1 = admins only).

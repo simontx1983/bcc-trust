@@ -742,6 +742,8 @@ add_action(
 // did not fit into the day.
 add_action(\BCC\Trust\Core\Services\FeedbackMailer::HOOK, [\BCC\Trust\Core\Services\FeedbackMailer::class, 'run']);
 add_action('bcc_trust_daily_cleanup', [\BCC\Trust\Core\Services\FeedbackMailer::class, 'runDaily']);
+// The confirmation of one removal request.
+add_action(\BCC\Trust\Core\Services\RemovalRequestMailer::HOOK, [\BCC\Trust\Core\Services\RemovalRequestMailer::class, 'run']);
 // F-618: age out the digest send ledger (14-day TTL + row cap).
 //
 // Hung on the existing daily-cleanup hook rather than a new recurring one:

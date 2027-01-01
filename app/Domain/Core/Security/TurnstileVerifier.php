@@ -48,6 +48,9 @@ final class TurnstileVerifier
      */
     public const ACTION = 'login';
 
+    /** The same for the widget of the form for removal requests. */
+    public const ACTION_REMOVAL_REQUEST = 'removal-request';
+
     private const SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 
     /** Seconds. A slow Turnstile is an unavailable one. */
@@ -99,9 +102,10 @@ final class TurnstileVerifier
 
     /**
      * @param string $remoteIp the caller's IP, passed to Turnstile when valid
+     * @param self::ACTION|self::ACTION_REMOVAL_REQUEST $action the widget the token must come from
      * @return self::PASS|self::FAIL|self::UNAVAILABLE
      */
-    public static function verify(string $token, string $remoteIp): string
+    public static function verify(string $token, string $remoteIp, string $action = self::ACTION): string
     {
         $token = trim($token);
         if ($token === '' || strlen($token) > self::MAX_TOKEN_LENGTH) {
@@ -133,7 +137,7 @@ final class TurnstileVerifier
             return self::unavailable('malformed reply');
         }
         if ($reply['success'] === true) {
-            return self::solvedHere($reply) ? self::PASS : self::FAIL;
+            return self::solvedHere($reply, $action) ? self::PASS : self::FAIL;
         }
 
         $codes = is_array($reply['error-codes'] ?? null)
@@ -163,13 +167,13 @@ final class TurnstileVerifier
      *
      * @param array<mixed> $reply
      */
-    private static function solvedHere(array $reply): bool
+    private static function solvedHere(array $reply, string $expected): bool
     {
         $action   = $reply['action'] ?? null;
         $hostname = $reply['hostname'] ?? null;
         $hostname = is_string($hostname) ? strtolower(trim($hostname)) : '';
 
-        if ($action === self::ACTION && $hostname !== '' && self::isOurHost($hostname)) {
+        if ($action === $expected && $hostname !== '' && self::isOurHost($hostname)) {
             return true;
         }
         Logger::warning('[bcc-trust] Turnstile token not from our /auth/login widget; refused', [

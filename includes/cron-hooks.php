@@ -116,6 +116,8 @@ return [
         'bcc_trust_digest_run_now',
         // The mail for one feedback message. Fire-once, with the entry's number.
         'bcc_feedback_mail',
+        // The confirmation of one removal request. Fire-once, with the row's id.
+        'bcc_removal_request_mail',
         // F-13: same-day continuations of a budget-cut daily rank sweep
         // (RankScheduler). Fire-once; cleared here so a deactivate between
         // a sweep and its continuation leaves nothing queued.
