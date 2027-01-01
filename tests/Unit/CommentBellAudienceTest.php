@@ -175,6 +175,22 @@ final class CommentBellAudienceTest extends TestCase
         self::assertSame([self::EARLIER, self::OWNER], array_keys(self::bells()));
     }
 
+    /** The same two bells under a post on a profile; what they open is that profile. */
+    public function testUnderAPostOnAProfileThePushOpensTheProfile(): void
+    {
+        $GLOBALS['__bcc_cbl']['module'] = '209';
+        $GLOBALS['__bcc_mna']['meta'][30]['bcc_handle'] = 'mara';
+
+        $this->comment();
+
+        self::assertSame([self::EARLIER, self::OWNER], array_keys(self::bells()));
+        self::assertSame([self::OWNER, self::EARLIER], self::pushed());
+        self::assertSame(
+            ['/u/mara?tab=activity&profile_post=900'],
+            array_values(array_unique(array_column(array_column(array_column($GLOBALS['__bcc_mna']['transients'], 'value'), 'first_payload'), 'link')))
+        );
+    }
+
     /** @return iterable<string, array{0: array<string, mixed>}> */
     public static function postsThatAreGone(): iterable
     {

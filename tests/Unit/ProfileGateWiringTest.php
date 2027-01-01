@@ -357,7 +357,9 @@ final class ProfileGateWiringTest extends TestCase
          *
          * @var list<string>
          */
-        $ungatedByDesign = [];
+        // Posts on a profile ask ProfilePostAccess::mayOpen(), which is
+        // canViewProfile() plus "signed in"; ProfilePostsEndpointTest drives it.
+        $ungatedByDesign = ['ProfilePostsEndpoint.php'];
 
         // ⚠ RECURSIVE, and across EVERY REST tree — not just
         // Domain/Core/REST's top level. `Domain/Core/REST/Auth/` and

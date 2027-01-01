@@ -81,7 +81,17 @@ final class PeepSoActivityWriter
         // under its review). Reports reach it through the explicit reply arm
         // in FeedItemReportVisibility instead.
         'review_reply' => 206,
+        // A post on another member's profile: act_owner_id is that member.
+        // ⚠ ABSENT from MODULE_TO_KIND like 206, which keeps it out of every
+        // feed. Read through ProfilePostRepository only.
+        'profile_post' => 209,
     ];
+
+    /** act_access: anyone. PeepSo reads 0 as public. */
+    public const ACCESS_PUBLIC = 0;
+
+    /** act_access: signed-in members (PeepSo's own level number). */
+    public const ACCESS_MEMBERS = 20;
 
     /**
      * Public read-only access for callers that want to validate a
@@ -354,7 +364,8 @@ final class PeepSoActivityWriter
         int $actorUserId,
         int $ownerUserId,
         string $moduleId,
-        int $externalId
+        int $externalId,
+        int $access = self::ACCESS_PUBLIC
     ): int {
         if ($actorUserId <= 0 || $ownerUserId <= 0 || $externalId <= 0) {
             return 0;
@@ -386,10 +397,10 @@ final class PeepSoActivityWriter
                 'act_owner_id'    => $ownerUserId,
                 'act_module_id'   => $numericModuleId,
                 'act_external_id' => $externalId,
-                // act_access: 0 = public per PeepSo's convention.
-                // Per-user privacy filtering happens downstream
-                // (PeepSo's visibility filters + our shadow-limit).
-                'act_access'      => 0,
+                // Public unless the caller says otherwise. Per-user privacy
+                // filtering happens downstream (PeepSo's visibility filters
+                // + our shadow-limit).
+                'act_access'      => $access,
             ],
             ['%d', '%d', '%d', '%d']
         );

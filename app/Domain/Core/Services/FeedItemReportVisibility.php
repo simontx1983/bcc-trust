@@ -57,6 +57,7 @@ use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\PostGroupFactsRepository;
 use BCC\Trust\Core\Support\FeedItemGate;
 use BCC\Trust\Core\Support\ProfileAccess;
+use BCC\Trust\Core\Support\ProfilePostAccess;
 use BCC\Trust\Core\Support\WatchPostVisibility;
 
 if (!defined('ABSPATH')) {
@@ -294,6 +295,11 @@ class FeedItemReportVisibility
         ) {
             return $this->isLive($activity)
                 && $this->replyIsShownTo($postId, (int) ($activity->act_user_id ?? 0), $viewerId);
+        }
+        // A post on somebody's profile: no feed shows it, its own section
+        // does, and its rule is that section's.
+        if (ProfilePostAccess::isProfilePost($activity)) {
+            return $this->isLive($activity) && ProfilePostAccess::maySee($viewerId, $activity) === true;
         }
         // Only modules a feed or permalink can show at all: the SAME
         // allowlist bcc-core's feed and permalink paths enforce (§11 reuse).

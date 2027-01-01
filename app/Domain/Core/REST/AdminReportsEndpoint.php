@@ -89,7 +89,7 @@ final class AdminReportsEndpoint
                     'post_kind' => [
                         'required'          => false,
                         'type'              => 'string',
-                        'enum'              => ['status', 'blog', 'review', 'photo', 'gif', 'review_reply', 'comment'],
+                        'enum'              => ['status', 'blog', 'review', 'photo', 'gif', 'review_reply', 'comment', 'profile_post'],
                         'sanitize_callback' => 'sanitize_key',
                     ],
                     'since' => [

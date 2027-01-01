@@ -31,6 +31,16 @@ define('BCC_TRUST_RATE_WINDOW_COMMENT', 300);
 define('BCC_TRUST_RATE_LIMIT_REVIEW_REPLY', 10);
 define('BCC_TRUST_RATE_WINDOW_REVIEW_REPLY', 300);
 
+// Posts on other members' profiles (ProfilePostService). Owner decisions,
+// 2026-12-24: three on one profile and ten in all within 24 hours, counted
+// from the stored posts, so deleting one doesn't give another. The burst
+// limit counts every attempt, refused ones included.
+define('BCC_TRUST_PROFILE_POSTS_ON_ONE_PROFILE_DAILY', 3);
+define('BCC_TRUST_PROFILE_POSTS_DAILY', 10);
+define('BCC_TRUST_PROFILE_POST_MAX_LENGTH', 1000);
+define('BCC_TRUST_RATE_LIMIT_PROFILE_POST', 10);
+define('BCC_TRUST_RATE_WINDOW_PROFILE_POST', 300);
+
 define('BCC_TRUST_RATE_LIMIT_MESSAGE', 10);
 define('BCC_TRUST_RATE_WINDOW_MESSAGE', 60);
 

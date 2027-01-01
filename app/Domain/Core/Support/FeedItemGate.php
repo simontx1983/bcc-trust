@@ -27,6 +27,10 @@
  * nothing more. Reports and moderation hides are deliberately NOT gated —
  * they are how a reply is reported and hidden.
  *
+ * A post on somebody's profile (209) is off the allowlist too, but it does
+ * take stokes and comments. The routes for those say so themselves
+ * ($profilePosts); every other route refuses it like any off-feed activity.
+ *
  * @package BCC\Trust\Core\Support
  */
 
@@ -53,13 +57,16 @@ final class FeedItemGate
      * a failed lookup) is refused too. Every caller treats an unknown act
      * as not-found anyway, and a write must never proceed on an unread
      * module.
+     *
+     * @param bool $profilePosts this route also takes posts on profiles. Who
+     *        sees one is {@see GroupInteractionGate}'s question, asked next.
      */
-    public static function check(int $actId): ?WP_REST_Response
+    public static function check(int $actId, bool $profilePosts = false): ?WP_REST_Response
     {
         if ($actId > 0) {
             $module = PeepSoActivityRepository::getModuleIdByActId($actId);
             if ($module !== null
-                && self::isFeedModule($module)
+                && (self::isFeedModule($module) || ($profilePosts && (int) $module === FeedItemNormalizer::PROFILE_POST_MODULE_ID))
                 && !self::isCommentAct($actId)
                 && self::announcementIsVisible($actId, $module)
             ) {

@@ -705,7 +705,8 @@ final class Plugin
     {
         return $this->notificationViewService ??= new Services\NotificationViewService(
             $this->notificationRepository(),
-            $this->hiddenActivityRepository()
+            $this->hiddenActivityRepository(),
+            new Repositories\ProfilePostRepository()
         );
     }
 
@@ -718,8 +719,15 @@ final class Plugin
             $this->commentRepository(),
             // A mention bell is owed only to a member the post's own
             // permalink would show it to. Resolved lazily, so building the
-            // dispatcher does not build the feed stack.
-            fn (int $actId, int $viewerId): bool => $this->feedRankingService()->canView($actId, $viewerId)
+            // dispatcher does not build the feed stack. A post on somebody's
+            // profile has no permalink: there the profile's own rule decides.
+            function (int $actId, int $viewerId): bool {
+                $post = \BCC\Core\Repositories\PeepSoActivityRepository::getById($actId, [\BCC\Core\Feed\FeedItemNormalizer::PROFILE_POST_MODULE_ID]);
+
+                return $post !== null
+                    ? Support\ProfilePostAccess::wouldShowTo($viewerId, $post)
+                    : $this->feedRankingService()->canView($actId, $viewerId);
+            }
         );
     }
 
@@ -1142,6 +1150,20 @@ final class Plugin
             new Repositories\ReviewReplyRepository(),
             $this->activityStreamWriter(),
             $this->pageOwnerResolver()
+        );
+    }
+
+    /** Posts from others on a member's profile. */
+    private ?Services\ProfilePostService $profilePostService = null;
+    public function profilePostService(): Services\ProfilePostService
+    {
+        return $this->profilePostService ??= new Services\ProfilePostService(
+            new Repositories\ProfilePostRepository(),
+            new Repositories\PeepSoActivityWriter(),
+            $this->userMiniRepository(),
+            $this->userViewService(),
+            $this->commentRepository(),
+            $this->stokeRepository()
         );
     }
 
@@ -1889,6 +1911,7 @@ final class Plugin
         // MemberSummaryPrefetcher.
         \BCC\Trust\Core\REST\CardReviewsEndpoint::register();
         \BCC\Trust\Core\REST\ReviewRepliesEndpoint::register();
+        \BCC\Trust\Core\REST\ProfilePostsEndpoint::register();
         \BCC\Trust\Core\REST\CardWatchersEndpoint::register();
 
         // V2 Trust Attestation Layer — PR-2 self-mirror surface:
@@ -2880,6 +2903,10 @@ final class Plugin
             $this->notificationDispatcher()->onReviewReplyPublished($replierId, $reviewerId, $pageId, $voteId, $actId);
         }, 30, 5);
 
+        add_action('bcc_profile_post_created', function (int $writerId, int $ownerId, int $actId): void {
+            $this->notificationDispatcher()->onProfilePostCreated($writerId, $ownerId, $actId);
+        }, 30, 3);
+
         add_action('bcc_card_watched', function (int $viewerId, int $followId, string $targetKind, int $targetId): void {
             $this->notificationDispatcher()->onCardWatched($viewerId, $followId, $targetKind, $targetId);
         }, 30, 4);
@@ -3193,7 +3220,7 @@ final class Plugin
         // $parentActId), not the comment activity row — the FE has no
         // comment-anchor consumer in V1. The user lands on the post on
         // the floor and scrolls to find the comment.
-        add_action('bcc_comment_created', function (int $authorId, int $parentActId, int $newActId, int $newCommentPostId): void {
+        $commentMentions = function (int $authorId, int $parentActId, int $newActId, int $newCommentPostId, int $profileOwnerId = 0): void {
             unset($newActId);
             $comment = get_post($newCommentPostId);
             if (!$comment instanceof \WP_Post) {
@@ -3204,9 +3231,12 @@ final class Plugin
                 $newCommentPostId,
                 (string) $comment->post_content,
                 $parentActId,
-                true
+                true,
+                $profileOwnerId
             );
-        }, 30, 4);
+        };
+        add_action('bcc_comment_created', $commentMentions, 30, 4);
+        add_action('bcc_profile_post_comment_created', $commentMentions, 30, 5);
 
         // §I1 V2 — comment-on-your-post dispatch. Second bcc_comment_created
         // subscriber at priority 31 so it runs AFTER the mention
@@ -3216,14 +3246,16 @@ final class Plugin
         // = "your post has activity"), each independently toggleable
         // in prefs. Recipient resolution + self-skip lives inside
         // onCommentReceived; the subscriber stays a thin trigger.
-        add_action('bcc_comment_created', function (int $authorId, int $parentActId, int $newActId, int $newCommentPostId): void {
+        $commentReceived = function (int $authorId, int $parentActId, int $newActId, int $newCommentPostId): void {
             unset($newActId);
             $this->notificationDispatcher()->onCommentReceived(
                 $authorId,
                 $parentActId,
                 $newCommentPostId
             );
-        }, 31, 4);
+        };
+        add_action('bcc_comment_created', $commentReceived, 31, 4);
+        add_action('bcc_profile_post_comment_created', $commentReceived, 31, 4);
 
         // A comment under an announcement tells the page's operator of today.
         add_action('bcc_announcement_comment_created', function (int $commenterId, int $announcementId, int $pageId): void {

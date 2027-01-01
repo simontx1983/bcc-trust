@@ -450,6 +450,8 @@ namespace BCC\Core\Feed {
     if (!class_exists(__NAMESPACE__ . '\FeedItemNormalizer', false)) {
         final class FeedItemNormalizer
         {
+            public const PROFILE_POST_MODULE_ID = 209;
+
             /** @return list<int> */
             public static function publicFeedModuleIds(): array
             {

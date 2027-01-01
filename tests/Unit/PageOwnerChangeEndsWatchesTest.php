@@ -30,6 +30,7 @@ final class PageOwnerChangeEndsWatchesTest extends TestCase
         'app/Domain/Core/Services/AnnouncementWriteService.php'      => 1, // a new announcement, no page
         'app/Domain/Core/Services/BlogCoverImageWriter.php'          => 1, // a new picture, no page
         'app/Domain/Core/Services/Feed/ActivityStreamWriter.php'     => 1, // a new post, no page
+        'app/Domain/Core/Services/ProfilePostService.php'            => 1, // a new post, no page
         'app/Domain/Onchain/Services/ValidatorPageMinter.php'        => 1, // a new page, owned by nobody
     ];
 
