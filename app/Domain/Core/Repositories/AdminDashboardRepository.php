@@ -668,7 +668,7 @@ class AdminDashboardRepository
                  FROM {$fraudTable}
                  GROUP BY user_id
              ) fa ON ui.user_id = fa.user_id
-             WHERE ui.fraud_score > %d
+             WHERE ui.fraud_score >= %d
              ORDER BY ui.fraud_score DESC
              LIMIT %d",
             $fraudHigh,
@@ -685,8 +685,7 @@ class AdminDashboardRepository
 
         // Decode fraud signals from pre-stored JSON.
         foreach ($users as $u) {
-            $triggers   = !empty($u->fraud_triggers) ? json_decode($u->fraud_triggers, true) : [];
-            $u->signals = is_array($triggers) ? array_keys($triggers) : [];
+            $u->signals = self::storedSignals((string) ($u->fraud_triggers ?? ''));
         }
 
         return [
@@ -700,6 +699,35 @@ class AdminDashboardRepository
             'total'                => count($users),
             'limit'                => $limit,
         ];
+    }
+
+    /**
+     * The stored `fraud_triggers` as rows for the Fraud tab. The column holds
+     * a plain list of names, named entries (a suspension adds its reason and
+     * time), or both in one. Points are null when none are stored.
+     *
+     * @return list<array{type: string, description: string, points: int|null}>
+     */
+    private static function storedSignals(string $json): array
+    {
+        $stored  = json_decode($json, true);
+        $signals = [];
+
+        foreach (is_array($stored) ? $stored : [] as $name => $value) {
+            // A full entry carries its own type, description and points.
+            $entry = is_array($value) ? $value : (is_string($name) ? ['description' => $value] : ['type' => $value]);
+            $entry = array_filter($entry, 'is_scalar');
+            $type  = (string) ($entry['type'] ?? (is_string($name) ? $name : ''));
+            if ($type !== '') {
+                $signals[] = [
+                    'type'        => $type,
+                    'description' => (string) ($entry['description'] ?? ''),
+                    'points'      => isset($entry['points']) ? (int) $entry['points'] : null,
+                ];
+            }
+        }
+
+        return $signals;
     }
 
     /**

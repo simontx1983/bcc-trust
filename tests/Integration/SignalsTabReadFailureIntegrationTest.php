@@ -2,9 +2,29 @@
 
 declare(strict_types=1);
 
-namespace BCC\Trust\Tests\Integration;
+namespace BCC\Trust\Core\Repositories {
+    // suspendUser() calls both unqualified; the bootstrap leaves them out on
+    // purpose. As in SuspendUserRowIntegrationTest.
+    if (!function_exists(__NAMESPACE__ . '\\do_action')) {
+        function do_action(string $hook, ...$args): void
+        {
+            $GLOBALS['bcc_itest_suspend_actions'][] = $hook;
+        }
+    }
+    if (!function_exists(__NAMESPACE__ . '\\wp_next_scheduled')) {
+        /** @param list<mixed> $args */
+        function wp_next_scheduled(string $hook, array $args = []): bool
+        {
+            return false;
+        }
+    }
+}
 
+namespace BCC\Trust\Tests\Integration {
+
+use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\AdminDashboardRepository;
+use BCC\Trust\Core\Repositories\UserInfoRepository;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -185,6 +205,51 @@ final class SignalsTabReadFailureIntegrationTest extends TestCase
         self::assertCount(1, $data['fraud_users'], 'the seeded high-risk user must be found');
     }
 
+    public function testStoredSignalsAreReadInEveryShape(): void
+    {
+        $this->storeTriggers('["multi_account","rapid_voting"]');
+        self::assertSame([
+            ['type' => 'multi_account', 'description' => '', 'points' => null],
+            ['type' => 'rapid_voting', 'description' => '', 'points' => null],
+        ], $this->repo->getFraudData()['fraud_users'][0]->signals);
+
+        $this->storeTriggers('[{"type":"multi_account","description":"Two accounts","points":35},{"points":5},[],{"type":["x"]}]');
+        self::assertSame([
+            ['type' => 'multi_account', 'description' => 'Two accounts', 'points' => 35],
+        ], $this->repo->getFraudData()['fraud_users'][0]->signals);
+
+        foreach ([null, '', '[]', 'not json', '7'] as $empty) {
+            $this->storeTriggers($empty);
+            self::assertSame([], $this->repo->getFraudData()['fraud_users'][0]->signals);
+        }
+    }
+
+    public function testASuspendedMemberShowsTheReasonNextToTheEarlierSignals(): void
+    {
+        $this->storeTriggers('["multi_account"]');
+
+        (new UserInfoRepository())->suspendUser(951, 'Copied reviews');
+
+        $user = $this->repo->getFraudData()['fraud_users'][0];
+        self::assertSame(1, (int) $user->is_suspended);
+        self::assertSame(['multi_account', 'suspension_reason', 'suspended_at'], array_column($user->signals, 'type'));
+        self::assertSame(['', 'Copied reviews'], array_slice(array_column($user->signals, 'description'), 0, 2));
+    }
+
+    /** The heading says "at or above" the limit, and so does the list. */
+    public function testAScoreAtTheLimitIsListedAndOneBelowIsNot(): void
+    {
+        foreach ([BCC_TRUST_FRAUD_HIGH => 1, BCC_TRUST_FRAUD_HIGH - 1 => 0] as $score => $listed) {
+            $GLOBALS['wpdb']->update(TableRegistry::userInfo(), ['fraud_score' => $score], ['user_id' => 951]);
+            self::assertCount($listed, $this->repo->getFraudData()['fraud_users'], (string) $score);
+        }
+    }
+
+    private function storeTriggers(?string $json): void
+    {
+        self::assertNotFalse($GLOBALS['wpdb']->update(TableRegistry::userInfo(), ['fraud_triggers' => $json], ['user_id' => 951]));
+    }
+
     public function testHealthyDevicesDataIsOkAndFindsTheDevice(): void
     {
         $data = $this->repo->getDevicesData();
@@ -339,4 +404,6 @@ final class SignalsTabReadFailureIntegrationTest extends TestCase
         self::assertTrue($data['available'], 'a total database fault cannot affect rings');
         self::assertSame(0, $GLOBALS['wpdb']->injectedFailures, 'because it issues no query at all');
     }
+}
+
 }
