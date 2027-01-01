@@ -1302,6 +1302,10 @@ final class ValidatorRepository
             // A list that carries no fee (NEAR) leaves the key out; the fee
             // enrichment stored is then kept.
             $ownsCommission = array_key_exists('commission_rate', $data);
+            // No status means "could not be told this run": the stored one
+            // stays, as in upsert() and enrichByOperator(). A NEW row starts
+            // at 'unknown'.
+            $ownsStatus  = isset($data['status']);
             $ownsVote    = array_key_exists('vote_account', $data);
             $voteAccount = $ownsVote && is_string($data['vote_account'])
                 && preg_match('/^[1-9A-HJ-NP-Za-km-z]{32,44}$/', $data['vote_account']) === 1
@@ -1366,7 +1370,7 @@ final class ValidatorRepository
 
             // ── EXISTING: check if anything the indexer owns has changed ─
             $changed = (!$keepMoniker && ($data['moniker'] ?? null) !== ($prev->moniker ?? null))
-                || ($data['status'] ?? 'unknown')           !== ($prev->status ?? 'unknown')
+                || ($ownsStatus && $data['status']          !== ($prev->status ?? 'unknown'))
                 || ($ownsCommission && round((float) ($data['commission_rate'] ?? 0), 2) !== round((float) ($prev->commission_rate ?? 0), 2))
                 || round((float) ($data['total_stake'] ?? 0), 6)     !== round((float) ($prev->total_stake ?? 0), 6)
                 || (int) ($data['jailed_count'] ?? 0)       !== (int) ($prev->jailed_count ?? 0)
@@ -1409,6 +1413,7 @@ final class ValidatorRepository
 
             // F-550: a fetcher that doesn't send vote_account keeps the stored one.
             $sqlVoteKept = $ownsVote ? $sqlVoteNew : 'vote_account';
+            $sqlStatus   = $ownsStatus ? $wpdb->prepare('%s', $data['status']) : 'status';
             // Only the row this was decided on: see the method's note.
             $sqlStillIt  = $ownsVote
                 ? $wpdb->prepare(' AND operator_address = %s', $addr)
@@ -1424,7 +1429,7 @@ final class ValidatorRepository
             $wpdb->query($wpdb->prepare(
                 "UPDATE {$table}
                  SET moniker             = %s,
-                     status              = %s,
+                     status              = {$sqlStatus},
                      commission_rate     = {$sqlCommission},
                      total_stake         = {$sqlStake},
                      jailed_count        = %d,
@@ -1436,7 +1441,6 @@ final class ValidatorRepository
                      retry_after         = NULL
                  WHERE id = %d{$sqlStillIt}",
                 $monikerToWrite,
-                $data['status'] ?? 'unknown',
                 $data['jailed_count'] ?? 0,
                 $now,
                 $expiresAt,
