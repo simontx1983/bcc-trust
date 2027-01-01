@@ -18,6 +18,8 @@ namespace BCC\Trust\Core\Tests\Unit {
      */
     final class PageContextCountingWpdb
     {
+        use \BCC\Trust\Tests\Support\WpdbFailedStatement;
+
         public string $posts    = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
         public string $prefix   = 'wp_';
@@ -44,7 +46,7 @@ namespace BCC\Trust\Core\Tests\Unit {
         /** The one owner's claim on each page: page id => user ids. @var array<int, list<int>> */
         public array $owners = [];
 
-        /** Real `wpdb::$last_result`, which `trustedRows()` reads (F-230). */
+        /** Real `wpdb::$last_result`, which `QuietReads::rows()` reads (F-230). */
         public array $last_result = [];
 
         /**
@@ -73,7 +75,7 @@ namespace BCC\Trust\Core\Tests\Unit {
 
         /**
          * ⚠ ADDED FOR F-230. `PageDiscoveryRepository` now reads through
-         * `trustedRows()`, which calls `query()` explicitly and takes its
+         * `QuietReads::rows()`, which calls `query()` explicitly and takes its
          * rows from `last_result` — because `wpdb::query()` has failure
          * paths that return false WITHOUT setting `last_error`, and
          * `get_results()` discards that return. So the double has to model

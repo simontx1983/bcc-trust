@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace BCC\Trust\Tests\Integration;
 
 use BCC\Trust\Onchain\Repositories\ChainRepository;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Services\ValidatorLogoService;
+use BCC\Trust\Onchain\Support\SolanaRowDecision;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -214,6 +216,23 @@ final class SolanaValidatorLogoIntegrationTest extends TestCase
         self::assertSame('restored', ValidatorLogoService::allow($id));
         self::assertNotNull($this->row($id)->logo_url);
         self::assertSame('not_found', ValidatorLogoService::allow($id), 'it is not removed any more');
+    }
+
+    /** With an open case the stored identity may not be this validator's any more: no logo for it, not from the button either. */
+    public function testWithAnOpenCaseTheButtonFetchesNothing(): void
+    {
+        $id = $this->validator('a', 'https://cdn.example/a.png');
+        $this->serve('https://cdn.example/a.png', self::png());
+        self::assertSame('removed', ValidatorLogoService::remove($id));
+        SolanaVoteRepository::save([$id => ['case_kind' => SolanaRowDecision::HISTORY, 'case_state' => SolanaRowDecision::HELD] + SolanaRowDecision::EMPTY_STATE]);
+
+        try {
+            self::assertSame('allowed', ValidatorLogoService::allow($id));
+            self::assertSame([], $GLOBALS['__logo_requests']);
+            self::assertNull($this->row($id)->logo_url);
+        } finally {
+            $GLOBALS['wpdb']->query('DELETE FROM `' . SolanaVoteRepository::table() . '` WHERE validator_id = ' . $id);
+        }
     }
 
     /** The take-down is for every chain's automatic logo, not only Solana's. */

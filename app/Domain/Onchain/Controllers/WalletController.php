@@ -69,12 +69,13 @@ class WalletController
 
     public static function register_rest_routes(): void
     {
+        // Open while suspended: the member's own wallets, read only. The
+        // password form reads `recovery.has_password` here, and changing the
+        // password is allowed while suspended.
         register_rest_route('bcc/v1', '/wallets', [
             'methods'             => \WP_REST_Server::READABLE,
             'callback'            => [__CLASS__, 'rest_list_wallets'],
-            'permission_callback' => function () {
-                return is_user_logged_in() && \BCC\Core\Permissions\Permissions::is_not_suspended();
-            },
+            'permission_callback' => 'is_user_logged_in',
         ]);
 
         register_rest_route('bcc/v1', '/wallets/(?P<id>\d+)', [

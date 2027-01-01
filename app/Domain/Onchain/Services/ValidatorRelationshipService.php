@@ -4,9 +4,11 @@ namespace BCC\Trust\Onchain\Services;
 
 use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Onchain\Repositories\ClaimRepository;
+use BCC\Trust\Onchain\Repositories\SolanaVoteRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRelationshipLogRepository as Log;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
 use BCC\Trust\Onchain\Repositories\WalletRepository;
+use BCC\Trust\Onchain\Support\SolanaRowDecision;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -261,9 +263,14 @@ final class ValidatorRelationshipService
      * the meantime answers `transient`; trying again then gives the member
      * the real reason.
      *
+     * A Solana proof names what it proved ($proven): the row is read again and
+     * locked, and must still have that vote account and identity, and no open
+     * question about its history. Otherwise `transient` too.
+     *
+     * @param array{vote_account: string, identity: string}|null $proven
      * @return array{success: true, claim_id: int, mirror_written: bool, superseded_user_ids: list<int>}|array{success: false, error: string, message: string}
      */
-    public static function claimByWallet(int $userId, int $validatorId, string $walletAddress, int $chainId, int $pageId, bool $ownerKey = false): array
+    public static function claimByWallet(int $userId, int $validatorId, string $walletAddress, int $chainId, int $pageId, bool $ownerKey = false, ?array $proven = null): array
     {
         if ($userId <= 0 || $validatorId <= 0 || trim($walletAddress) === '' || $chainId <= 0) {
             return ['success' => false, 'error' => 'invalid_request', 'message' => 'Invalid claim.'];
@@ -281,7 +288,7 @@ final class ValidatorRelationshipService
         }
         sort($lockedPages);
 
-        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey): array {
+        $result = ValidatorRelationshipLocks::underLocks($validatorId, static function () use ($userId, $validatorId, $walletAddress, $chainId, $pageId, $lockedPages, $ownerKey, $proven): array {
             // First, before any claim row is locked.
             $walletLinked = WalletRepository::lockVerifiedLinkOrThrow($userId, $chainId, $walletAddress);
             // Belt: the page is mirrored (and named in the log) only when it
@@ -315,6 +322,14 @@ final class ValidatorRelationshipService
             }
             if (!$walletLinked) {
                 throw new RelationshipRefusal('transient', 503); // removed since it was matched
+            }
+            if ($proven !== null) {
+                $now = SolanaVoteRepository::find($validatorId, true);
+                if ($now === null || $now['vote_account'] !== $proven['vote_account'] || $now['operator_address'] !== $proven['identity']
+                    || in_array($now['state']['case_state'], SolanaRowDecision::BLOCKED, true)
+                ) {
+                    throw new RelationshipRefusal('transient', 503); // changed since it was proven
+                }
             }
             // Who owned each bound page before this proof: a page the proof
             // passes to the claimer from anyone else starts with no team (the

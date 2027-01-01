@@ -86,11 +86,15 @@ final class AdminHallsService
             return $this->listArchived($page, $pageSize, $kind, $chain, $query);
         }
 
-        $found = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        $unreadable = self::unavailable("The Halls couldn't be read just now.");
+        $found      = Plugin::instance()->hallsService()->hallRows($page, $pageSize, $chain, $query, $kind);
+        if ($found === null) {
+            return $unreadable;
+        }
         $ids   = array_map(static fn (object $row): int => (int) $row->id, $found['rows']);
         $items = $this->adminHalls($ids);
         if ($items === null) {
-            return self::unavailable("The Halls couldn't be read just now.");
+            return $unreadable;
         }
 
         return ['items' => $items, 'pagination' => $found['pagination']];
@@ -568,8 +572,9 @@ final class AdminHallsService
      * Seven bounded reads for the whole list, three of them for the owners;
      * a Hall that no longer exists is left out. An untrusted kind read leaves `hall_kind` / `topic` null, and
      * then only the description is editable; an owner that could not be read
-     * is `unknown`, never `none`. Null when the status read
-     * cannot be verified: `archived` is never a guess.
+     * is `unknown`, never `none`. Null when the status read cannot be
+     * verified (`archived` is never a guess), or when the names could not be
+     * read: a Hall is left out only when it is gone.
      *
      * @param list<int> $groupIds
      * @return list<AdminHall>|null
@@ -585,7 +590,10 @@ final class AdminHallsService
         } catch (RepositoryReadFailure) {
             return null;
         }
-        $rows   = PeepSoGroupRepository::findManyByIds($groupIds);
+        $rows = PeepSoGroupRepository::findManyByIdsOrUnknown($groupIds);
+        if ($rows === null) {
+            return null;
+        }
         $facts  = HallRepository::kindFactsForHalls($groupIds);
         $chains = ChainRepository::resolveSlugsForGroups($groupIds);
         $active = array_flip(array_map(static fn (object $c): string => (string) $c->slug, ChainRepository::getActive()));

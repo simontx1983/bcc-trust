@@ -29,6 +29,18 @@ namespace BCC\Core\Observability {
     }
 }
 
+namespace BCC\Core\DB {
+    if (!class_exists(__NAMESPACE__ . '\\DB', false)) {
+        final class DB
+        {
+            public static function table(string $name): string
+            {
+                return 'wp_bcc_' . $name;
+            }
+        }
+    }
+}
+
 namespace {
     require_once __DIR__ . '/enumeration-real-transport-stubs.php';
 
@@ -60,8 +72,18 @@ namespace {
             \BccWire::$routes[] = [$needle, $response];
         }
 
-        /** @return array{code: int, body: string} a parsed vote account, as mainnet answered it */
-        public static function voteAccount(string $withdrawer, string $node, string $owner = 'Vote111111111111111111111111111111111111111', string $type = 'vote'): array
+        /** The credit history voteAccount() answers with: the form getAccountInfo gives it. */
+        public const CREDITS = [
+            ['epoch' => 898, 'credits' => '4000', 'previousCredits' => '3000'],
+            ['epoch' => 899, 'credits' => '5000', 'previousCredits' => '4000'],
+            ['epoch' => 900, 'credits' => '5400', 'previousCredits' => '5000'],
+        ];
+
+        /**
+         * @param mixed $credits the `epochCredits` value; null leaves the field out
+         * @return array{code: int, body: string} a parsed vote account, as mainnet answered it
+         */
+        public static function voteAccount(string $withdrawer, string $node, string $owner = 'Vote111111111111111111111111111111111111111', string $type = 'vote', mixed $credits = self::CREDITS): array
         {
             return self::result([
                 'data'       => [
@@ -70,7 +92,7 @@ namespace {
                             'authorizedWithdrawer' => $withdrawer,
                             'nodePubkey'           => $node,
                             'commission'           => 5,
-                        ],
+                        ] + ($credits === null ? [] : ['epochCredits' => $credits]),
                         'type' => $type,
                     ],
                     'program' => 'vote',
@@ -93,6 +115,41 @@ namespace {
         public static function rpcError(): array
         {
             return ['code' => 200, 'body' => (string) json_encode(['jsonrpc' => '2.0', 'error' => ['code' => -32602, 'message' => 'Invalid param'], 'id' => 1])];
+        }
+    }
+    /** The one stored row SolanaVoteRepository::find() asks for. */
+    final class BccSolanaVoteDb
+    {
+        public string $prefix = 'wp_';
+        public string $last_error = '';
+
+        /** @var list<object> */
+        public array $last_result = [];
+
+        /** Columns of the row; null = no such validator. @var array<string, mixed>|null */
+        public ?array $row = null;
+
+        public bool $fails = false;
+
+        public int $reads = 0;
+
+        /** @param mixed ...$args */
+        public function prepare(string $sql, ...$args): string
+        {
+            return vsprintf(str_replace('%s', "'%s'", $sql), $args);
+        }
+
+        public function query(string $sql): int|false
+        {
+            $this->reads++;
+            if ($this->fails) {
+                $this->last_error = 'Lost connection';
+
+                return false;
+            }
+            $this->last_result = $this->row === null ? [] : [(object) $this->row];
+
+            return count($this->last_result);
         }
     }
 }

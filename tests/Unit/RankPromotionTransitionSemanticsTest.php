@@ -15,6 +15,8 @@ use BCC\Trust\Rank\Services\RankPromotionEngine;
 use BCC\Trust\Rank\Services\RankScoreCalculator;
 use BCC\Trust\Rank\Support\RankScoringConfig;
 use BCC\Trust\Tests\Stubs\RankUnitWpFakes;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
@@ -40,7 +42,12 @@ require_once __DIR__ . '/../Stubs/rank-unit-stubs.php';
  * evaluate() runs against an assess() override so every requirement
  * picture is exact; persistence is captured by a RankStateRepository
  * stub. The real RankScoringConfig supplies the 90-day grace.
+ *
+ * Processes of its own: other test files bring a shorter stand-in Logger, and
+ * in a shared process the one that loads first stays.
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class RankPromotionTransitionSemanticsTest extends TestCase
 {
     private const USER = 7;

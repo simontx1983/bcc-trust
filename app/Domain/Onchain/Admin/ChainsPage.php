@@ -2,6 +2,7 @@
 
 namespace BCC\Trust\Onchain\Admin;
 
+use BCC\Core\DB\AdvisoryLock;
 use BCC\Trust\Core\Admin\AdminMenus;
 
 if (!defined('ABSPATH')) {
@@ -15,7 +16,9 @@ use BCC\Trust\Onchain\Services\CosmosEndpointReview;
 use BCC\Trust\Onchain\ValueObjects\CosmosEndpointPolicy;
 use BCC\Trust\Onchain\Repositories\HallRepository;
 use BCC\Trust\Onchain\Repositories\ValidatorRepository;
+use BCC\Trust\Onchain\Services\ChainRefreshService;
 use BCC\Trust\Onchain\Services\HallProvisioningService;
+use BCC\Trust\Onchain\Services\SolanaVoteGate;
 use BCC\Trust\Onchain\Factories\FetcherFactory;
 
 /**
@@ -107,6 +110,7 @@ class ChainsPage
         add_action('admin_post_' . self::ACTION_ENDPOINT_REVIEW, [self::class, 'handle_endpoint_review']);
         add_action('admin_post_' . self::ACTION_ENDPOINT_SWITCH, [self::class, 'handle_endpoint_switch']);
         ValidatorLogoPanel::register_actions();
+        SolanaIdentityPanel::register_actions();
 
         // The six CosmWasm discovery routes that used to be registered here
         // now live on NftDiscoveryPage, along with the sub-tab they served.
@@ -214,24 +218,27 @@ class ChainsPage
                 ]);
             }
 
-            $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
-
-            // Per-validator enrichment is handled by the hourly EnrichmentScheduler
-            // cron, not inline during admin refresh. Running 500 sequential API calls
-            // in a single AJAX request guarantees a PHP timeout.
-            // Schedule an immediate enrichment run if one isn't already pending.
-            $enrichHook = 'bcc_refresh_validators';
-            $scheduled  = false;
-            if (!wp_next_scheduled($enrichHook)) {
-                \BCC\Core\Cron\AsyncDispatcher::scheduleSingle(
-                    time() + 10,
-                    $enrichHook,
-                    [],
-                    'bcc-onchain'
-                );
-                $scheduled = true;
+            if ($chain->chain_type === 'solana') {
+                // Only rows that match exactly are refreshed: this list was
+                // compared with no baseline, so nothing is added or concluded.
+                if (!AdvisoryLock::acquire(ChainRefreshService::INDEX_VALIDATORS_LOCK, 0)) {
+                    wp_send_json_error(['message' => $chain->name . ': the regular refresh is running right now. Try again in a few minutes.']);
+                }
+                try {
+                    $validators = SolanaVoteGate::pass($chainId, array_values($validators), false, false, gmdate('Y-m-d H:i:s'))->validators();
+                    $stats      = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
+                } finally {
+                    AdvisoryLock::release(ChainRefreshService::INDEX_VALIDATORS_LOCK);
+                }
+            } else {
+                $stats = ValidatorRepository::bulkUpsert($validators, 4 * HOUR_IN_SECONDS);
             }
 
+            // Per-validator enrichment is handled by the hourly EnrichmentScheduler
+            // cron (`bcc_refresh_validators`, which ChainRefreshService keeps
+            // scheduled), not inline during admin refresh. Running 500 sequential
+            // API calls in a single AJAX request guarantees a PHP timeout. Each run
+            // reads only validators that are due, and a refresh makes none due.
             $stats['enriched'] = 0;
 
             AdminActionSupport::audit(
@@ -247,15 +254,13 @@ class ChainsPage
 
             wp_send_json_success([
                 'message' => sprintf(
-                    '%s: %d indexed (%d new, %d updated). %s',
+                    '%s: %d indexed (%d new, %d updated). Enrichment runs hourly and reads each validator when it is due.',
                     $chain->name,
                     $stats['total'],
                     $stats['new'],
-                    $stats['updated'],
-                    $scheduled ? 'Enrichment scheduled.' : 'Enrichment already scheduled.'
+                    $stats['updated']
                 ),
-                'stats'     => $stats,
-                'scheduled' => (bool) $scheduled,
+                'stats' => $stats,
             ]);
         } catch (\Throwable $e) {
             // Raw Throwable text used to be painted straight into the page —
@@ -385,6 +390,7 @@ class ChainsPage
      */
     private static function render_validators_tab(array $chains, array $countMap): void
     {
+        SolanaIdentityPanel::render();
         ?>
         <p>Click <strong>Refresh</strong> to re-index validators for a specific chain.</p>
 

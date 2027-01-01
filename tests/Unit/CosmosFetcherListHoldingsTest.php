@@ -144,6 +144,24 @@ final class CosmosFetcherListHoldingsTest extends TestCase
         self::assertSame(self::CHAIN_ID, \BCC\Trust\Onchain\Support\ApiRetry::$batchCalls[0]['chain_id']);
     }
 
+    public function testAContractThatNamesTheListIdsIsShown(): void
+    {
+        // The answer an Injective contract gives to the same `tokens` question.
+        $this->registerCollection(self::CONTRACT_A, 'Alpha');
+        \BCC\Trust\Onchain\Support\ApiRetry::$batchResponses[$this->firstPageUrl(self::CONTRACT_A)] = [
+            'code' => 200,
+            'body' => '{"data":{"ids":["9","25","98"]}}',
+        ];
+        $this->queueMetadata('A9', null, null);
+        $this->queueMetadata('A25', null, null);
+        $this->queueMetadata('A98', null, null);
+
+        $result = $this->makeFetcher()->list_holdings(self::WALLET);
+
+        self::assertSame(['9', '25', '98'], array_column($result['items'], 'token_id'));
+        self::assertTrue($result['complete']);
+    }
+
     public function testPreservesKnownOrderAndOmitsEmptyOrFailedContracts(): void
     {
         // A: owns tokens. B: owns none (empty first page → omit).

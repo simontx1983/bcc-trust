@@ -226,6 +226,8 @@ final class CosmwasmClassifier
     public const KIND_HTTP_4XX = 'http_4xx';
     /** The address has no contract (or the code id does not exist). */
     public const KIND_NOT_FOUND = 'not_found';
+    /** The node said that no contract exists at the address that was asked. */
+    public const KIND_NO_CONTRACT = 'no_contract';
     /** 200 with a body we could not read as the documented envelope. */
     public const KIND_MALFORMED = 'malformed';
 
@@ -442,6 +444,39 @@ final class CosmwasmClassifier
     }
 
     /**
+     * What the wasm module says about an address without a contract, with that
+     * address in the place of `%s`. All HTTP 500. The first is what most chains
+     * send, the second comes from Dungeon's own node. Measured 2026-12-25.
+     */
+    private const NO_CONTRACT_SENTENCES = [
+        'codespace wasm code 22: no such contract: address %s',
+        'address %s: no such contract: unknown request',
+    ];
+
+    /**
+     * PURE. Did the node say that there is no contract at THIS address?
+     *
+     * The whole message, with exactly the address that was asked. Another
+     * address, a longer message or another wording is no such answer and
+     * keeps the ordinary treatment of a 5xx. The sentences belong to the
+     * nodes' software: if one changes, it stops matching and nothing else
+     * changes.
+     */
+    public static function isNoContractAt(string $message, string $contract): bool
+    {
+        if ($contract === '') {
+            return false;
+        }
+        foreach (self::NO_CONTRACT_SENTENCES as $sentence) {
+            if ($message === str_replace('%s', $contract, $sentence)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * PURE. TRUE when an error kind is DECISIVE evidence about the
      * CONTRACT (as opposed to the node or the wire).
      */
@@ -455,10 +490,10 @@ final class CosmwasmClassifier
      * the node, the wire, or an unreadable body.
      *
      * Deliberately narrower than `!isDecisive()`: {@see KIND_NOT_FOUND}
-     * is neither decisive about NFT-ness NOR a transient fault. "There is
-     * no contract at this address" is a stable fact that will not change
-     * on retry, so it settles `inconclusive` rather than looping through
-     * the retry schedule as if the node were flaky.
+     * and {@see KIND_NO_CONTRACT} are neither decisive about NFT-ness NOR
+     * a transient fault. The node answered, so the verdict settles
+     * `inconclusive` rather than looping through the retry schedule as if
+     * the node were flaky.
      */
     public static function isTransientFault(string $kind): bool
     {
@@ -678,7 +713,7 @@ final class CosmwasmClassifier
         // 6. Everything else: missing contract, odd 4xx, unreadable body.
         $reason = 'indeterminate';
         foreach ($outcomes as $o) {
-            if (!$o['ok'] && $o['kind'] === self::KIND_NOT_FOUND) {
+            if (!$o['ok'] && in_array($o['kind'], [self::KIND_NOT_FOUND, self::KIND_NO_CONTRACT], true)) {
                 $reason = 'contract_not_found';
                 break;
             }

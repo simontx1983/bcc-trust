@@ -63,7 +63,10 @@ final class PeepSoUpkeep
     /** The WP-Cron entry point. */
     public static function runScheduled(): void
     {
-        (new self())->run();
+        $run = (string) current_action(); // before the work: see withhold()
+        if ((new self())->run()['status'] === 'locked') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::withhold($run);
+        }
     }
 
     /**

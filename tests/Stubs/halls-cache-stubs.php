@@ -20,6 +20,8 @@
  *   viewer_id => int   what get_current_user_id() returns
  *   calls     => list<int>  viewer ids the service was asked about
  *   slugs     => list<string>  slugs getHall() was asked about
+ *   service   => object  a real HallsService to use instead of the fake
+ *                (HallsListReadFailureTest)
  */
 
 declare(strict_types=1);
@@ -126,7 +128,7 @@ namespace BCC\Trust\Core {
 
         public function hallsService(): object
         {
-            return new class {
+            return $GLOBALS['__bcc_halls_cache']['service'] ?? new class {
                 /**
                  * Shaped like the real payload in the one way that
                  * matters: each row carries `viewer_membership`.

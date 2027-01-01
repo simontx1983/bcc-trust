@@ -106,7 +106,10 @@ final class WalletSeedService
 
         try {
             // Seed validator data (Cosmos chains) — skip if already seeded.
-            if ($fetcher->supports_feature('validator')) {
+            // Not on Solana: there a wallet can only be a validator's identity,
+            // and an identity doesn't say which validator it is. The index run
+            // alone writes those rows (SolanaVoteGate).
+            if ($chainObj->chain_type !== 'solana' && $fetcher->supports_feature('validator')) {
                 if (!ValidatorRepository::existsForWalletLink($walletLinkId)) {
                     $validatorData = $fetcher->fetch_validator($address);
                     if (!empty($validatorData)) {

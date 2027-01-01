@@ -5,7 +5,7 @@
  * Routes registered:
  *   - GET    /posts/:feed_id/comments                — paginated list
  *   - POST   /posts/:feed_id/comments                — create
- *   - DELETE /posts/:feed_id/comments/:comment_id    — delete (own only)
+ *   - DELETE /posts/:feed_id/comments/:comment_id    — delete (own; a site administrator: any they can read)
  *
  * Auth posture (matches service-level rules):
  *   - GET is anonymous-friendly on non-gated posts. On
