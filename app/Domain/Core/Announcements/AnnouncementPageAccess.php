@@ -30,6 +30,10 @@
  * writes ({@see isAnnouncementModule()}, through PeepSoActivityWriter's map,
  * as FeedItemReportVisibility already identifies review replies).
  *
+ * A page that is offline, trashed or deleted has no visible announcements for
+ * ANYONE, its author and site admins included: pageIdsFor() leaves them out.
+ * They come back with the page.
+ *
  * ⚠ FAILS CLOSED, BUT ONLY FOR NOTICES. An unreadable page lookup drops the
  * announcements on the page, and every other item stays: a notice is the
  * only thing this rule is about, so a fault here must not empty a feed of

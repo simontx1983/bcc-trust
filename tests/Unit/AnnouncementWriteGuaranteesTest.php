@@ -362,7 +362,7 @@ final class AnnouncementWriteGuaranteesTest extends TestCase
      * ⚠⚠ THE FAIL-CLOSED CORE, pinned structurally. On a marker-write failure
      * the service must remove any half-written marker, take the row out of a
      * public status, and then MEASURE non-visibility through the repository's
-     * own public finder before reporting. The measurement is the part that
+     * finder of a published notice (page online or not) before reporting. The measurement is the part that
      * matters: without it the claim is a belief about predicate 3.
      */
     public function testAFailedMarkerWriteRevertsAndThenMeasuresNonVisibility(): void
@@ -371,19 +371,19 @@ final class AnnouncementWriteGuaranteesTest extends TestCase
 
         self::assertStringContainsString('failClosed(', $code);
         self::assertStringContainsString('delete_post_meta(', $code);
-        self::assertStringContainsString('findPublic(', $code, 'non-visibility must be MEASURED, not assumed');
+        self::assertStringContainsString('findPublishedEvenOffline(', $code, 'non-visibility must be MEASURED, not assumed');
 
         $start = strpos($code, 'function failClosed(');
         self::assertIsInt($start);
         $body = substr($code, $start, 1400);
 
         self::assertStringContainsString('STATUS_DRAFT', $body, 'the row must be taken out of a public status');
-        self::assertStringContainsString('findPublic(', $body, 'the finder must be consulted inside failClosed');
+        self::assertStringContainsString('findPublishedEvenOffline(', $body, 'the finder must be consulted inside failClosed');
         self::assertStringContainsString('Logger::error', $body, 'a possible leak must be logged at error');
     }
 
     /**
-     * ⚠ An unreadable confirmation is NOT a confirmation. If `findPublic()`
+     * ⚠ An unreadable confirmation is NOT a confirmation. If the finder
      * throws, the service must treat the row as possibly leaked rather than
      * report a clean failure it cannot substantiate.
      */

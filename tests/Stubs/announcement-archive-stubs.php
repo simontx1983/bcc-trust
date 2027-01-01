@@ -6,7 +6,9 @@ declare(strict_types=1);
  * Environment for AnnouncementArchiveAuthorityTest (separate process only).
  *
  *   $GLOBALS['__bcc_arch_own']     ?stdClass  row returned to the author-bound lookup
- *   $GLOBALS['__bcc_arch_public']  ?stdClass  row returned to the public lookup
+ *   $GLOBALS['__bcc_arch_public']  ?stdClass  row returned to the published lookup
+ *   $GLOBALS['__bcc_arch_page_offline'] bool  a lookup with the page rule finds nothing
+ *   $GLOBALS['__bcc_arch_errors']  list<string>  every logged error
  *   $GLOBALS['__bcc_arch_meta']    array<int, array<string, string>>
  *   $GLOBALS['__bcc_arch_actions'] list<array{string, mixed}>
  *   $GLOBALS['__bcc_arch_queries'] list<string>  every get_row SQL
@@ -17,6 +19,23 @@ $GLOBALS['__bcc_arch_public']  = null;
 $GLOBALS['__bcc_arch_meta']    = [];
 $GLOBALS['__bcc_arch_actions'] = [];
 $GLOBALS['__bcc_arch_queries'] = [];
+$GLOBALS['__bcc_arch_errors']  = [];
+$GLOBALS['__bcc_arch_page_offline'] = false;
+
+if (!class_exists('BCC\\Core\\Log\\Logger', false)) {
+    // Every level is accepted; only errors are kept.
+    final class AnnouncementArchiveLogger
+    {
+        /** @param array<int, mixed> $args */
+        public static function __callStatic(string $level, array $args): void
+        {
+            if ($level === 'error') {
+                $GLOBALS['__bcc_arch_errors'][] = (string) ($args[0] ?? '');
+            }
+        }
+    }
+    class_alias(AnnouncementArchiveLogger::class, 'BCC\\Core\\Log\\Logger');
+}
 
 if (!class_exists('AnnouncementArchiveFakeWpdb')) {
     final class AnnouncementArchiveFakeWpdb
@@ -39,6 +58,9 @@ if (!class_exists('AnnouncementArchiveFakeWpdb')) {
             $GLOBALS['__bcc_arch_queries'][] = $sql;
             if (str_contains($sql, 'p.post_author = %d')) {
                 return $GLOBALS['__bcc_arch_own'];
+            }
+            if ($GLOBALS['__bcc_arch_page_offline'] && str_contains($sql, "post_type = 'peepso-page'")) {
+                return null;
             }
             if (str_contains($sql, "post_status = 'publish'")) {
                 return $GLOBALS['__bcc_arch_public'];
