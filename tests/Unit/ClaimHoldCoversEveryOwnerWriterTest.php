@@ -31,6 +31,8 @@ final class ClaimHoldCoversEveryOwnerWriterTest extends TestCase
         'writeRelationshipClaim' => [self::SERVICE => 1],
         // A page made later gets the row of a claim that already stands.
         'copyValidatorClaimToPage' => [self::SERVICE => 1],
+        // A claim ended: the member's own page row moves to another claim of theirs that already stands.
+        'pointMirrorAt' => ['app/Domain/Onchain/Repositories/ClaimRepository.php' => 1],
     ];
 
     /** @return array<string, string> file => code without comments */
