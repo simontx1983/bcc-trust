@@ -46,7 +46,7 @@ final class ValidatorClaimSupportTest extends TestCase
     #[DataProvider('chains')]
     public function testTheRule(string $type, string $slug, string $name, string $operator, string $vote, bool $claimable, ?string $code): void
     {
-        $out = ValidatorClaimSupport::assess($type, $slug, $name, $operator, $vote);
+        $out = ValidatorClaimSupport::provable($type, $slug, $name, $operator, $vote);
 
         self::assertSame($claimable, $out['claimable']);
         self::assertSame($code, $out['reason_code']);
@@ -55,6 +55,7 @@ final class ValidatorClaimSupportTest extends TestCase
         } else {
             self::assertIsString($out['hint']);
             self::assertNotSame('', $out['hint']);
+            self::assertSame($out, ValidatorClaimSupport::assess($type, $slug, $name, $operator, $vote), 'no hold is read where nothing can be claimed');
         }
     }
 
@@ -113,6 +114,20 @@ final class ValidatorClaimSupportTest extends TestCase
             . ValidatorClaimSupport::VERIFICATION_CONTACT_EMAIL . " and we'll verify you as this validator's operator.",
             $support['hint']
         );
+    }
+
+    /**
+     * A key on hold. The owner approved this exact wording: one sentence for
+     * every visitor, with the code other unprovable validators have, so it
+     * doesn't say that a hold exists.
+     */
+    public function testAKeyOnHoldSaysOneSentenceAndNoReason(): void
+    {
+        self::assertSame([
+            'claimable'   => false,
+            'reason_code' => 'operator_unprovable',
+            'hint'        => "Wallet claiming isn't available for this validator right now. Email phillip@bluecollarcrypto.io and we'll verify you as its operator.",
+        ], ValidatorClaimSupport::onHold());
     }
 
     public function testTheContactAddressIsOneConstant(): void
@@ -184,7 +199,7 @@ final class ValidatorClaimSupportTest extends TestCase
                 "control: another '{$type}' wallet must not prove it"
             );
             self::assertTrue(
-                ValidatorClaimSupport::assess($type, 'some-chain', 'Some Chain', $operator, '')['claimable'],
+                ValidatorClaimSupport::provable($type, 'some-chain', 'Some Chain', $operator, '')['claimable'],
                 "'{$type}' with an operator on record is claimable"
             );
         }

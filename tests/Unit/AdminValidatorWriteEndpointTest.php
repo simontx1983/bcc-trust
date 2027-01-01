@@ -148,6 +148,17 @@ final class AdminValidatorWriteEndpointTest extends TestCase
         self::assertCount(1, $GLOBALS['validator_write']['writes']);
     }
 
+    /** Only while a claiming hold matters is an email due, and then the answer says whether it went out. */
+    public function testLinkSaysWhetherTheHoldMailWentOut(): void
+    {
+        $data = fn (): array => (new AdminValidatorWriteEndpoint())->link($this->request($this->body()))->get_data()['data'];
+        self::assertArrayNotHasKey('mail_sent', $data());
+        foreach ([true, false] as $sent) {
+            $GLOBALS['validator_write']['write_result'] = ['ok' => true, 'link_id' => 88, 'mail_sent' => $sent];
+            self::assertSame($sent, $data()['mail_sent']);
+        }
+    }
+
     public function testRevokeAndCancelBindToCurrentOwnerAndClaim(): void
     {
         $endpoint = new AdminValidatorWriteEndpoint();
@@ -216,6 +227,41 @@ final class AdminValidatorWriteEndpointTest extends TestCase
         $response = $endpoint->resend($this->request());
         $this->assertError($response, 429, 'bcc_rate_limited');
         self::assertSame('31', $response->get_headers()['Retry-After']);
+    }
+
+    /** While claiming is on hold, linking may need the owner of BCC's recorded yes. */
+    public function testTheRecordedYesReachesTheServiceTrimmed(): void
+    {
+        $endpoint = new AdminValidatorWriteEndpoint();
+        $endpoint->link($this->request($this->body()));
+        $endpoint->link($this->request($this->body() + ['owner_yes' => '  Yes, 31 Dec, in the call. ']));
+        self::assertSame(['', 'Yes, 31 Dec, in the call.'], array_column($GLOBALS['validator_write']['writes'], 9));
+
+        foreach ([7, [], "\xff", str_repeat('y', 1001)] as $invalid) {
+            $response = $endpoint->link($this->request($this->body() + ['owner_yes' => $invalid]));
+            $this->assertError($response, 422, 'bcc_invalid_request');
+            self::assertSame('owner_yes', $response->get_data()['error']['data']['field']);
+        }
+        self::assertCount(2, $GLOBALS['validator_write']['writes']);
+
+        $GLOBALS['validator_write']['write_result'] = ['ok' => false, 'reason' => 'second_person_needed', 'status' => 409];
+        $this->assertError($endpoint->link($this->request($this->body())), 409, 'bcc_conflict', 'second_person_needed');
+    }
+
+    /** The code for a hold is sent again like every other; its row carries what it is bound to where the others carry the role. */
+    public function testACodeForAHoldCanBeSentAgain(): void
+    {
+        $endpoint = new AdminValidatorWriteEndpoint();
+        foreach (['hold_claiming', 'end_claim_hold'] as $action) {
+            $GLOBALS['validator_write']['step']->action = $action;
+            $GLOBALS['validator_write']['step']->role = '0123456789abcdef0123';
+            self::assertSame(200, $endpoint->resend($this->request())->get_status(), $action);
+        }
+        $GLOBALS['validator_write']['step']->action = 'link_owner';
+        $this->assertError($endpoint->resend($this->request()), 403, 'bcc_step_up_failed', 'mismatch');
+        $GLOBALS['validator_write']['step']->action = 'something_else';
+        $this->assertError($endpoint->resend($this->request()), 403, 'bcc_step_up_failed', 'mismatch');
+        self::assertCount(2, $GLOBALS['validator_write']['resends']);
     }
 
     public function testRepositoryFailureBeforeWriteReturnsUnavailableWithoutDetail(): void

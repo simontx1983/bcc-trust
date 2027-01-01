@@ -1625,6 +1625,32 @@ final class ValidatorRepository
     }
 
     /**
+     * Is this exact address the operator address or vote account of a
+     * validator other than $validatorId? The columns ignore case, so the
+     * rows are compared again here. For staff only: no index covers it.
+     *
+     * @throws RepositoryReadFailure
+     */
+    public static function isAnotherValidatorsAddress(string $address, int $validatorId): bool
+    {
+        global $wpdb;
+        $rows = self::runRead($wpdb->prepare(
+            'SELECT operator_address, vote_account FROM ' . self::table() . '
+              WHERE (operator_address = %s OR vote_account = %s) AND id <> %d LIMIT 50',
+            $address,
+            $address,
+            $validatorId
+        ), __FUNCTION__, true);
+        foreach ($rows as $row) {
+            if (in_array($address, get_object_vars($row), true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Load a validator with chain metadata. Used by ClaimService.
      *
      * @return ValidatorIdWithChain|null

@@ -1830,13 +1830,17 @@ final class CardViewService
         if ($row === null || StoppedNetworks::isStoppedRow($row)) {
             return null;
         }
-        $support = ValidatorClaimSupport::assess(
-            (string) $row->chain_type,
-            (string) $row->chain_slug,
-            (string) $row->chain_name,
-            (string) $row->operator_address,
-            (string) ($row->vote_account ?? '')
-        );
+        try {
+            $support = ValidatorClaimSupport::assess(
+                (string) $row->chain_type,
+                (string) $row->chain_slug,
+                (string) $row->chain_name,
+                (string) $row->operator_address,
+                (string) ($row->vote_account ?? '')
+            );
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            return null; // not known whether its key is on hold: offer no claim
+        }
         if ($isClaimed && !$support['claimable']) {
             return null;
         }

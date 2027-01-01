@@ -335,6 +335,7 @@ require_once BCC_TRUST_PATH . 'includes/database/schema-chains.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-wallets.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-validators.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-solana-votes.php';
+require_once BCC_TRUST_PATH . 'includes/database/schema-claim-holds.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-delegations.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-collections.php';
 require_once BCC_TRUST_PATH . 'includes/database/schema-nft-selections.php';
@@ -461,6 +462,7 @@ function bcc_onchain_ensure_schema(): bool {
     bcc_onchain_create_wallet_links_table();
     bcc_onchain_create_validators_table();
     bcc_onchain_create_solana_votes_table();
+    bcc_onchain_create_claim_holds_table();
     bcc_onchain_create_delegations_table();
     bcc_onchain_create_collections_table();
     // PR 5a: canonical_identifier + uq_chain_canonical. Runs on BOTH the
