@@ -283,6 +283,42 @@ final class BlockedCommentsTest extends TestCase
         self::assertSame([], BlockedPairs::$reads, 'blocks are not asked about');
     }
 
+    // ── reporting ────────────────────────────────────────────────────
+
+    /** As with a post: a block hides a comment, and doesn't stop a report. */
+    public function testACommentIsReportedDespiteABlock(): void
+    {
+        BlockedPairs::$pairs      = [[self::VIEWER, self::COMMENTER], [self::POSTER, self::VIEWER]];
+        BlockedPairs::$unreadable = true;
+
+        self::assertSame(self::COMMENTER, $this->reportable(self::VIEWER, self::COMMENT));
+        self::assertSame([], BlockedPairs::$reads, 'blocks are not asked about');
+    }
+
+    public function testACommentIsReportedOnlyByWhoMayReadItsThread(): void
+    {
+        self::assertNull($this->reportable(self::VIEWER, self::OTHER_COMMENT), 'outside the group');
+
+        foreach (CommentService::READ_ALLOWED_STATUSES as $status) {
+            CommentDeleteFakes::$memberships[self::VIEWER][55] = $status;
+            self::assertSame(self::COMMENTER, $this->reportable(self::VIEWER, self::OTHER_COMMENT), "a member: {$status}");
+        }
+    }
+
+    public function testWhatIsNoLongerThereIsNotReported(): void
+    {
+        self::assertNull($this->reportable(self::VIEWER, self::NO_COMMENT));
+
+        foreach ([[self::COMMENT], null] as $hidden) {
+            CommentDeleteFakes::$hiddenByModeration = $hidden;
+            self::assertNull($this->reportable(self::VIEWER, self::COMMENT), 'hidden by moderation, or not known to be shown');
+        }
+
+        CommentDeleteFakes::$hiddenByModeration = [];
+        unset(CommentDeleteFakes::$activities[self::ACT]);
+        self::assertNull($this->reportable(self::VIEWER, self::COMMENT), 'its post is gone');
+    }
+
     // ── reads that do not run ────────────────────────────────────────
 
     public function testUnreadableBlocksAreARetryable503(): void
@@ -353,6 +389,11 @@ final class BlockedCommentsTest extends TestCase
     private function delete(int $viewerId, int $comment): array
     {
         return $this->service()->deleteComment('feed_' . self::ACT, 'comment_' . $comment, $viewerId);
+    }
+
+    private function reportable(int $viewerId, int $comment): ?int
+    {
+        return $this->service()->reportableAuthorId($comment, $viewerId);
     }
 
     /** The real service; whether the viewer may see the post at all is not what is under test. */

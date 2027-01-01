@@ -59,18 +59,20 @@ final class ModerationQueueShapeTargetTest extends TestCase
 
     /**
      * @param array<int, string> $gifByPostId
+     * @param array<string, mixed>|null $comment
      * @return array<string, mixed>
      */
     private static function shape(
         ?object $activity,
         string $authorHandle = '',
         ?string $shortCode = null,
-        array $gifByPostId = []
+        array $gifByPostId = [],
+        ?array $comment = null
     ): array {
         $report = (object) ['target_kind' => 'feed_item', 'target_id' => 169];
         $ref    = new ReflectionMethod(ModerationQueueService::class, 'shapeTarget');
         $ref->setAccessible(true);
-        $out = $ref->invoke(null, $report, $activity, $authorHandle, $shortCode, $gifByPostId);
+        $out = $ref->invoke(null, $report, $activity, $authorHandle, $shortCode, $gifByPostId, [], $comment);
         self::assertIsArray($out);
         return $out;
     }
@@ -125,6 +127,25 @@ final class ModerationQueueShapeTargetTest extends TestCase
     {
         self::assertSame('', self::shape(self::activity(1), '', 'nBnLvTPk')['post_url']);
         self::assertSame('', self::shape(self::activity(1), 'smokea4ic74l', null)['post_url']);
+    }
+
+    /** A comment carries the module of a status post, and a picture of its own. */
+    public function testACommentIsShownAsOneWithItsPicture(): void
+    {
+        $comment = ['parent_act_id' => 160, 'parent_author_id' => 9, 'media' => null];
+        $target  = self::shape(self::activity(1), 'poster', 'nBnLvTPk', [5006 => 'https://giphy.example/x.gif'], $comment);
+        self::assertSame('comment', $target['post_kind']);
+        self::assertSame('/u/poster/post/nBnLvTPk', $target['post_url'], 'the post it is under');
+        self::assertSame(141, $target['author_id'], 'who wrote the comment');
+        self::assertNull($target['media']);
+
+        $comment['media'] = ['kind' => 'photo', 'url' => 'https://example.test/a.jpg', 'width' => 4, 'height' => 3, 'attachment_id' => 12];
+        self::assertSame(
+            ['kind' => 'photo', 'url' => 'https://example.test/a.jpg', 'width' => 4, 'height' => 3],
+            self::shape(self::activity(1), comment: $comment)['media'],
+            'as in the thread, without the attachment id'
+        );
+        self::assertNull(self::shape(self::activity(1))['media'], 'a post names none');
     }
 
     public function testNullActivityKeepsDegradedBase(): void
