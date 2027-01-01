@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Tests\Unit\BlogTabGroupVisibility;
 
+use BCC\Core\Contracts\ActivityReadFailedException;
 use BCC\Core\Log\Logger;
 use BCC\Core\Repositories\PeepSoActivityRepository;
+use BCC\Core\Repositories\PeepSoBlockRepository;
 use BCC\Core\Repositories\PeepSoGroupRepository;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Services\BlogService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -45,8 +48,10 @@ final class BlogTabGroupVisibilityTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        require_once __DIR__ . '/../Stubs/activity-read-failed-stub.php';
         require_once __DIR__ . '/../Stubs/blog-group-visibility-stubs.php';
         PeepSoActivityRepository::reset();
+        PeepSoBlockRepository::reset();
         PeepSoGroupRepository::reset();
         Logger::reset();
         HiddenActivityRepository::$hidden = [];
@@ -72,6 +77,52 @@ final class BlogTabGroupVisibilityTest extends TestCase
         self::assertNotSame([], PeepSoActivityRepository::$calls, 'the repository was never called');
 
         return PeepSoActivityRepository::$calls[count(PeepSoActivityRepository::$calls) - 1];
+    }
+
+    // ── blocks (§K1) ─────────────────────────────────────────────────
+
+    /** The session decides whose block counts, not the argument. */
+    public function testABlockEmptiesTheTabBeforeAnythingIsRead(): void
+    {
+        $this->session(self::VISITOR);
+        PeepSoBlockRepository::$blocked = true;
+
+        $page = $this->service()->getUserBlog(self::OWNER, self::OWNER);
+
+        self::assertSame(['items' => [], 'pagination' => ['next_cursor' => null, 'has_more' => false]], $page);
+        self::assertSame([[self::VISITOR, self::OWNER]], PeepSoBlockRepository::$asked);
+        self::assertSame([], PeepSoActivityRepository::$calls);
+    }
+
+    /** The route answers 503 to this exception (FeedReadFailureWiringTest). */
+    public function testAnUnreadableBlockListIsNeitherAnEmptyNorAnUnfilteredTab(): void
+    {
+        $this->session(self::VISITOR);
+        PeepSoBlockRepository::$blocked = null;
+
+        try {
+            $this->service()->getUserBlog(self::OWNER, self::VISITOR);
+            self::fail('an unknown block state must not answer');
+        } catch (ActivityReadFailedException) {
+            self::assertSame([], PeepSoActivityRepository::$calls);
+        }
+    }
+
+    /** @return array<string, array{int}> */
+    public static function neverBlocked(): array
+    {
+        return ['the author' => [self::OWNER], 'signed out' => [0]];
+    }
+
+    #[DataProvider('neverBlocked')]
+    public function testTheAuthorAndSignedOutVisitorsReadTheTab(int $session): void
+    {
+        $this->session($session);
+        PeepSoBlockRepository::$blocked = null;
+
+        $this->service()->getUserBlog(self::OWNER, $session);
+
+        self::assertCount(1, PeepSoActivityRepository::$calls);
     }
 
     // ── 0. F-341 — the Blogs section switch ─────────────────────────

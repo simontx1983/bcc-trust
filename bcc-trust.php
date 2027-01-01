@@ -270,8 +270,10 @@ require_once BCC_TRUST_PATH . 'includes/database/unschedule-discovery-maintenanc
 // PR 7.3 — adds bcc_discovery_runs.chunks_used to installs that already have
 // ⚠⚠⚠ S9b — the destructive scanner-schema drop. Three tables and eight
 // columns holding real rows. Runs through the migration runner below, NOT
-// dbDelta, and requires a fresh verified backup immediately before the
-// deploy that lands it — see docs/scanner-schema-drop-runbook.md.
+// dbDelta, and requires a fresh verified backup immediately before it
+// is switched on with `bcc_trust_allow_drop_scanner_schema`
+// (scripts/scanner-schema-backup.php). How to restore it:
+// docs/scanner-schema-drop-runbook.md.
 //
 // `add-discovery-run-chunks-used.php` was required here and is deleted in
 // the same change: it added a column to a table this migration drops.
@@ -787,9 +789,14 @@ add_action('bcc_trust_daily_contribution_recovery', function () {
 // sweep or by any event: its page's operator chooses to create it through
 // POST /pages/{id}/delegator-group and sets the minimum delegation there.
 add_action('bcc_gated_group_provision', function () {
+    $run    = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     $result = \BCC\Trust\Onchain\OnchainPlugin::instance()
         ->gatedGroupProvisioningService()
         ->processRequested();
+
+    if (!$result['available']) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_gated_group_provision', $run); // logged there
+    }
 
     // ⚠ `contended` is in this condition deliberately. Without it a sweep
     // that was locked out of EVERY queued row logs nothing at all — the one
@@ -842,26 +849,11 @@ add_filter(
     [\BCC\Trust\Onchain\Services\NftIndexerHealthSnapshot::class, 'contribute']
 );
 
-// Phase 4 (ops-visibility): uniform per-cron SUCCESS heartbeat. For every
-// expected recurring hook, record `<hook>_last_success` once its handler(s)
-// finish — registered at PHP_INT_MAX so a throwing handler halts do_action
-// BEFORE this runs, leaving the heartbeat stale (the signal a stalled cron
-// must produce). Read back by CronHealthSnapshot into /system/health.
-// Registered on `init` so every plugin's bcc_expected_cron_hooks contribution
-// is present, and before wp-cron executes due callbacks (wp_loaded+).
-add_action('init', static function (): void {
-    $hooks = (array) apply_filters('bcc_expected_cron_hooks', []);
-    foreach (array_keys($hooks) as $hook) {
-        $hookName = (string) $hook;
-        add_action($hookName, static function () use ($hookName): void {
-            update_option(
-                $hookName . \BCC\Trust\Core\Services\CronHealthSnapshot::HEARTBEAT_SUFFIX,
-                time(),
-                false
-            );
-        }, PHP_INT_MAX);
-    }
-}, 5);
+// Phase 4 (ops-visibility): uniform per-cron SUCCESS heartbeat, one last
+// callback on every expected recurring hook. On `init`, so every plugin's
+// bcc_expected_cron_hooks contribution is present, and before wp-cron
+// executes due callbacks (wp_loaded+).
+add_action('init', [\BCC\Trust\Core\Services\CronHealthSnapshot::class, 'registerHeartbeats'], 5);
 
 // Phase 4 (ops-visibility): project per-cron last-success freshness into the
 // bcc-core /system/health surface (same canonical seam as the indexer above).
@@ -1007,9 +999,9 @@ add_filter('bcc_degradation_p1_subsystems', [\BCC\Trust\Core\Repositories\Reputa
 
 // V2 Phase 1b: dedupe-sweep cron handler. Bounded operationally —
 // see HeliusSeenSignaturesRepository for the cap + alarm rules.
+// The sweep stores the table's size itself, and only when it could be counted.
 add_action('bcc_helius_dedupe_sweep', static function (): void {
-    $stats = \BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository::sweep();
-    update_option('bcc_helius_dedupe_size', (int) $stats['remaining'], false);
+    \BCC\Trust\Onchain\Repositories\HeliusSeenSignaturesRepository::sweep();
 });
 
 // V2 Phase 1b: Helius subscription reconcile. resyncFromWalletLinks
@@ -1253,11 +1245,18 @@ add_action('bcc_trust_divergence_state_sweep', static function (): void {
 // DegradationMetric, never aborts the sweep). Keyset-paged and run under an
 // advisory lock (F-93) — see AttestationScoreSynthesis::runDecaySweep().
 add_action('bcc_trust_daily_attestation_decay', static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
         $summary = \BCC\Trust\Core\Plugin::instance()->attestationScoreSynthesis()->runDecaySweep();
+        if ($summary['status'] === 'locked') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::withhold($run);
+        } elseif ($summary['status'] === 'read_failed') {
+            \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_trust_daily_attestation_decay', $run);
+        }
 
         \BCC\Core\Log\Logger::info('[bcc-trust] Attestation decay sweep complete', $summary);
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_trust_daily_attestation_decay', $run);
         \BCC\Core\Log\Logger::warning('[bcc-trust] Attestation decay sweep callback failed', [
             'error' => $e->getMessage(),
         ]);
@@ -1369,18 +1368,25 @@ add_action('bcc_validator_relationship_changed', static function (string $action
     }
 }, 20, 3);
 add_action(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
-        \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
+        $result = \BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::run();
+        if ($result['status'] === 'incomplete') { // logged there; a broken chain is a check that worked
+            \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, $run);
+        }
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure(\BCC\Trust\Onchain\Services\RelationshipLogHealthCheck::HOOK, $run);
         \BCC\Core\Log\Logger::error('[bcc-trust] relationship log health check failed', ['error' => $e->getMessage()]);
     }
 });
 
 // Validator staff step-ups: purge rows that expired more than a day ago.
 add_action('bcc_validator_step_up_purge', static function (): void {
+    $run = (string) current_action(); // before the work: see CronHealthSnapshot::withhold()
     try {
         \BCC\Trust\Onchain\Services\ValidatorStepUpService::purgeExpired();
     } catch (\Throwable $e) {
+        \BCC\Trust\Core\Services\CronHealthSnapshot::recordFailure('bcc_validator_step_up_purge', $run);
         \BCC\Core\Log\Logger::error('[bcc-trust] step-up purge failed', ['error' => $e->getMessage()]);
     }
 });
@@ -1809,6 +1815,9 @@ add_filter('bcc.trust.admin_report_penalty_applied', function (bool $applied, in
 // token reaches every REST route, and core's let it change the account's
 // password or email around every BCC step-up; see RestRouteAllowlist.
 \BCC\Trust\Core\Security\RestRouteAllowlist::register();
+
+// One press of "send" stores one text, also when the request arrives twice; see SendOnce.
+\BCC\Trust\Core\Support\SendOnce::register();
 
 // Validator announcements, unit A1 (api-contract-v1.md §4.32): the private
 // `bcc_announcement` post type plus the four guards that stop WordPress's

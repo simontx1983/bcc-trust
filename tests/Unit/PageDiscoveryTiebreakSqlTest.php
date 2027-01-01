@@ -881,6 +881,8 @@ namespace BCC\Trust\Core\Tests\Unit {
     /** Records every SELECT; reports 30 matches so the paged query runs. */
     final class PageDiscoverySqlCapturingWpdb
     {
+        use \BCC\Trust\Tests\Support\WpdbFailedStatement;
+
         public string $prefix   = 'wp_';
         public string $posts    = 'wp_posts';
         public string $postmeta = 'wp_postmeta';
@@ -892,7 +894,7 @@ namespace BCC\Trust\Core\Tests\Unit {
         public array $results = [];
 
         /**
-         * Real `wpdb::$last_result`, which `trustedRows()` reads (F-230).
+         * Real `wpdb::$last_result`, which `QuietReads::rows()` reads (F-230).
          *
          * ⚠ DECLARED, not left to PHP: an undeclared property assigned in
          * `query()` is created dynamically, which PHP 8.2 deprecates and
@@ -928,7 +930,7 @@ namespace BCC\Trust\Core\Tests\Unit {
 
         /**
          * ⚠ ADDED FOR F-230. The repository now reads through
-         * `trustedRows()`, which calls `query()` explicitly and takes its
+         * `QuietReads::rows()`, which calls `query()` explicitly and takes its
          * rows from `last_result`, because `wpdb::query()` can fail without
          * setting `last_error` and `get_results()` discards its return.
          *

@@ -98,14 +98,26 @@ final class ValidatorStepUpServiceTest extends TestCase
     public function testNoPasswordMeansNoStepUp(): void
     {
         \StepUpWorld::$hasPassword = false; // an OAuth-only admin
-        self::assertSame('password_required', S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner')['error']);
+        self::assertSame(['ok' => false, 'error' => 'password_not_set', 'status' => 403], S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner'));
 
-        \StepUpWorld::$hasPassword = null; // unknown
-        self::assertSame('password_required', S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner')['error']);
+        foreach ([true, null] as $known) {
+            \StepUpWorld::$hasPassword = $known;
+            self::assertSame('password_required', S::start(self::request(null), self::STAFF, 'link_owner', 501, 900, 'owner')['error']);
+        }
+        self::assertSame([[], [], []], [\StepUpWorld::$rows, \StepUpWorld::$steps, \StepUpWorld::$logRows]);
+    }
 
-        \StepUpWorld::$hasPassword = true;
-        self::assertSame('password_required', S::start(self::request(null), self::STAFF, 'link_owner', 501, 900, 'owner')['error']);
-        self::assertSame([], \StepUpWorld::$rows);
+    public function testAnAccountWhosePasswordIsNotKnownIsCheckedLikeAnyOther(): void
+    {
+        \StepUpWorld::$hasPassword = null;
+        self::assertTrue(S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner')['ok']);
+        self::assertSame(['limit:validator_step_up_password:7:10/900', 'compare:7:verify'], array_slice(\StepUpWorld::$steps, 0, 2));
+
+        \StepUpWorld::$credential = 'mismatch';
+        $r = S::start(self::request(), self::STAFF, 'link_owner', 501, 900, 'owner');
+        self::assertSame(['ok' => false, 'error' => 'password_unknown', 'status' => 403], $r);
+        self::assertCount(1, \StepUpWorld::$rows, 'only the first one started');
+        self::assertSame(['step_up_action' => 'link_owner', 'reason' => 'credential_invalid'], \StepUpWorld::$logRows[0]['payload']);
     }
 
     public function testAWrongPasswordIsRefusedAndLogged(): void

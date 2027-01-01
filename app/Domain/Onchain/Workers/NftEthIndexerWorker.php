@@ -285,6 +285,9 @@ final class NftEthIndexerWorker
         // don't support the Alchemy method (e.g. Avalanche/BSC) would
         // otherwise fail loudly every tick now that fetch errors are
         // explicit (fetch_transfers_since returning null).
+        //
+        // A wallet read that did not run throws: the tick ends here and the
+        // checkpoint stays where it is.
         if (!WalletRepository::hasAnyLinksForChain($chainId)) {
             ChainCheckpointRepository::recordSuccess($chainId, $safeHead, $headBlock);
             OnchainCircuitBreaker::recordSuccess($chainId);

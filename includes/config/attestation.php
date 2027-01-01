@@ -10,8 +10,9 @@
  *
  * The synthesis reads each attestation's immutable `weight_at_time` (which
  * already bakes in cast-time wallet-age × reciprocity × cohort-overlap),
- * applies time decay (DecayResolver, the locked curve), then the anti-cartel
- * caps below, and finally the hard ceiling.
+ * applies the growth with the giver's account (rank-scoring.php `maturity`, the
+ * same two numbers as for reviews) and time decay (DecayResolver, the locked
+ * curve), then the anti-cartel caps below, and finally the hard ceiling.
  *
  * @package BCC\Trust\Core
  */
@@ -45,6 +46,10 @@ define('BCC_ATTEST_DIVERSITY_MIN_SOURCES', 3);
 // Filterable: 'bcc_attest_new_entity_velocity_cap' / 'bcc_attest_new_entity_window_days'.
 define('BCC_ATTEST_NEW_ENTITY_VELOCITY_CAP', 50.00);
 define('BCC_ATTEST_NEW_ENTITY_WINDOW_DAYS', 60);
+
+// Not a score number: how many targets the job after a suspension or a ban
+// scores again in one run. The nightly run does the rest.
+define('BCC_ATTEST_GIVER_JOB_MAX_TARGETS', 200);
 
 // ─────────────────────────────────────────────────────────────────────────
 // Slice 2 — Operator Reliability engine (§J.3.2 / §J.3.2.1).

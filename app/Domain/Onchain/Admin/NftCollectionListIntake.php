@@ -308,9 +308,17 @@ final class NftCollectionListIntake
                 $run->answered($line['chain']);
                 return CollectionListRun::NOT_NFT;
 
+            case ManualCollectionIntakeService::REFUSED_NOT_DECLARED:
+                $run->answered($line['chain']);
+                return CollectionListRun::NOT_DECLARED;
+
             case ManualCollectionIntakeService::REFUSED_UNSUPPORTED_STANDARD:
                 $run->answered($line['chain']);
                 return CollectionListRun::UNSUPPORTED;
+
+            case ManualCollectionIntakeService::REFUSED_NO_CONTRACT:
+                $run->answered($line['chain']);
+                return CollectionListRun::NO_CONTRACT;
 
             case ManualCollectionIntakeService::REFUSED_UNAVAILABLE:
                 if ($line['family'] === 'evm' && $evidence === [ContractValidationVerdict::EV_MALFORMED_RESPONSE]) {

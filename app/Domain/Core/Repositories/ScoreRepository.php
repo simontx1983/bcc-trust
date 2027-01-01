@@ -37,6 +37,9 @@ if (!defined('ABSPATH')) {
  *   page_owner_id: int|numeric-string,
  *   total_score: float|numeric-string,
  *   onchain_bonus: float|numeric-string,
+ *   contribution_bonus: float|numeric-string,
+ *   penalty_adjustment: float|numeric-string,
+ *   attestation_bonus: float|numeric-string,
  *   positive_score: float|numeric-string,
  *   negative_score: float|numeric-string,
  *   vote_count: int|numeric-string,
@@ -1021,6 +1024,13 @@ class ScoreRepository {
             $neutralScore,
             $now
         ));
+        if ($created === false) {
+            // Carries the database's own words: TransactionManager runs the
+            // whole transaction again after a deadlock, a lock timeout, or,
+            // on MariaDB, when another request stored the row after this
+            // transaction took its view of the table.
+            throw new Exception('Failed to create score for page ' . $pageId . ': ' . $wpdb->last_error);
+        }
 
         // The row exists now, so it is read from the table and never from the
         // cache: "no row" may be stored there for up to CACHE_TTL. In share
