@@ -28,6 +28,8 @@ namespace BCC\Core\Feed {
 
     class FeedItemNormalizer
     {
+        public const PROFILE_POST_MODULE_ID = 209;
+
         /** Faithful copy of the production numeric map, plus 205. */
         public const MODULE_TO_KIND = [
             '1'   => 'status',

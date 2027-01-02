@@ -107,6 +107,14 @@ final class ProfileSwitchesStayWithTheMemberIntegrationTest extends TestCase
         self::assertFalse(self::tabIsPrivate($profile, 'watching'), 'nothing is private from the member');
     }
 
+    /** Off until an administrator saves the switch, for every reader. */
+    public function testTheProfileAlwaysSaysWhetherItHasPostsFromOthers(): void
+    {
+        foreach ([0, self::STRANGER, self::OWNER] as $viewer) {
+            self::assertFalse($this->profile($viewer)['shows_profile_posts'] ?? null, (string) $viewer);
+        }
+    }
+
     /** @return array<string, mixed> */
     private function profile(int $viewer, bool $admin = false): array
     {

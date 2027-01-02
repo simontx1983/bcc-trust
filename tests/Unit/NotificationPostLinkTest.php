@@ -108,6 +108,21 @@ final class NotificationPostLinkTest extends TestCase
         self::assertSame('/post/88', PushPayload::forCommentReceived(1, ['actor_handle' => 'a', 'act_id' => 88, 'post_id' => 5])['url']);
     }
 
+    /** A post on a profile has no page of its own. */
+    public function testWhatIsAboutAPostOnAProfileOpensThatProfile(): void
+    {
+        $link = '/u/mara?tab=activity&profile_post=77';
+        self::assertSame($link, \BCC\Trust\Core\Support\CardUrlMap::profilePostUrl('mara', 77));
+        self::assertSame('/', \BCC\Trust\Core\Support\CardUrlMap::profilePostUrl('', 77));
+        self::assertSame('/', \BCC\Trust\Core\Support\CardUrlMap::profilePostUrl('mara', 0));
+
+        $post = ['actor_handle' => 'a', 'act_id' => 77, 'post_id' => 5];
+        self::assertSame($link, PushPayload::forMention(1, $post + ['link' => $link])['url']);
+        self::assertSame('/', PushPayload::forMention(3, $post + ['link' => $link])['url'], 'several mentions: the floor, as before');
+        self::assertSame($link, PushPayload::forCommentReceived(1, $post + ['link' => $link])['url']);
+        self::assertSame('/post/77', PushPayload::forCommentReceived(1, $post + ['link' => ''])['url']);
+    }
+
     // ── target_available ────────────────────────────────────────────────
 
     public function testALivePostIsAvailable(): void

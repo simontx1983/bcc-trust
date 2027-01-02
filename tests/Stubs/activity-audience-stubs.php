@@ -31,10 +31,14 @@
  *   comments => list<int> act ids a top-level-only read leaves out
  *   missing => list<int>  act ids with no row at all
  *   post   => int         the backing post id of every row (default: the act id)
+ *   posts  => array<int, int>  the backing post id of ONE row, by act id
+ *   modules => array<int, string>  the module of ONE row, by act id
+ *   unreadable => bool    the read for several ids fails (null)
  *   module => string      the module of every row (default '1', a status post)
  *   author => int         the author of every row (default: none)
  *   admins => list<int>   the site admins, for user_can() (default: none)
- *   calls  => list<array> every read, in order, with its arguments
+ *   calls  => list<array> every getById() read, in order, with its arguments
+ *   batches => list<array> every getByIds() read, in order, with its arguments
  *
  * @package BCC\Trust\Tests
  */
@@ -102,6 +106,49 @@ namespace BCC\Core\Repositories {
                     'modules' => $allowedModuleIds,
                 ];
 
+                return self::row($actId, $enforcePostVisibility, $topLevelOnly);
+            }
+
+            /**
+             * Several ids, by the same model: null = the read failed.
+             *
+             * @param list<int> $actIds
+             * @param list<int>|null $allowedModuleIds
+             * @param list<int>|null $viewerFriendIds
+             * @return array<int, object>|null
+             */
+            public static function getByIds(
+                array $actIds,
+                ?array $allowedModuleIds = null,
+                ?array $viewerFriendIds = null,
+                bool $enforcePostVisibility = false,
+                int $viewerId = 0,
+                ?bool $topLevelOnly = null
+            ): ?array {
+                $GLOBALS['__bcc_aud']['batches'][] = [
+                    'act_ids' => $actIds,
+                    'enforce' => $enforcePostVisibility,
+                    'viewer'  => $viewerId,
+                    'friends' => $viewerFriendIds,
+                    'modules' => $allowedModuleIds,
+                ];
+                if (!empty($GLOBALS['__bcc_aud']['unreadable'])) {
+                    return null;
+                }
+
+                $rows = [];
+                foreach ($actIds as $actId) {
+                    $row = $actId > 0 ? self::row($actId, $enforcePostVisibility, $topLevelOnly) : null;
+                    if ($row !== null) {
+                        $rows[$actId] = $row;
+                    }
+                }
+
+                return $rows;
+            }
+
+            private static function row(int $actId, bool $enforcePostVisibility, ?bool $topLevelOnly): ?object
+            {
                 $fixture = $GLOBALS['__bcc_aud'];
                 if (in_array($actId, $fixture['missing'] ?? [], true)
                     || ($topLevelOnly === true && in_array($actId, $fixture['comments'] ?? [], true))
@@ -117,9 +164,9 @@ namespace BCC\Core\Repositories {
 
                 return (object) [
                     'act_id'          => $actId,
-                    'act_module_id'   => $fixture['module'] ?? '1',
+                    'act_module_id'   => $fixture['modules'][$actId] ?? $fixture['module'] ?? '1',
                     'act_status'      => 'publish',
-                    'act_external_id' => $fixture['post'] ?? $actId,
+                    'act_external_id' => $fixture['posts'][$actId] ?? $fixture['post'] ?? $actId,
                     'act_user_id'     => $fixture['author'] ?? 0,
                 ];
             }

@@ -123,7 +123,7 @@ final class CommentStokeEndpoint
         // suspended.
         $stokeRepo = Plugin::instance()->stokeRepository();
         $ownStoke  = !$isAdd && $stokeRepo->viewerHasStoked($commentActId, $userId);
-        $gateError = GroupInteractionGate::checkComment($userId, $commentActId, $ownStoke);
+        $gateError = GroupInteractionGate::checkComment($userId, $commentActId, $ownStoke, true);
         if ($gateError !== null) {
             return $gateError;
         }

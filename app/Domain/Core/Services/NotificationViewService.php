@@ -29,6 +29,9 @@
  *                    → `/communities/<slug>` from `external_id` (the group),
  *                       with the message rendered alongside it; `/` and the
  *                       row's fallback message if the group has since gone
+ *   - PROFILE_POST   → the reader's own profile, with that post first. A
+ *                       MENTION or COMMENT_RECEIVED under a post on a
+ *                       profile leads to that profile in the same way
  *   - HALL_POST      → `/halls/<slug>` resolved from `external_id`
  *                       (the Hall's group_id). Falls back to
  *                       `/halls` if the group is no longer a Hall
@@ -63,6 +66,7 @@ use BCC\Trust\Core\Plugin;
 use BCC\Trust\Core\Repositories\HiddenActivityRepository;
 use BCC\Trust\Core\Repositories\NotificationRepository;
 use BCC\Trust\Core\Repositories\PeepSoQueryRepository;
+use BCC\Trust\Core\Repositories\ProfilePostRepository;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\NotificationType;
 use BCC\Trust\Core\Support\PageAccess;
@@ -93,19 +97,73 @@ final class NotificationViewService
 
     /**
      * Types whose `link` is the permalink of the post they are about
-     * (`/post/<act_id>`, F-245), and so carry a meaningful
-     * `target_available`.
+     * (`/post/<act_id>`, F-245), or opens it on the profile it is on, and so
+     * carry a meaningful `target_available`.
      */
     private const POST_LINKED_TYPES = [
         NotificationType::REACTION,
+        NotificationType::MENTION,
+        NotificationType::COMMENT_RECEIVED,
+        NotificationType::PROFILE_POST,
+    ];
+
+    /** Of those, the ones that can be about a comment under a post on a profile. */
+    private const COMMENT_TYPES = [
         NotificationType::MENTION,
         NotificationType::COMMENT_RECEIVED,
     ];
 
     public function __construct(
         private readonly NotificationRepository $repo,
-        private readonly ?HiddenActivityRepository $hiddenRepo = null
+        private readonly ?HiddenActivityRepository $hiddenRepo = null,
+        private readonly ?ProfilePostRepository $profilePosts = null
     ) {
+    }
+
+    /**
+     * Of these rows' posts, the ones on a profile, each with the link to it.
+     * One read for the page and none without such a row. When it fails (the
+     * repository logs it) the rows keep the ordinary link.
+     *
+     * @param list<object> $rows
+     * @return array<int, string> act id => link
+     */
+    private function profilePostLinks(array $rows): array
+    {
+        $actIds = [];
+        foreach ($rows as $row) {
+            if (in_array($row->not_type ?? '', self::COMMENT_TYPES, true)) {
+                $actIds[] = (int) ($row->not_act_id ?? 0);
+            }
+        }
+        if ($this->profilePosts === null || $actIds === []) {
+            return [];
+        }
+
+        try {
+            $owners = $this->profilePosts->ownersOf($actIds);
+        } catch (RepositoryReadFailure) {
+            return [];
+        }
+        if ($owners === []) {
+            return [];
+        }
+        $ids = array_values(array_unique($owners));
+        cache_users($ids);
+        update_meta_cache('user', $ids);
+
+        $links = [];
+        foreach ($owners as $actId => $ownerId) {
+            $links[$actId] = self::profilePostLink($ownerId, $actId);
+        }
+
+        return $links;
+    }
+
+    /** Opens a post on somebody's profile, for a bell and its push; '' when $ownerId is 0. */
+    public static function profilePostLink(int $ownerId, int $actId): string
+    {
+        return $ownerId > 0 ? CardUrlMap::profilePostUrl(self::actorHandle($ownerId), $actId) : '';
     }
 
     /**
@@ -244,12 +302,13 @@ final class NotificationViewService
                 $postActIds[$actId] = true;
             }
         }
-        $goneActIds = $this->goneActIds(array_keys($postActIds));
+        $goneActIds   = $this->goneActIds(array_keys($postActIds));
+        $profileLinks = $this->profilePostLinks($rows);
         self::primeAnnouncements($rows);
 
         $items = [];
         foreach ($rows as $row) {
-            $shape = self::shapeRow($row, $actorsById, $removalNotices, $goneActIds);
+            $shape = self::shapeRow($row, $actorsById, $removalNotices, $goneActIds, $profileLinks);
             if ($shape !== null) {
                 $items[] = $shape;
             }
@@ -281,9 +340,10 @@ final class NotificationViewService
      * @param array<int, array{id: int, handle: string, display_name: string, avatar_url: string}> $actorsById
      * @param array<int, array{message: string, link: string}> $removalNotices keyed by group id
      * @param array<int, true> $goneActIds act ids whose post is known to be gone (F-245)
+     * @param array<int, string> $profileLinks {@see profilePostLinks()}
      * @return array<string, mixed>|null
      */
-    private static function shapeRow(object $row, array $actorsById = [], array $removalNotices = [], array $goneActIds = []): ?array
+    private static function shapeRow(object $row, array $actorsById = [], array $removalNotices = [], array $goneActIds = [], array $profileLinks = []): ?array
     {
         $type = isset($row->not_type) && is_string($row->not_type) ? $row->not_type : '';
         if (!NotificationType::isValid($type)) {
@@ -314,6 +374,10 @@ final class NotificationViewService
         $message = $asPage
             ? self::pageVoiceReplyMessage($externalId)
             : self::withCurrentActorHandle($message, $actor['handle']);
+
+        if (in_array($type, self::COMMENT_TYPES, true)) {
+            $link = $profileLinks[$actId] ?? $link;
+        }
 
         if ($type === NotificationType::DELEGATOR_GROUP_REMOVED && isset($removalNotices[$externalId])) {
             $message = $removalNotices[$externalId]['message'];
@@ -461,6 +525,8 @@ final class NotificationViewService
                 ? '/u/' . $actorHandle
                 : self::resolvePageLink($externalId),
             NotificationType::CARD_WATCHED => $actorHandle !== '' ? '/u/' . $actorHandle : '/',
+            // The reader is the profile's owner.
+            NotificationType::PROFILE_POST => self::profilePostLink($readerId, $actId) ?: '/',
             // Rank standing changes + §15 findings all deep-link to the
             // member's own progression surface (/me/progression — the
             // §N11 standing file, same route the FE's nav-items.tsx

@@ -36,6 +36,8 @@ namespace BCC\Core\Feed {
 
     class FeedItemNormalizer
     {
+        public const PROFILE_POST_MODULE_ID = 209;
+
         public const MODULE_TO_KIND = [
             '1'   => 'status',
             '4'   => 'photo',

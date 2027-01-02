@@ -682,13 +682,12 @@ add_action('bcc_trust_daily_cleanup', function () {
 add_action('bcc_trust_hourly_recalc', function () {
     \BCC\Trust\Core\Plugin::instance()->cronService()->hourlyRecalc();
 });
-// F-324: enforce the age TTL (and the row cap) on post-view dedupe rows.
+// F-324: empty the retired post-view dedupe table. Nothing writes to it any
+// more; what is left ages out within the 48 hours the privacy copy promises.
 //
-// ⚠ Deliberately NOT added to the inert-mode $hooks_to_clear list above. This
-// sweep only DELETES; it needs no encryption key, and if a site goes inert
-// while dedupe rows exist, those rows must still age out on schedule — the
-// deletion backs a promise made in the user-facing privacy copy, not a
-// feature that should pause with the rest of trust.
+// ⚠ Deliberately NOT added to the inert-mode $hooks_to_clear list above: it
+// only DELETES, needs no encryption key, and has to go on when the rest of
+// trust is paused.
 add_action('bcc_trust_post_reach_dedupe_sweep', function () {
     \BCC\Trust\Core\Repositories\PostReachRepository::sweepDedupe();
 });
@@ -2958,6 +2957,8 @@ if (is_admin()) {
     \BCC\Trust\Core\Admin\WalletAuditPage::register();
     \BCC\Trust\Core\Admin\SessionsPage::register();
     \BCC\Trust\Core\Admin\EmailDigestPage::register();
+    // The switch for posts on other members' profiles.
+    \BCC\Trust\Core\Admin\ProfilePostsPage::register();
     // One-off cleanup of removed add-ons' data (hidden page, dry run first).
     \BCC\Trust\Core\Admin\PeepSoLeftoversPage::register();
 

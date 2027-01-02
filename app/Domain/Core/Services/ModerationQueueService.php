@@ -40,6 +40,7 @@ use BCC\Trust\Core\Security\AuditLogger;
 use BCC\Trust\Core\Services\Mentions\MentionOverlayService;
 use BCC\Trust\Core\Support\CardUrlMap;
 use BCC\Trust\Core\Support\PlainTextFields;
+use BCC\Trust\Core\Support\ProfilePostAccess;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 
 if (!defined('ABSPATH')) {
@@ -1296,10 +1297,18 @@ final class ModerationQueueService
                 $userIds[$comment['parent_author_id']] = true;
             }
         }
-        foreach ($activities as $activity) {
+        // What is on somebody's profile, post or comment, by its act_id: whose
+        // profile, and which post. It opens there and has no permalink.
+        $onProfiles = [];
+        foreach ($activities as $actId => $activity) {
             $authorId = isset($activity->act_user_id) ? (int) $activity->act_user_id : 0;
             if ($authorId > 0) {
                 $userIds[$authorId] = true;
+            }
+            $ownerId = $comments[$actId]['profile_owner_id'] ?? ProfilePostAccess::profileOwnerOf($activity);
+            if ($ownerId > 0) {
+                $onProfiles[$actId]  = ['owner_id' => $ownerId, 'post_act_id' => $comments[$actId]['parent_act_id'] ?? $actId];
+                $userIds[$ownerId] = true;
             }
         }
         $users = self::lookupUsersBulk(array_keys($userIds));
@@ -1310,10 +1319,10 @@ final class ModerationQueueService
         // permalink composer. Rows whose code or handle can't resolve
         // keep an empty post_url — degraded beats broken.
         // ⚠ A comment has no page of its own and must not get a code: its row
-        // links to the post it is under.
-        $linkedActIds = array_diff(array_keys($activities), array_keys($comments));
-        foreach ($comments as $comment) {
-            if ($comment['parent_act_id'] > 0) {
+        // links to the post it is under. Nothing on a profile gets one either.
+        $linkedActIds = array_diff(array_keys($activities), array_keys($comments), array_keys($onProfiles));
+        foreach ($comments as $commentActId => $comment) {
+            if ($comment['parent_act_id'] > 0 && !isset($onProfiles[$commentActId])) {
                 $linkedActIds[] = $comment['parent_act_id'];
             }
         }
@@ -1374,6 +1383,8 @@ final class ModerationQueueService
             // Whose post the link opens: for a comment, the post it is under.
             $authorHandle = $users[$comment['parent_author_id'] ?? $authorId]['handle'] ?? '';
             $shortCode    = $codesByAct[$comment['parent_act_id'] ?? $actId] ?? null;
+            $onProfile    = $onProfiles[$actId] ?? null;
+            $ownerHandle  = $onProfile === null ? '' : ($users[$onProfile['owner_id']]['handle'] ?? '');
 
             $items[] = [
                 'id'              => (int) $row->id,
@@ -1383,7 +1394,7 @@ final class ModerationQueueService
                 'comment'         => is_string($row->comment) ? $row->comment : '',
                 'created_at'      => self::toIso8601((string) $row->created_at),
                 'reporter'        => $users[$reporterId] ?? self::fallbackUser($reporterId),
-                'target'          => self::shapeTarget($row, $activity, $authorHandle, $shortCode, $gifByPostId, $shownByPostId, $comment),
+                'target'          => self::shapeTarget($row, $activity, $authorHandle, $shortCode, $gifByPostId, $shownByPostId, $comment, $ownerHandle === '' ? '' : CardUrlMap::profilePostUrl($ownerHandle, $onProfile['post_act_id'] ?? 0)),
                 'currently_hidden'=> isset($hiddenSet[$actId]),
             ];
         }
@@ -1489,6 +1500,7 @@ final class ModerationQueueService
      * @param array{parent_act_id: int, parent_author_id: int, media: array<string, mixed>|null}|null $comment
      *        set when the target is a comment ({@see CommentRepository::commentsAmong()});
      *        $authorHandle and $shortCode are then those of the post it is under
+     * @param string $profilePostUrl where a post on somebody's profile, or a comment under one, is read
      * @return array<string, mixed>
      */
     private static function shapeTarget(
@@ -1498,7 +1510,8 @@ final class ModerationQueueService
         ?string $shortCode = null,
         array $gifByPostId = [],
         array $shownByPostId = [],
-        ?array $comment = null
+        ?array $comment = null,
+        string $profilePostUrl = ''
     ): array {
         $base = [
             'target_kind' => (string) $report->target_kind,
@@ -1530,6 +1543,9 @@ final class ModerationQueueService
         if ($replyModule !== null && $module === (string) $replyModule) {
             $feedKind = 'review_reply';
         }
+        if (ProfilePostAccess::isProfilePost($activity)) {
+            $feedKind = 'profile_post'; // not in that map either, for the same reason
+        }
         $postId   = isset($activity->act_external_id) ? (int) $activity->act_external_id : 0;
 
         if ($comment !== null) {
@@ -1555,12 +1571,15 @@ final class ModerationQueueService
         if ($feedKind !== 'review_reply' && $authorHandle !== '' && $shortCode !== null && $shortCode !== '') {
             $base['post_url'] = CardUrlMap::postUrl($authorHandle, $shortCode);
         }
+        if ($profilePostUrl !== '') {
+            $base['post_url'] = $profilePostUrl;
+        }
 
         // Preview text: available cheaply where the wp_post is the body
         // source — status, blog, and gif (a status post whose text may
         // legitimately be empty). Other kinds get an empty preview —
         // admin can click through via post_url to view in full.
-        if (in_array($feedKind, ['status', 'blog_excerpt', 'gif', 'review_reply', 'comment'], true) && $postId > 0) {
+        if (in_array($feedKind, ['status', 'blog_excerpt', 'gif', 'review_reply', 'comment', 'profile_post'], true) && $postId > 0) {
             $post = get_post($postId);
             if ($post instanceof \WP_Post) {
                 $excerpt = (string) $post->post_excerpt;
