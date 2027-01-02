@@ -106,6 +106,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         );
         self::assertSame([[self::USER, self::PAGE]], $GLOBALS['__bcc_drain']['page_counts']);
         self::assertSame([], $GLOBALS['__bcc_drain']['errors']);
+        self::assertArrayNotHasKey('bonus_cleared', $GLOBALS['__bcc_drain'], 'the bonus of a claim that stands stays');
     }
 
     public function testAClaimerWhoAlreadyAuthorsThePageGetsAMissingOwnerRowHealed(): void
@@ -149,6 +150,20 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertSame(777, $GLOBALS['__bcc_drain']['score_owner'][self::PAGE]);
         self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'no watch is ended');
         self::assertCount(1, $GLOBALS['__bcc_drain'][$logged]);
+        $cleared = $knob === 'claim_gone' && $author === 0 ? [self::PAGE] : [];
+        self::assertSame($cleared, $GLOBALS['__bcc_drain']['bonus_cleared'] ?? [], 'only a page nobody owns, and only when the claim is really gone');
+    }
+
+    /** WordPress answers '' for a page it can't read. That is not "nobody". */
+    public function testAPageWhoseAuthorCannotBeReadKeepsItsBonus(): void
+    {
+        $GLOBALS['__bcc_drain']['claim_gone'] = true;
+        $GLOBALS['__bcc_drain']['post_author'][self::PAGE] = '';
+
+        $this->integration()->onPageClaimed(self::USER, self::PAGE);
+
+        self::assertGreaterThan(0, $GLOBALS['__bcc_drain']['author_reads'], 'control: it was asked');
+        self::assertArrayNotHasKey('bonus_cleared', $GLOBALS['__bcc_drain']);
     }
 
     /** @return iterable<string, array{int}> */
@@ -176,6 +191,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertSame([[self::USER, self::PAGE]], $GLOBALS['__bcc_drain']['page_count_drops']);
         self::assertSame('page_owner_released', $GLOBALS['__bcc_drain']['audits'][0]['action'] ?? null);
         self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'no watch is ended for them');
+        self::assertSame([self::PAGE], $GLOBALS['__bcc_drain']['bonus_cleared'] ?? [], 'nor the bonus');
     }
 
     /** "I couldn't look" is not "it is gone": the claim stood a moment ago. */
@@ -190,6 +206,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
         self::assertSame(self::USER, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
         self::assertSame('member_owner', $this->ownerStatus());
         self::assertCount(1, $GLOBALS['__bcc_drain']['errors'], 'and it is logged');
+        self::assertArrayNotHasKey('bonus_cleared', $GLOBALS['__bcc_drain']);
     }
 
     /** Another member's claim holds the page by now: it is not freed under them. */
@@ -203,6 +220,7 @@ final class PageClaimOwnerMembershipTest extends TestCase
 
         self::assertSame(self::USER, $GLOBALS['__bcc_drain']['post_author'][self::PAGE]);
         self::assertSame([], $GLOBALS['__bcc_drain']['ended'], 'but no watch is ended');
+        self::assertArrayNotHasKey('bonus_cleared', $GLOBALS['__bcc_drain'], 'and it keeps the bonus');
     }
 
     /** No automatic transfer, by design — and no owner row for a non-author either. */

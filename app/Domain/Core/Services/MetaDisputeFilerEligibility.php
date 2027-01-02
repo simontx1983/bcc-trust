@@ -78,12 +78,10 @@ if (!defined('ABSPATH')) {
 final class MetaDisputeFilerEligibility
 {
     /**
-     * §12 q7 — overlap threshold. Mirrors `CohortOverlapDampener::OVERLAP_THRESHOLD`
+     * §12 q7 — overlap threshold. The same number as in CohortOverlapDampener
      * by design — "cohort member" is one rule across both surfaces.
-     * Tunable; closed-network testing retunes as graph density
-     * calibrates.
      */
-    public const OVERLAP_THRESHOLD = 0.50;
+    public const OVERLAP_THRESHOLD = CohortOverlapDampener::OVERLAP_THRESHOLD;
 
     public function __construct(
         private readonly AttestationRepository $repo

@@ -39,7 +39,7 @@ final class ClaimHoldCoversEveryOwnerWriterTest extends TestCase
     /** Methods of ClaimRepository that insert or update claims, in the order of the file. */
     private const WRITES_THE_TABLE = [
         'upsert',                   // listed in WRITERS
-        'deleteByUserAndWallet',    // blanks the wallet on a former author's row; names nobody
+        'blankEndedOwnerRows',      // private: blanks the wallet on ended rows, for a removed wallet or a deleted account; names nobody
         'flipRevoked',              // ends a claim
         'writeRelationshipClaim',   // listed in WRITERS
         'copyValidatorClaimToPage', // listed in WRITERS

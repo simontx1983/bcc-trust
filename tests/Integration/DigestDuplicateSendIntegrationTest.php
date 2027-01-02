@@ -253,16 +253,14 @@ final class DigestDuplicateSendIntegrationTest extends TestCase
 
     public function testErasureDeletesOnlyThatMembersLedgerRows(): void
     {
-        // The wiring lives in UserLifecycleService's purge map; what is
+        // The wiring lives in MemberErasureSteps; what is
         // proved HERE is the half a source-text pin cannot prove, that the
-        // (table, column) pair the map names actually matches this schema.
+        // (table, column) pair the list names actually matches this schema.
         // A wrong column name would make the purge a silent no-op.
         self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900007, self::WINDOW));
         self::assertTrue(DigestSendLedgerRepository::claimOrUnknown(900008, self::WINDOW));
 
-        \BCC\Trust\Core\Repositories\PageReadModelRepository::deleteUserData(900007, [
-            TableRegistry::digestSends() => 'user_id',
-        ]);
+        self::assertSame(1, (new \BCC\Trust\Core\Repositories\MemberErasureRepository())->deleteBatch(TableRegistry::digestSends(), 'user_id', 900007, 1000));
 
         $wpdb = $GLOBALS['wpdb'];
         self::assertSame(

@@ -13,11 +13,10 @@ define('BCC_TRUST_RATE_WINDOW_DEFAULT', 60);
 // ======================================================
 // RATE LIMITING - SPECIFIC ACTIONS
 // ======================================================
-define('BCC_TRUST_RATE_LIMIT_VOTE', 30);
-define('BCC_TRUST_RATE_WINDOW_VOTE', 60);
-
-define('BCC_TRUST_RATE_LIMIT_ENDORSE', 10);
-define('BCC_TRUST_RATE_WINDOW_ENDORSE', 300);
+// Giving and taking back a vouch or a back, per member. Both routes share it.
+// (MeAttestationsEndpoint, TrustRestController)
+define('BCC_TRUST_RATE_LIMIT_VOUCH', 10);
+define('BCC_TRUST_RATE_WINDOW_VOUCH', 60);
 
 define('BCC_TRUST_RATE_LIMIT_FLAG', 5);
 define('BCC_TRUST_RATE_WINDOW_FLAG', 300);
@@ -40,12 +39,6 @@ define('BCC_TRUST_PROFILE_POSTS_DAILY', 10);
 define('BCC_TRUST_PROFILE_POST_MAX_LENGTH', 1000);
 define('BCC_TRUST_RATE_LIMIT_PROFILE_POST', 10);
 define('BCC_TRUST_RATE_WINDOW_PROFILE_POST', 300);
-
-define('BCC_TRUST_RATE_LIMIT_MESSAGE', 10);
-define('BCC_TRUST_RATE_WINDOW_MESSAGE', 60);
-
-define('BCC_TRUST_RATE_LIMIT_LOGIN', 5);
-define('BCC_TRUST_RATE_WINDOW_LOGIN', 300);
 
 define('BCC_TRUST_RATE_LIMIT_API', 60);
 define('BCC_TRUST_RATE_WINDOW_API', 60);
@@ -136,6 +129,45 @@ define('BCC_TRUST_RATE_WINDOW_WATCH', 60);
 
 define('BCC_TRUST_RATE_LIMIT_UNWATCH', 30);
 define('BCC_TRUST_RATE_WINDOW_UNWATCH', 60);
+
+// ======================================================
+// WHO GETS TIGHTER OR WIDER LIMITS (RateLimiter)
+// ======================================================
+// The factor on a limit. By suspicion score, using the BCC_TRUST_FRAUD_* levels:
+// a member with one of these gets no wider limit from anything below.
+define('BCC_TRUST_RATE_FACTORS_SUSPICION', [
+    'critical' => 0.2,
+    'high'     => 0.4,
+    'medium'   => 0.6,
+    'low'      => 0.8,
+]);
+// For good standing, multiplied with each other. Only for the actions
+// RateLimiter::BOOSTABLE_ACTIONS names. The shared limit of a network rests on
+// these three together staying well below BCC_TRUST_RATE_NETWORK_TIMES: see
+// RateLimiter::allow().
+define('BCC_TRUST_RATE_FACTOR_VERIFIED', 1.2);
+define('BCC_TRUST_RATE_FACTORS_TIER', ['trusted' => 1.3, 'elite' => 1.5]);
+define('BCC_TRUST_RATE_FACTOR_NETWORK', 1.2);
+// ... from this standing in the trust network on (more than, not equal).
+define('BCC_TRUST_RATE_NETWORK_ABOVE', 0.8);
+// Signed out: at most this many, whatever the action allows.
+define('BCC_TRUST_RATE_LIMIT_SIGNED_OUT', 5);
+// All signed-in members behind one network together: this many times the limit
+// of one of them, and never fewer than MIN.
+define('BCC_TRUST_RATE_NETWORK_TIMES', 4);
+define('BCC_TRUST_RATE_NETWORK_MIN', 10);
+
+// ======================================================
+// REPORTS
+// ======================================================
+// Pages one member can flag as suspicious in a day. (FlagService)
+define('BCC_TRUST_PAGE_FLAGS_PER_DAY', 3);
+// A post is hidden on its own from this many credible reports on. The site
+// option bcc_autohide_threshold overrides it, 0 switches it off. After staff
+// restored a post, it isn't hidden on its own again for this many days.
+// (AutoHideService)
+define('BCC_TRUST_AUTOHIDE_REPORTS', 3);
+define('BCC_TRUST_AUTOHIDE_REST_DAYS', 7);
 
 // ======================================================
 // NOTIFICATIONS (§I1)

@@ -8,6 +8,7 @@ use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Core\Repositories\PageFollowRepository;
 use BCC\Trust\Core\Services\UserLifecycleService;
+use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
 use BCC\Trust\Tests\Support\WatcherTables;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -35,6 +36,8 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
     private const OTHER = 989202;
     private const POST  = 989203;
 
+    private string $answer = '';
+
     protected function setUp(): void
     {
         require_once __DIR__ . '/deleted-member-watch-details-stubs.php';
@@ -53,7 +56,6 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         foreach ([[self::ALICE, self::PAGE], [self::ALICE, self::OTHER], [self::BOB, self::PAGE], [self::BOB, self::POST]] as [$user, $page]) {
             $this->watch($user, $page);
         }
-        Logger::reset();
     }
 
     protected function tearDown(): void
@@ -68,7 +70,7 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
 
         self::assertSame([[self::BOB, self::PAGE], [self::BOB, self::POST]], $this->watches());
         self::assertSame([self::PAGE, self::OTHER], $this->pagesToCount());
-        self::assertSame([], $this->answers());
+        self::assertSame('done', $this->answer);
     }
 
     public function testMoreThanOneBatchGoes(): void
@@ -77,18 +79,19 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         $rows = implode(',', array_map(static fn (int $i): string => '(' . self::ALICE . ',' . (989300 + $i) . ",'validator')", range(1, 2 * PageFollowRepository::DELETE_BATCH)));
         self::assertNotFalse($wpdb->query('INSERT INTO ' . TableRegistry::pageFollows() . " (user_id, page_id, card_kind) VALUES {$rows}"), $wpdb->last_error);
 
-        $this->deleteAccount(self::ALICE);
+        $this->deleteAccount(self::ALICE, 0.0);
+        self::assertSame('more', $this->answer, 'the time is up after one batch');
+        self::assertCount(PageFollowRepository::DELETE_BATCH + 4, $this->watches());
 
+        self::assertSame('done', $this->service()->removePageWatchesOf(self::ALICE, INF));
         self::assertSame([[self::BOB, self::PAGE], [self::BOB, self::POST]], $this->watches());
-        self::assertSame([], $this->answers());
     }
 
     public function testNothingGoesWhileTheAccountIsThere(): void
     {
-        $this->service()->onUserDeletedPageWatches(self::ALICE);
+        self::assertSame('failed', $this->service()->removePageWatchesOf(self::ALICE, INF));
 
         self::assertCount(4, $this->watches());
-        self::assertSame(['refused'], $this->answers());
     }
 
     public function testNothingGoesWhenTheLookupOfTheAccountFailed(): void
@@ -97,12 +100,11 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         $wpdb->delete($wpdb->users, ['ID' => self::ALICE]);
         $wpdb->failQueriesMatching = '/FROM ' . preg_quote($wpdb->users, '/') . ' /';
 
-        $this->service()->onUserDeletedPageWatches(self::ALICE);
+        self::assertSame('failed', $this->service()->removePageWatchesOf(self::ALICE, INF));
 
         self::assertGreaterThan(0, $wpdb->injectedFailures);
         $wpdb->clearFaultInjection();
         self::assertCount(4, $this->watches());
-        self::assertSame(['refused'], $this->answers());
     }
 
     /** @return iterable<string, array{string}> */
@@ -113,7 +115,7 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
     }
 
     #[DataProvider('statements')]
-    public function testAFailureIsLoggedWithoutTheMembersNumber(string $statement): void
+    public function testAFailureIsNoAnswerAndNothingIsCounted(string $statement): void
     {
         global $wpdb;
         $wpdb->failQueriesMatching = $statement;
@@ -124,8 +126,7 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         $wpdb->clearFaultInjection();
         self::assertCount(4, $this->watches());
         self::assertSame([], $this->pagesToCount());
-        self::assertSame(['failed'], $this->answers());
-        self::assertStringNotContainsString((string) self::ALICE, (string) json_encode(array_column($this->warnings(), 'context')));
+        self::assertSame('failed', $this->answer);
     }
 
     public function testAPagesWatchesGoWithThePage(): void
@@ -133,6 +134,24 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         $this->service()->onPageDelete(self::PAGE);
 
         self::assertSame([[self::ALICE, self::OTHER], [self::BOB, self::POST]], $this->watches());
+    }
+
+    /** Nobody tries again for a page, so the log has to say it. */
+    public function testReviewsOfAPageThatCouldNotBeEndedAreLogged(): void
+    {
+        global $wpdb;
+        $said = static fn (): int => count(array_filter(Logger::$lines, static fn (array $line): bool => $line['level'] === 'error' && str_contains($line['message'], 'reviews of a deleted page')));
+        Logger::reset();
+        $wpdb->failQueriesMatching = '/^UPDATE ' . preg_quote(TableRegistry::votes(), '/') . ' SET status/';
+        $this->service()->onPageDelete(self::PAGE);
+
+        self::assertSame(1, $wpdb->injectedFailures);
+        $wpdb->clearFaultInjection();
+        self::assertSame(1, $said());
+        self::assertSame([[self::ALICE, self::OTHER], [self::BOB, self::POST]], $this->watches(), 'the rest of the page still goes');
+
+        $this->service()->onPageDelete(self::PAGE);
+        self::assertSame(1, $said(), 'nothing to say when they ended');
     }
 
     public function testADeletedPostThatIsNoPageEndsNoWatch(): void
@@ -147,14 +166,16 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         return (new \ReflectionClass(UserLifecycleService::class))->newInstanceWithoutConstructor();
     }
 
-    /** As WordPress: the row goes, then the event, with the hooks register() sets. */
-    private function deleteAccount(int $userId): void
+    /** The account goes, then the step; MemberErasureSteps takes an exception for "failed", too. */
+    private function deleteAccount(int $userId, float $deadline = INF): void
     {
         global $wpdb;
-        $GLOBALS['__watch_details_hooks'] = [];
-        $this->service()->register();
         $wpdb->delete($wpdb->users, ['ID' => $userId]);
-        \do_action('deleted_user', $userId);
+        try {
+            $this->answer = $this->service()->removePageWatchesOf($userId, $deadline);
+        } catch (RepositoryReadFailure) {
+            $this->answer = 'failed';
+        }
     }
 
     private function watch(int $user, int $page): void
@@ -178,18 +199,6 @@ final class PageWatchesDeletionIntegrationTest extends TestCase
         global $wpdb;
 
         return array_map('intval', $wpdb->get_col('SELECT page_id FROM ' . TableRegistry::dirtyQueue() . ' WHERE page_id BETWEEN ' . self::PAGE . ' AND ' . self::POST . ' ORDER BY page_id'));
-    }
-
-    /** @return list<array{level: string, message: string, context: array<string, mixed>}> */
-    private function warnings(): array
-    {
-        return array_values(array_filter(Logger::$lines, static fn (array $line): bool => str_contains($line['message'], 'page watches')));
-    }
-
-    /** @return list<string> */
-    private function answers(): array
-    {
-        return array_column(array_column($this->warnings(), 'context'), 'answer');
     }
 
     private function removeRows(): void

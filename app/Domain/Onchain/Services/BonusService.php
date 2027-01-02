@@ -420,6 +420,11 @@ final class BonusService
      * the rest of this request, and a recompute would write their signals
      * back. A busy lock queues a retry, which recomputes
      * from the page's owner in a later request: 0, so it also lands on 0.
+     *
+     * A page with a verified claim is being handed over to that member, and
+     * keeps the bonus their claim wrote. Read under the lock: a claim made
+     * after it writes its bonus after this. When it can't be read, the retry
+     * decides.
      */
     public static function clearForUnownedPage(int $pageId): void
     {
@@ -431,7 +436,11 @@ final class BonusService
             return;
         }
         try {
-            self::applyBonus($pageId, 0.0);
+            if (!ClaimRepository::anyPrimaryClaimBoundToPage($pageId)) {
+                self::applyBonus($pageId, 0.0);
+            }
+        } catch (\BCC\Trust\Onchain\Repositories\RepositoryReadFailure) {
+            BonusRetryService::queue($pageId, 0.0); // the read has logged it
         } finally {
             self::releaseBonusLock($pageId);
         }

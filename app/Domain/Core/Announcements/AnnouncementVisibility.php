@@ -58,6 +58,12 @@
  * without it the predicate would happily describe an ordinary post that
  * happened to carry our meta.
  *
+ * **The page itself is not here**, but every public read needs it too: an
+ * announcement is shown only while its page is published
+ * ({@see self::pageOnlineSql()}). The two are separate because the writer
+ * asks the notice's own question: "is this still up?" must not answer "no"
+ * just because the page is offline for a while.
+ *
  * Pure string construction — no DB access, no WordPress at all, and no
  * `$wpdb`: the postmeta table name is a PARAMETER (see
  * {@see self::assertIdentifier()}). So the emitted SQL is testable and
@@ -208,6 +214,29 @@ final class AnnouncementVisibility
                 . " AND bcc_mh.meta_value <> ''"
             . ')'
             . ')';
+    }
+
+    /**
+     * The page rule: the announcement's page (`post_parent`) is a published
+     * page. An offline, trashed or deleted page takes its announcements with
+     * it for everyone, and they come back with the page. Nothing is written.
+     *
+     * ANDs onto {@see self::publicPredicateSql()} in every public read.
+     * EXISTS, so it cannot change the cardinality of the outer query.
+     *
+     * @throws \InvalidArgumentException on a non-identifier table or alias
+     */
+    public static function pageOnlineSql(string $postsTable, string $alias = 'p'): string
+    {
+        self::assertIdentifier($alias, 'Alias');
+        self::assertIdentifier($postsTable, 'Posts table');
+
+        return '(EXISTS ('
+            . " SELECT 1 FROM {$postsTable} bcc_pg"
+            . " WHERE bcc_pg.ID = {$alias}.post_parent"
+            . " AND bcc_pg.post_type = 'peepso-page'"
+            . " AND bcc_pg.post_status = 'publish'"
+            . '))';
     }
 
     /**

@@ -3,7 +3,8 @@
  * Doubles for NotificationJoinRequestLinkTest (F-389): bcc-core's
  * PeepSoGroupRepository, answering findManyByIds() from
  * $GLOBALS['__njr_groups'] (group id => object with post_name) and
- * getMembershipStatus() from $GLOBALS['__njr_statuses'] ('user:group' => status).
+ * findUserMembershipStatuses() from $GLOBALS['__njr_statuses'] ('user:group' =>
+ * status; null = the read fails).
  *
  * ⚠ Required from setUp() of a #[RunTestsInSeparateProcesses] class, never at
  * file scope, and guarded with class_exists(..., false): a plain
@@ -38,9 +39,27 @@ namespace BCC\Core\Repositories {
                 return $out;
             }
 
-            public static function getMembershipStatus(int $userId, int $groupId): ?string
+            /** @var list<list<int>> every findUserMembershipStatuses() group list, in order */
+            public static array $statusReads = [];
+
+            /**
+             * @param list<int> $groupIds
+             * @return array<int, string>|null
+             */
+            public static function findUserMembershipStatuses(int $userId, array $groupIds): ?array
             {
-                return $GLOBALS['__njr_statuses'][$userId . ':' . $groupId] ?? null;
+                self::$statusReads[] = $groupIds;
+                if (!isset($GLOBALS['__njr_statuses'])) {
+                    return null;
+                }
+                $out = [];
+                foreach ($groupIds as $id) {
+                    if (isset($GLOBALS['__njr_statuses'][$userId . ':' . $id])) {
+                        $out[$id] = $GLOBALS['__njr_statuses'][$userId . ':' . $id];
+                    }
+                }
+
+                return $out;
             }
         }
     }

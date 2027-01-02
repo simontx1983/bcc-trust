@@ -998,6 +998,9 @@ class CronService
             // BCC because PeepSo's own maintenance bundle is not run here.
             // See Integration\PeepSoUpkeep for what it does and never does.
             'bcc_trust_peepso_upkeep'          => 'bcc_five_minutes',
+            // What deleted accounts left behind and the request could not
+            // remove (MemberErasureJob).
+            'bcc_trust_member_erasure'         => 'bcc_one_minute',
             // Ends PeepSo bans whose end date is reached (Integration\PeepSoBanExpiry).
             'bcc_trust_peepso_ban_expiry'      => 'hourly',
         ];

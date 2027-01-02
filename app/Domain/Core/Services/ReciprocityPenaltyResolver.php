@@ -86,7 +86,7 @@ final class ReciprocityPenaltyResolver
      * ONE place to re-enable a weight effect from, if an evidence-led
      * dampener is ever agreed.
      */
-    public const RECIPROCITY_MULTIPLIER = 1.00;
+    public const RECIPROCITY_MULTIPLIER = BCC_ATTEST_MUTUAL_FACTOR;
 
     /** No-dampening case — passed through unchanged into weight_at_time. */
     public const NO_RECIPROCITY = 1.00;

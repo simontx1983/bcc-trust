@@ -72,7 +72,7 @@ final class CohortOverlapDampener
      * §12 q7 — overlap threshold. Tunable; closed-network testing
      * retunes against actual graph density.
      */
-    public const OVERLAP_THRESHOLD = 0.50;
+    public const OVERLAP_THRESHOLD = BCC_ATTEST_OVERLAP_MIN;
 
     /**
      * ⚠⚠ WAS 0.80. NOW BASELINE — COHORT DENSITY IS NOT PENALISED.
@@ -118,7 +118,7 @@ final class CohortOverlapDampener
      * ONE place to re-enable a weight effect from, if an evidence-led
      * dampener is ever agreed.
      */
-    public const DAMPENED_MULTIPLIER = 1.00;
+    public const DAMPENED_MULTIPLIER = BCC_ATTEST_OVERLAP_FACTOR;
 
     /** No-dampening case — passed through unchanged into weight_at_time. */
     public const NO_DAMPENING = 1.00;

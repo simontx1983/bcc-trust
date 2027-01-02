@@ -271,6 +271,12 @@ final class WatchBatchAggregator
         );
 
         $hash = substr(hash('sha256', $payload), 0, 8);
-        return sprintf('pb-%d-%s', $userId, $hash);
+        return self::batchPrefix($userId) . $hash;
+    }
+
+    /** ⚠ A batch id names its member: MemberErasureSteps finds their rows by it. */
+    public static function batchPrefix(int $userId): string
+    {
+        return "pb-{$userId}-";
     }
 }

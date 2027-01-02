@@ -18,7 +18,6 @@ declare(strict_types=1);
 
 namespace BCC\Trust\Core\Repositories;
 
-use BCC\Core\Log\Logger;
 use BCC\Trust\Core\Database\TableRegistry;
 use BCC\Trust\Onchain\Repositories\GuardsReadFailures;
 use BCC\Trust\Onchain\Repositories\RepositoryReadFailure;
@@ -30,11 +29,12 @@ if (!defined('ABSPATH')) {
 class GoneHandleRepository
 {
     use GuardsReadFailures;
+    use CreatesMissingTable;
+
+    private const CREATOR = 'bcc_trust_create_gone_handles_table';
 
     /** Far above what one member can hold: a handle changes at most once in seven days. */
     private const HANDLES_CAP = 1000;
-
-    private static bool $createTried = false;
 
     /**
      * Is this fingerprint on the list?
@@ -53,7 +53,7 @@ class GoneHandleRepository
         try {
             return self::runRead($sql, __FUNCTION__, true) !== [];
         } catch (RepositoryReadFailure $e) {
-            if (!self::createMissingTable($e->dbError())) {
+            if (!self::createMissingTable($e->dbError(), self::CREATOR)) {
                 throw $e;
             }
         }
@@ -86,11 +86,33 @@ class GoneHandleRepository
                 return true;
             }
             if ($try === 1) {
-                self::createMissingTable(self::lastReadError());
+                self::createMissingTable(self::lastReadError(), self::CREATOR);
             }
         }
 
         return false;
+    }
+
+    /**
+     * Take fingerprints off again: the account they belong to was not
+     * deleted after all.
+     *
+     * @param  list<string> $fingerprints
+     * @return bool false when they could not be removed
+     */
+    public function remove(array $fingerprints): bool
+    {
+        if ($fingerprints === []) {
+            return true;
+        }
+
+        global $wpdb;
+
+        return $wpdb->query($wpdb->prepare(
+            'DELETE FROM ' . TableRegistry::goneHandles() . ' WHERE fingerprint IN ('
+                . implode(', ', array_fill(0, count($fingerprints), '%s')) . ')',
+            ...$fingerprints
+        )) !== false;
     }
 
     /**
@@ -120,21 +142,5 @@ class GoneHandleRepository
         }
 
         return $handles;
-    }
-
-    /** Create the table if $dbError says it is missing. Once per request. */
-    private static function createMissingTable(string $dbError): bool
-    {
-        if (self::$createTried
-            || stripos($dbError, "doesn't exist") === false
-            || !function_exists('bcc_trust_create_gone_handles_table')
-        ) {
-            return false;
-        }
-        self::$createTried = true;
-        Logger::warning('[bcc-trust] gone handles table was missing; creating it');
-        bcc_trust_create_gone_handles_table();
-
-        return true;
     }
 }

@@ -95,7 +95,6 @@ class VoteEligibilityChecker {
         // --- Page checks: always live (page-specific) ---
         $this->assertPageExists($pageId, $voterId);
         $this->assertNotSelfVote($voterId, $pageId);
-        $this->assertNotRetaliatoryDownvote($voterId, $pageId, $voteType);
 
         return $this->assertVoterGates($voterId, $pageId, $voteType);
     }
@@ -128,8 +127,10 @@ class VoteEligibilityChecker {
 
         // --- Counters: always live, never cached ---
         if ($voteType === -1) {
-            // Before the cap: this refusal must not use up a downvote.
+            // In this order, and before the cap: a refusal here must not use
+            // up a downvote.
             $this->assertEnoughPoints($voterId);
+            $this->assertNotRetaliatoryDownvote($voterId, $pageId, $voteType);
             $this->enforceDownvoteCap();
         }
         $this->enforceRateLimit();
@@ -505,9 +506,7 @@ class VoteEligibilityChecker {
             $voterId,
             $cutoff
         )) {
-            throw new VoteEligibilityException(
-                'You recently were reported by this member, so you cannot down-review them right now.'
-            );
+            throw new VoteEligibilityException("You can't review this member right now.");
         }
     }
 

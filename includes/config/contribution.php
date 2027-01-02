@@ -39,8 +39,8 @@ define('BCC_CONTRIB_WINDOW_LONG_DAYS', 180);
 // ======================================================
 // CAPS + CEILING (trust points) — Rules 2 & 3
 // ======================================================
-define('BCC_CONTRIB_MAX', 12.0);        // max contribution bonus (the ~15% band)
-define('BCC_CONSIST_MAX', 4.0);         // max consistency bonus (the ~5% band)
+define('BCC_CONTRIB_MAX', 12.0);        // max contribution bonus
+define('BCC_CONSIST_MAX', 4.0);         // max consistency bonus
 // Ceiling: contribution+consistency may lift a user no higher than this
 // UNLESS their genuine (vote/dispute) score already clears Trusted. Set
 // below BCC_TRUST_TIER_TRUSTED (65) so recovery tops out in high-Neutral.
@@ -85,8 +85,10 @@ define('BCC_CONTRIB_ENGAGEMENT_MAX_CONTENT_ROWS', 50);
 // CONSISTENCY SIGNALS — Rule "long-term reliability"
 // ======================================================
 define('BCC_CONSIST_AGE_FULL_DAYS', 180);         // account age at/above which the age sub-signal maxes
-define('BCC_CONSIST_STREAK_TARGET_DAYS', 14);     // active-streak at/above which the streak sub-signal maxes
-// A recent violation/report against the user inside this window suppresses
-// the consistency bonus entirely and dampens contribution (clean-record gate).
-define('BCC_CONSIST_VIOLATION_WINDOW_DAYS', 90);
+// How the bonus is split: account age, and activity in each of the three windows.
+// Together 1.
+define('BCC_CONSIST_AGE_SHARE', 0.6);
+define('BCC_CONSIST_WINDOWS_SHARE', 0.4);
+// A suspicion score from BCC_TRUST_FRAUD_LOW on suppresses the consistency
+// bonus entirely and dampens contribution (clean-record gate).
 define('BCC_CONTRIB_VIOLATION_DAMPEN', 0.5);      // contribution multiplier when a recent violation exists

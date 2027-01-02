@@ -7,6 +7,7 @@ namespace BCC\Trust\Tests\Unit;
 use BCC\Trust\Onchain\Services\ClaimService;
 use BCC\Trust\Tests\Support\GateOrder;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
@@ -135,6 +136,17 @@ final class ClaimRevokeAllTest extends TestCase
         self::assertSame('delete_for_user', end($order), 'the rows are purged last, after the revoke');
     }
 
+    /** Which rows stay while the account exists: MemberErasurePageFreedIntegrationTest. */
+    public function testAPurgeSaysWhetherTheAccountExistsAndAnswersWhetherItRan(): void
+    {
+        self::assertTrue(ClaimService::purgeForDeletedUser(5));
+        self::assertTrue(ClaimService::purgeForDeletedUser(5, 'member', 5, true));
+        \ClaimRevokeWorld::$deleteRuns = false;
+        self::assertFalse(ClaimService::purgeForDeletedUser(5));
+
+        self::assertSame([false, true, false], \ClaimRevokeWorld::$accountExists);
+    }
+
     /**
      * Like the rest of the account-deletion cleanup, a failed revoke must not
      * block the WordPress deletion: it is logged and the rows are still purged.
@@ -171,6 +183,33 @@ final class ClaimRevokeAllTest extends TestCase
         self::assertContains(['claims_purged_without_revoke', 5, ['count' => 1, 'read_failed' => false], 'user', 0], \ClaimRevokeWorld::$audits, 'L3: the purge without a revoke is on the record');
     }
 
+    /** @return iterable<string, array{bool}> */
+    public static function whatCannotBeEnded(): iterable
+    {
+        yield 'the claims could not be read' => [true];
+        yield 'one claim could not be ended' => [false];
+    }
+
+    /** While the account exists the deletion may stop, so such a claim stays and the step is not done. */
+    #[DataProvider('whatCannotBeEnded')]
+    public function testNothingIsPurgedWhileTheAccountExistsAndAClaimCouldNotBeEnded(bool $read): void
+    {
+        \ClaimRevokeWorld::$userClaimIds = [41, 42, 43];
+        if ($read) {
+            \ClaimRevokeWorld::$idsThrow = new \RuntimeException('read failed');
+        } else {
+            \ClaimRevokeWorld::$throw       = new \RuntimeException('COMMIT failed');
+            \ClaimRevokeWorld::$throwOnCall = 2;
+        }
+
+        self::assertFalse(ClaimService::purgeForDeletedUser(5, 'member', 5, true));
+
+        self::assertSame($read ? [] : [41, 42, 43], \ClaimRevokeWorld::$revokeCalls, 'the others are still ended');
+        self::assertSame([], \ClaimRevokeWorld::$deletedFor);
+        self::assertNotContains('claims_purged_without_revoke', array_column(\ClaimRevokeWorld::$audits, 0), 'nothing was purged');
+        self::assertNotSame([], \ClaimRevokeWorld::$errors, 'the failure is logged');
+    }
+
     public function testAFailedDeletionReadIsOnTheRecord(): void
     {
         \ClaimRevokeWorld::$idsThrow = new \RuntimeException('read failed');
@@ -190,7 +229,7 @@ final class ClaimRevokeAllTest extends TestCase
     }
 
     /**
-     * onUserDelete() purges before AND after the wallet links go. The second
+     * An account's deletion purges before AND after the wallet links go. The second
      * one ends a claim that was written in between, and frees its page.
      */
     public function testAClaimWrittenBetweenTheTwoPurgesIsEndedAndItsPageFreed(): void
@@ -251,14 +290,19 @@ final class ClaimRevokeAllTest extends TestCase
      */
     public function testClaimsArePurgedOnlyThroughTheRevokeFirstPath(): void
     {
-        $body = GateOrder::body(GateOrder::code('app/Domain/Core/Services/UserLifecycleService.php'), 'onUserDelete');
-        $purge = 'ClaimService::purgeForDeletedUser($userId, $claimActorKind, $claimActorId)';
+        // Who the relationship log names, now and in a later try: MemberErasureTest.
+        $code  = GateOrder::code('app/Domain/Core/Services/MemberErasureSteps.php');
+        $steps = GateOrder::body($code, 'removeWallets');
+        $purge = 'self::endClaims($userId, $startedBy)';
         $links = 'WalletRepository::deleteForUser($userId)';
-        self::assertSame(2, substr_count($body, $purge), 'before and after the links go, with the same initiator');
-        self::assertSame(1, substr_count($body, $links));
-        self::assertLessThan(strpos($body, $links), strpos($body, $purge));
-        self::assertGreaterThan(strpos($body, $links), strrpos($body, $purge));
-        self::assertSame(1, substr_count($body, '[$claimActorKind, $claimActorId] = \BCC\Trust\Onchain\Services\ClaimService::initiatorFor($userId, get_current_user_id())'), 'C1b-2: the initiator is read once, at the boundary');
+        self::assertSame(1, substr_count($code, 'ClaimService::purgeForDeletedUser('));
+        self::assertStringContainsString('ClaimService::purgeForDeletedUser($userId, $startedBy, $actorId, $accountExists)', GateOrder::body($code, 'endClaims'));
+        self::assertSame(2, substr_count($steps, $purge), 'before and after the links go, with the same initiator, and every row');
+        self::assertSame(1, substr_count($steps, $links));
+        self::assertLessThan(strpos($steps, $links), strpos($steps, $purge));
+        self::assertGreaterThan(strpos($steps, $links), strrpos($steps, $purge));
+        $entry = GateOrder::code('app/Domain/Core/Services/MemberErasure.php');
+        self::assertSame(1, substr_count($entry, 'ClaimService::initiatorFor($userId, get_current_user_id())'), 'C1b-2: the initiator is read once, at the boundary');
 
         $root  = dirname(__DIR__, 2);
         $files = ['bcc-trust.php'];

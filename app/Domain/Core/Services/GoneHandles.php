@@ -4,7 +4,10 @@
  *
  * remember() runs at the start of an account's deletion, while its handles
  * can still be read; isTaken() is asked by HandleService::isAvailable(), the
- * one place that decides whether a handle is free.
+ * one place that decides whether a handle is free. The list stores a
+ * fingerprint instead of the handle. Somebody who can read the table can
+ * test whether a given handle belonged to a deleted account; nothing else
+ * is stored.
  *
  * @package BCC\Trust\Core\Services
  */
@@ -61,11 +64,49 @@ final class GoneHandles
             return true;
         }
 
-        $repository = new GoneHandleRepository();
-        $user       = get_userdata($userId);
-        $handles    = $user instanceof \WP_User ? [self::fromLogin((string) $user->user_login)] : [];
+        [$fingerprints, $read] = self::fingerprintsOf($userId);
+
         try {
-            $stored  = $repository->handlesOf($userId, HandleService::META_HANDLE, HandleService::META_HANDLE_RETIRED);
+            $complete = (new GoneHandleRepository())->add($fingerprints) && $read;
+        } catch (\Throwable) {
+            $complete = false;
+        }
+        if (!$complete) {
+            Logger::error('[bcc-trust] a deleted account\'s handles could not all be put on the list of gone handles', [
+                'user_id' => $userId,
+            ]);
+        }
+
+        return $complete;
+    }
+
+    /**
+     * Take a member's handles off the list again: their account was not
+     * deleted after all.
+     *
+     * @return bool false when some may still be on it
+     */
+    public static function forget(int $userId): bool
+    {
+        if ($userId <= 0) {
+            return false;
+        }
+
+        [$fingerprints, $read] = self::fingerprintsOf($userId);
+
+        return (new GoneHandleRepository())->remove($fingerprints) && $read;
+    }
+
+    /**
+     * @return array{0: list<string>, 1: bool} the fingerprints, and false
+     *         when only the first handle could be read
+     */
+    private static function fingerprintsOf(int $userId): array
+    {
+        $user    = get_userdata($userId);
+        $handles = $user instanceof \WP_User ? [self::fromLogin((string) $user->user_login)] : [];
+        try {
+            $stored  = (new GoneHandleRepository())->handlesOf($userId, HandleService::META_HANDLE, HandleService::META_HANDLE_RETIRED);
             $handles = array_merge($handles, $stored);
             $read    = true;
         } catch (\Throwable) {
@@ -79,18 +120,7 @@ final class GoneHandles
             }
         }
 
-        try {
-            $complete = $repository->add(array_values(array_unique($fingerprints))) && $read;
-        } catch (\Throwable) {
-            $complete = false;
-        }
-        if (!$complete) {
-            Logger::error('[bcc-trust] a deleted account\'s handles could not all be put on the list of gone handles', [
-                'user_id' => $userId,
-            ]);
-        }
-
-        return $complete;
+        return [array_values(array_unique($fingerprints)), $read];
     }
 
     /** What the list stores instead of the handle. */

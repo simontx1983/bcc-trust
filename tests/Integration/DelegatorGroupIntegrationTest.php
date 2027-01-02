@@ -1852,6 +1852,28 @@ final class DelegatorGroupIntegrationTest extends TestCase
         self::assertNotSame('', $items[0]['actor']['avatar_url']);
     }
 
+    /** The reader is outside by then: a group that was made secret since shows neither its page nor its name of today. */
+    public function testTheNoticeOfASecretGroupKeepsTheStoredTextWithoutALink(): void
+    {
+        $groupId = $this->createdGroup('1');
+        $this->joinDelegating(self::MEMBER, 5.0, $groupId);
+        self::assertSame(200, $this->patch(self::PAGE, '10')->get_status());
+        $this->runRevokeTick();
+        $stored = $this->storedNotices()[0]->not_message;
+
+        global $wpdb;
+        $wpdb->query($wpdb->prepare("UPDATE `{$wpdb->posts}` SET post_title = %s WHERE ID = %d", 'Name Of Today', $groupId));
+        $wpdb->query($wpdb->prepare("DELETE FROM `{$wpdb->postmeta}` WHERE post_id = %d AND meta_key = 'peepso_group_privacy'", $groupId));
+        $wpdb->query($wpdb->prepare("INSERT INTO `{$wpdb->postmeta}` (post_id, meta_key, meta_value) VALUES (%d, 'peepso_group_privacy', '2')", $groupId));
+
+        $GLOBALS['__bcc_current_user'] = self::MEMBER;
+        $items = \BCC\Trust\Core\Plugin::instance()->notificationViewService()->getNotifications(self::MEMBER, 20, null)['items'];
+
+        self::assertCount(1, $items);
+        self::assertSame($stored, $items[0]['message']);
+        self::assertSame('/', $items[0]['link']);
+    }
+
     public function testTheNoticeFallsBackToTheStoredRowWhenTheGroupHasGone(): void
     {
         $groupId = $this->createdGroup('1');

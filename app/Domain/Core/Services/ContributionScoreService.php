@@ -227,8 +227,8 @@ final class ContributionScoreService
         }
 
         $age     = min(1.0, max(0, $ageDays) / (float) BCC_CONSIST_AGE_FULL_DAYS);
-        $windows = min(1.0, max(0, $windowsActive) / 3.0);
-        $signal  = $age * 0.6 + $windows * 0.4;
+        $windows = min(1.0, max(0, $windowsActive) / 3.0); // Not a score number: there are three windows
+        $signal  = $age * (float) BCC_CONSIST_AGE_SHARE + $windows * (float) BCC_CONSIST_WINDOWS_SHARE;
 
         return max(0.0, min((float) BCC_CONSIST_MAX, $signal * (float) BCC_CONSIST_MAX));
     }

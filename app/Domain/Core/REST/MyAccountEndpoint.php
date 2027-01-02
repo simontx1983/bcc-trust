@@ -513,12 +513,6 @@ final class MyAccountEndpoint
             return $confirmedBy;
         }
 
-        // wp_delete_user lives in wp-admin/includes/user.php — REST
-        // requests don't have it auto-loaded.
-        if (!function_exists('wp_delete_user')) {
-            require_once ABSPATH . 'wp-admin/includes/user.php';
-        }
-
         // The security email goes to the address on the very record that is
         // deleted: wp_delete_user() reads the member first, deletes nothing
         // when it can't, and hands the record to `delete_user`. So a deleted
@@ -533,12 +527,14 @@ final class MyAccountEndpoint
             }
         };
         add_action('delete_user', $keepRecord, 10, 3);
-        $deleted = wp_delete_user($userId);
+        $deleted = \BCC\Trust\Core\Services\MemberErasure::deleteAccount($userId);
         remove_action('delete_user', $keepRecord, 10);
-        if ($deleted !== true) {
+        if (!$deleted) {
+            // Still there, or nobody could check: so no goodbye mail, and
+            // they stay signed in.
             return ApiResponse::error(
                 'bcc_internal_error',
-                'Could not delete account. Please try again.',
+                'Something went wrong. Try again.',
                 500
             );
         }

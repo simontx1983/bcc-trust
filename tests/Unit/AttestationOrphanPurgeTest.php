@@ -124,11 +124,11 @@ final class AttestationOrphanPurgeTest extends TestCase
     /** Account deletion goes through the same cleanup, not a second copy. */
     public function testAccountDeletionUsesTheOneCleanup(): void
     {
-        $code = GateOrder::code('app/Domain/Core/Services/UserLifecycleService.php');
-        $body = GateOrder::body($code, 'onUserDelete');
+        $code  = GateOrder::code('app/Domain/Core/Services/UserLifecycleService.php');
+        $steps = GateOrder::code('app/Domain/Core/Services/MemberErasureSteps.php');
 
-        self::assertSame(1, substr_count($body, '$this->purgeAttestationsFor($userId)'));
-        self::assertStringNotContainsString('attestationRepository()', $body, 'no direct attestation write beside it');
+        self::assertSame(1, substr_count($steps, 'userLifecycleService()->purgeAttestationsFor($userId)'));
+        self::assertStringNotContainsString('attestationRepository()', $steps, 'no direct attestation write beside it');
         self::assertSame(1, substr_count($code, 'attestationRepository()->deleteForUser('), 'one delete call in the service');
     }
 
