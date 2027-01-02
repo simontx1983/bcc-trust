@@ -941,6 +941,7 @@ final class MemberErasureTest extends TestCase
                 }
             }
         }
+        sort($files); // a folder is listed in another order on another system
         self::assertGreaterThan(100, count($files));
         foreach ($files as $file) {
             $code = GateOrder::code($file);
